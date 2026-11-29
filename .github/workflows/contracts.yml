@@ -34,3 +34,11 @@ jobs:
         run: uv run --locked python -m unittest discover -s tests -p test_harness_contract.py -v
       - name: Verify the call workflow
         run: uv run --locked python -m unittest discover -s tests -p test_call.py -v
+      - name: Verify application commands without a desktop
+        run: uv run --locked python -m unittest discover -s tests -p test_application.py -v
+      - name: Verify worker placement and private job transport
+        run: uv run --locked python -m unittest discover -s tests -p test_node_placement.py -v
+      - name: Verify scoped Office review jobs
+        run: uv run --locked python -m unittest discover -s tests -p test_review.py -v
+      - name: Verify headless and routed text completion
+        run: uv run --locked python -m unittest discover -s tests -p test_completion.py -v

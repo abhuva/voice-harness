@@ -2,16 +2,18 @@
 
 import asyncio
 from concurrent.futures import Future
+from hmac import compare_digest
 from ipaddress import ip_address
 import json
 from pathlib import Path
 from queue import Empty
+import struct
 from threading import Lock, Thread
 
 from aiohttp import WSMsgType, web
 
 from .contracts import VoiceError
-from .phone_audio import PhoneAudio
+from .phone_audio import OUTPUT_RATE, PhoneAudio
 from .phone_pairing import PhonePairing
 from .phone_rtc import PhonePeer
 from .receiver import PlaybackReceiver, receiver_id
@@ -68,6 +70,7 @@ class PhoneGateway:
         for path in FILES:
             app.router.add_get(path, self.asset)
         app.router.add_get("/session", self.handle)
+        app.router.add_get("/replay/{id}", self.replay)
         app.on_shutdown.append(self.shutdown)
         return app
 
@@ -85,6 +88,19 @@ class PhoneGateway:
 
     async def shutdown(self, _app):
         await asyncio.gather(*(socket.close(code=1001) for socket in tuple(self.sockets)))
+
+    async def replay(self, request):
+        audio = self.active
+        auth = request.headers.get("Authorization", "").encode("utf-8")
+        if (audio is None or audio.closed.is_set() or audio.finished.is_set()
+                or not compare_digest(auth, ("Bearer " + audio.replay_key).encode("ascii"))):
+            raise web.HTTPForbidden()
+        clip = audio.replay(request.match_info["id"])
+        if clip is None:
+            raise web.HTTPNotFound()
+        header = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", len(clip) + 36, b"WAVE", b"fmt ",
+                             16, 1, 1, OUTPUT_RATE, OUTPUT_RATE * 2, 2, 16, b"data", len(clip))
+        return web.Response(body=header + clip, content_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     async def handle(self, request):
         if request.headers.get("Origin") != self.origin:

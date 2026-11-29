@@ -17,6 +17,9 @@ class JevosVulkanTests(unittest.TestCase):
             {"top_probs": [{"id": 37, "prob": 0.2}, {"id": 38, "prob": 0.6}]},
         ]}
         self.assertAlmostEqual(binary_scores([row], 1, 37, 38)[0], 0.75)
+        self.assertAlmostEqual(binary_scores(row, 1, 37, 38)[0], 0.75)
+        with self.assertRaises(VoiceError):
+            binary_scores(row, 2, 37, 38)
         for invalid in ({**row, "truncated": True}, {**row, "index": 1},
                         {**row, "completion_probabilities": [{}]}):
             with self.assertRaises(VoiceError):

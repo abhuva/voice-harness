@@ -1,14 +1,10 @@
 """Independent read-only desktop monitor for the local harness."""
 
-from concurrent.futures import ThreadPoolExecutor
-from sqlite3 import Error as StateError
-
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHeaderView, QLabel, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .hardware import HardwareSampler
 from .jevos_vulkan import VULKAN_LABEL
 from .recognizer import STT_MODELS
 
@@ -57,15 +53,11 @@ def model_text(key):
 
 
 class MonitorWindow(QWidget):
-    def __init__(self, harness, parent):
+    def __init__(self, monitor, parent):
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1040, 580)
-        self.harness = harness
-        self.sampler = HardwareSampler()
-        self.executor = None
-        self.sample = None
-        self.model_usage = {}
+        self.monitor = monitor
         layout = QVBoxLayout(self)
         self.hardware = QLabel("Reading CPU, GPU and memory…")
         self.hardware.setTextFormat(Qt.TextFormat.PlainText)
@@ -80,7 +72,7 @@ class MonitorWindow(QWidget):
         self.modules = Table("Module activity", ("Module", "State"))
         self.jobs = Table("Recent harness jobs", ("Capability", "Status", "Owner", "Job ID", "Turn ID"))
         self.latency = Table("Call timing by turn", (
-            "Turn started", "Last speech → STT ready", "Send → first Kindroid text", "First text → first audio", "Turn ID",
+            "Turn started", "Last speech → STT ready", "Send → first reply text", "First text → first audio", "Turn ID",
         ))
         models_page = QWidget()
         model_layout = QVBoxLayout(models_page)
@@ -105,8 +97,6 @@ class MonitorWindow(QWidget):
         self.timer.timeout.connect(self.refresh)
 
     def showEvent(self, event):
-        if self.executor is None:
-            self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="monitor-hardware")
         self.refresh()
         self.timer.start()
         super().showEvent(event)
@@ -115,31 +105,16 @@ class MonitorWindow(QWidget):
         self.timer.stop()
         super().hideEvent(event)
 
-    def shutdown(self):
-        self.close()
-        if self.executor is not None:
-            self.executor.submit(self.sampler.close)
-            self.executor.shutdown(wait=False)
-            self.executor = None
-
     def refresh(self):
-        observations = self.harness.models.observations()
-        if self.sample is not None and self.sample.done():
-            try:
-                hardware, self.model_usage = self.sample.result()
-                self.hardware.setText("\n".join(hardware))
-            except Exception:
-                self.model_usage = {}
-                self.hardware.setText("Host readings are temporarily unavailable.")
-            self.sample = None
-        if self.sample is None and self.executor is not None:
-            self.sample = self.executor.submit(self.sampler.sample, observations)
-        modules, turns = self.harness.telemetry.snapshot()
+        snapshot = self.monitor.snapshot()
+        self.hardware.setText(snapshot.hardware)
+        modules = snapshot.modules
+        names = (*MODULES, *sorted(set(modules) - set(MODULES)))
         self.modules.load(tuple(
-            (name, "Online" if name in modules or name == MODULES[0] else "Idle") for name in MODULES
+            (name, "Online" if name in modules or name == MODULES[0] else "Idle") for name in names
         ))
-        self.models.load(tuple(self.model_row(row) for row in observations))
-        load, released = self.harness.models.recognition_relief()
+        self.models.load(tuple(self.model_row(row, snapshot.usage) for row in snapshot.models))
+        load, released = snapshot.load_seconds, snapshot.released_bytes
         cold = "—" if load is None else f"{load:.2f} s"
         memory = "—" if released is None else f"{released / 2**20:,.0f} MiB"
         self.stt_stats.setText(f"Last cold STT load {cold} · STT working-set decrease at idle unload {memory}")
@@ -148,16 +123,16 @@ class MonitorWindow(QWidget):
             return "—" if value is None else f"{value:.3f} s"
 
         self.latency.load(tuple((timing.started.strftime("%H:%M:%S"), *(seconds(x) for x in timing.seconds()), scope.turn_id[:8])
-                                for scope, timing in reversed(turns)))
-        try:
+                                for scope, timing in reversed(snapshot.turns)))
+        if snapshot.jobs is not None:
             self.jobs.load(tuple((capability, status.title(), owner or "—", ident[:8], turn[:8] if turn else "—")
-                                 for ident, capability, status, owner, turn in self.harness.queue.recent()))
+                                 for ident, capability, status, owner, turn in snapshot.jobs))
             self.note.setText(self.timing_note)
-        except StateError:
+        else:
             self.note.setText("Could not read the local job history.")
 
-    def model_row(self, row):
-        measured = self.model_usage.get(row.id)
+    def model_row(self, row, usage):
+        measured = usage.get(row.id)
         gpu_backend = row.key.configuration[-1] in ("vulkan", "cuda")
 
         def memory(size):

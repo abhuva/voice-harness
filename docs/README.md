@@ -1,37 +1,41 @@
 ---
 title: Overview
-description: Set up Voice Harness, make a Kindroid call, and learn how the Windows audio and delivery workers fit together.
+description: Set up Voice Harness and see how Windows audio, reply connectors, and decision workers fit together.
 kind: index
 scope: voice-harness
 status: current
-reviewed: 2026-11-26
+reviewed: 2026-11-30
 ---
 
 # Voice Harness
 
-Voice Harness is a Windows desktop app for spoken Kindroid conversations.
-It transcribes speech locally, sends the text to Kindroid, and plays the reply
-with Pocket TTS. You can speak over a reply to start your next turn.
+Voice Harness runs desktop and phone voice calls on Windows. It can place
+speech recognition, synthesis, Jevos scoring, and text completion on the host
+or an approved Tailnet worker. Kindroid and named compatible reply profiles share
+the call workflow. Office Pi review handles selected committed files separately.
 
 ## Get started
 
 - [Install and make a call](operations.md#windows-bundle) with the Windows speech bundle.
+- [Find the grouped desktop tabs](operations.md#desktop-window).
 - [Choose a TTS model or clone a voice](operations.md#tts-and-voice-cloning) using local recordings.
 - [Adjust voice interruption](operations.md#during-a-call) or recover an uncertain delivery.
 - [Inspect runtime activity or configure Jevos](operations.md#monitoring-and-jevos).
 - [Use a phone over Tailscale](operations.md#phone-calls).
-- [Choose a reply provider](operations.md#reply-profiles) or [route Jevos to the office](operations.md#office-jevos).
+- [Choose a reply provider](operations.md#reply-profiles) or [place models on another node](operations.md#model-routing).
+- [Run text completion](operations.md#text-completion) on this machine or an approved Tailnet worker.
+- [Review committed code and documentation on Office PC](operations.md#office-pi-review).
 
 ## How it works
 
 - [Harness design](harness/README.md) explains how modules, workflows, resources,
   and saved results fit together. The [architecture diagrams](harness/diagrams.md)
   show the voice workflow and speech model lifetimes. The [implementation review](harness/review.md)
-  compares that design with the Windows client.
+  compares that design with the desktop, phone, and worker implementations.
 - [Voice runtime](architecture.md) describes the call workflow, audio adapters,
   and how the harness tracks work and delivery.
-- [Decision records](adr/README.md) explain the single-host runtime, voice preset
-  storage, and reply interruption.
+- [Decision records](adr/README.md) document how the runtime, phone audio,
+  reply connectors, and Office Jevos routes evolved.
 
 See [verification](operations.md#verification) for the offline checks and physical
 device acceptance steps.

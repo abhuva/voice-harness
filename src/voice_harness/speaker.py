@@ -18,6 +18,11 @@ class SynthesizedSpeech:
     def close(self):
         self.synthesis.close()
 
+    def set_turn(self, turn_id):
+        bind = getattr(self.synthesis, "set_turn", None)
+        if bind is not None:
+            bind(turn_id)
+
     def speak(self, next_segment, stop, stage, *, played=None, first_audio=None):
         abandoned = Event()
 

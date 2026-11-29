@@ -9,10 +9,31 @@ from uuid import uuid4
 from .contracts import CallInput, VoiceError
 from .fluid_vulkan import FLUID_VULKAN_DIRECTORY
 from .llm import parse_profiles
+from .node_protocol import ModelChoice, TtsChoice
 from .presets import OutputSettings, SynthesisSettings, VoiceLibrary
 from .recognizer import STT_MODELS
 from .receiver import receiver_id
 from .synthesis import SynthesisFactory
+
+
+WORKER_DEFAULT = "worker-default"
+
+
+def read_model_choices(values, kind):
+    choices = {}
+    if isinstance(values, dict):
+        for target, raw in values.items():
+            try:
+                choice = raw if raw == WORKER_DEFAULT else ModelChoice.decode(raw)
+                if choice == WORKER_DEFAULT or choice.offer.kind == kind:
+                    choices[target] = choice
+            except (KeyError, TypeError, AttributeError, ValueError):
+                continue
+    return choices
+
+
+def encode_model_choices(choices):
+    return {target: choice if choice == WORKER_DEFAULT else asdict(choice) for target, choice in choices.items()}
 
 
 class Settings:
@@ -57,13 +78,32 @@ class Settings:
         except (OSError, TypeError, ValueError, VoiceError):
             raise VoiceError("Could not load playback settings. Review the playback defaults.") from None
 
-    def save_sst(self, call: CallInput, *, strict_memory: bool):
+    def load_routed_sst(self):
+        return read_model_choices(self._read_profile().get("routed_recognition"), "stt")
+
+    def save_sst(self, call: CallInput, *, strict_memory: bool, routed=None):
         validate_call(call)
-        self._save(dictation=asdict(call), strict_memory=strict_memory)
+        sections = {"dictation": asdict(call), "strict_memory": strict_memory}
+        if routed is not None:
+            sections["routed_recognition"] = encode_model_choices(routed)
+        self._save(**sections)
 
     def save_tts(self, voice: SynthesisSettings):
         VoiceLibrary(self.pocket).resolve(voice)
         self._save(synthesis=asdict(voice))
+
+    def load_routed_tts(self, target):
+        try:
+            choice = self._read_profile().get("routed_synthesis", {}).get(target)
+            return choice if choice in (None, WORKER_DEFAULT) else TtsChoice.decode(choice)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise VoiceError("Could not load the saved TTS settings for this route.") from None
+
+    def save_routed_tts(self, target, choice):
+        profiles = self._read_profile().get("routed_synthesis", {})
+        if not isinstance(profiles, dict):
+            profiles = {}
+        self._save(routed_synthesis={**profiles, target: choice if choice == WORKER_DEFAULT else asdict(choice)})
 
     def save_output(self, output: OutputSettings):
         self._save(output=asdict(output.validate()))

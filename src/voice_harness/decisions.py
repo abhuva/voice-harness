@@ -1,7 +1,7 @@
 """Observe complete conversation messages and run resource-admitted local scoring."""
 
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import json
 from pathlib import Path
 from threading import Condition, Event, Thread
@@ -13,9 +13,13 @@ from .harness import WorkerSpec
 from .hardware import available_nvidia_vram
 from .jevos import Jevos, MODEL, THREADS, installation
 from .jevos_vulkan import JevosVulkan, VULKAN_DIRECTORY, VULKAN_LABEL, vulkan_installation
+from .node_adapters import remote_scores
+from .node_inventory import decision_offer
+from .node_protocol import ModelChoice, WorkerUnavailable
 from .office import OfficeJevos, OfficeUnavailable
 from .office_worker import loopback_url
 from .residency import ModelKey
+from .settings import read_model_choices
 from .work_types import ResourceProfile, WorkRequest
 
 
@@ -53,15 +57,17 @@ class DecisionSettings:
     backend: str = "cpu"
     route: str = "local"
     office_url: str = "http://127.0.0.1:18769"
+    routed: dict[str, ModelChoice | str] = field(default_factory=dict)
 
 
 def read_settings(path, assets):
     default = DecisionSettings(False, str(assets / "archive-models" / "jevos-v5-openvino-int8-v1"), QUESTIONS)
     try:
         values = json.loads(path.read_text("utf-8"))
-        return validate_settings(values["enabled"], values["directory"], values["questions"],
-                                 backend=values.get("backend", "cpu"), route=values.get("route", "local"),
-                                 office_url=values.get("office_url", default.office_url), check_install=False)
+        saved = validate_settings(values["enabled"], values["directory"], values["questions"],
+                                  backend=values.get("backend", "cpu"), route=values.get("route", "local"),
+                                  office_url=values.get("office_url", default.office_url), check_install=False)
+        return replace(saved, routed=read_model_choices(values.get("routed"), "decision"))
     except FileNotFoundError:
         try:
             installation(default.directory)
@@ -187,7 +193,7 @@ class Decisions:
     """One scored snapshot in flight and one newest pending snapshot, both in RAM."""
 
     def __init__(self, harness, settings, *, engine=Jevos, gpu_engine=JevosVulkan, available_vram=available_nvidia_vram,
-                 office=OfficeJevos):
+                 office=OfficeJevos, placement=None):
         self.harness = harness
         self.history = DecisionHistory(harness.state)
         self.settings = settings
@@ -195,6 +201,7 @@ class Decisions:
         self.vulkan_directory = harness.state.path.parent / VULKAN_DIRECTORY
         self.available_vram = available_vram
         self.office = office
+        self.placement = placement
         self._office_reading = (None, 0, None)
         self._messages = deque(maxlen=3)
         self._changed = Condition()
@@ -202,7 +209,7 @@ class Decisions:
         self._invalidated = Event()
         self._closing = False
         self._thread = None
-        self._warm_since = None
+        self._warm_context = None
         self.status = self._idle()
         if self._office_enabled():
             self._start_thread()
@@ -282,7 +289,7 @@ class Decisions:
         try:
             while True:
                 with self._changed:
-                    interval = 1 if self._warm_since is not None or self._office_enabled() else None
+                    interval = 1 if self._office_enabled() else None
                     self._changed.wait_for(self._wake, timeout=interval)
                     if self._closing or not self.settings.enabled:
                         return
@@ -291,7 +298,7 @@ class Decisions:
                 self._expire_model()
                 if sample is not None:
                     self._run_sample(sample)
-                elif settings.route == "office":
+                elif self.placement is None and settings.route == "office":
                     self._probe_office(settings.office_url)
         finally:
             try:
@@ -299,14 +306,14 @@ class Decisions:
             finally:
                 with self._changed:
                     self._thread = None
-                    self._warm_since = None
+                    self._warm_context = None
                     if not self.settings.enabled:
                         self.status = self._idle()
                     elif not self._closing and (self._pending is not None or self._office_enabled()):
                         self._start_thread()
 
     def _office_enabled(self):
-        return self.settings.enabled and self.settings.route == "office"
+        return self.placement is None and self.settings.enabled and self.settings.route == "office"
 
     def _probe_office(self, url):
         previous_url, at, reading = self._office_reading
@@ -329,18 +336,37 @@ class Decisions:
     def _wake(self):
         return (self._closing or not self.settings.enabled or self._pending is not None
                 or (self._office_enabled() and self._office_reading[0] != self.settings.office_url)
-                or (self._warm_since is not None and self._warm_since[1].is_set()))
+                or (self._warm_context is not None and self._warm_context.is_set()))
 
     def _expire_model(self):
-        if self._warm_since is not None:
-            since, invalidated = self._warm_since
-            if invalidated.is_set() or monotonic() - since >= 30:
-                self.harness.models.evict_idle(only="decision")
-                self._warm_since = None
+        if self._warm_context is not None and self._warm_context.is_set():
+            self.harness.models.evict_idle(only="decision")
+            self._warm_context = None
 
     def _run_sample(self, sample):
         backend = sample.settings.backend
-        office = sample.settings.route == "office"
+        destination = None
+        offer = decision_offer(backend)
+        if self.placement is not None:
+            target = self.placement.routes["decision"]
+            while not sample.invalidated.is_set():
+                try:
+                    destination, choice = self.placement.choose_model(target, ModelChoice(offer),
+                                                                        sample.settings.routed.get(target),
+                                                                        sample.invalidated, wait_for_fresh=False)
+                    offer, backend = choice.offer, choice.offer.backend
+                    sample = replace(sample, settings=replace(sample.settings, backend=backend))
+                    break
+                except WorkerUnavailable as exc:
+                    self._report(sample, str(exc), True)
+                    with self._changed:
+                        if sample.invalidated.is_set() or self._pending is not None:
+                            return
+                        self._changed.wait(timeout=0.5)
+            if destination is None:
+                return
+        remote = destination is not None and destination.client is not None
+        office = remote or (self.placement is None and sample.settings.route == "office")
         gpu = backend == "vulkan" and not office
         directory = self.vulkan_directory if gpu else Path(sample.settings.directory)
         key = ModelKey("decision", (MODEL, str(directory), backend))
@@ -362,14 +388,28 @@ class Decisions:
                 raise VoiceError("The decision snapshot is no longer available.")
             try:
                 token = Cancellation(stop, sample.invalidated)
-                if office:
+                if remote:
+                    self._report(sample, f"Jevos · scoring on {destination.name}", True)
+                    with self.harness.telemetry.online(f"Jevos scorer · {destination.name}"):
+                        scores = remote_scores(destination.client, offer, claimed.scope, sample.messages,
+                                               sample.settings.questions, token,
+                                               lambda text: self._report(sample, text, True))
+                    if scores is not None and not token.is_set():
+                        label = f"{offer.model} · {destination.name} ({offer.backend})"
+                        self.history.save(claimed, sample.observed, sample.settings.questions, scores, model=label)
+                        self._report(sample, f"Jevos · scores saved from {destination.name}")
+                elif office:
                     self._score_office(sample, claimed, token, reading)
                 else:
                     self._score(sample, claimed, token, key, directory)
-            except OfficeUnavailable as exc:
+            except (OfficeUnavailable, WorkerUnavailable) as exc:
                 self._report(sample, str(exc), True)
                 self._office_reading = (sample.settings.office_url, monotonic(), None)
                 retry = True
+                raise
+            except VoiceError as exc:
+                if remote:
+                    self._report(sample, str(exc))
                 raise
             finally:
                 if sample.invalidated.is_set():
@@ -386,7 +426,8 @@ class Decisions:
             with self.harness.telemetry.online("Decision workflow"):
                 work = self.harness.submit_work(WorkRequest(CAPABILITY, session_only=True, yield_to_interactive=True),
                                                 workflow_id=sample.workflow, turn_id=sample.messages[-1].id)
-                worker = WorkerSpec("jevos-office" if office else f"jevos-{backend}", {CAPABILITY: score}, estimate)
+                owner = destination.name if remote else "office" if office else backend
+                worker = WorkerSpec(f"jevos-{owner}", {CAPABILITY: score}, estimate)
 
                 def waiting(reason):
                     self._report(sample, "Jevos · " + reason, True)
@@ -400,8 +441,8 @@ class Decisions:
                         self._report(sample, "Jevos Vulkan needs VRAM readings from one NVIDIA GPU. Select CPU in Jevos.")
                         return
                     budget = max(0, free_vram - VRAM_RESERVE) if gpu else None
-                    reading = self._probe_office(sample.settings.office_url) if office else None
-                    ready = not office or (reading is not None and reading.state == "ready")
+                    reading = self._probe_office(sample.settings.office_url) if office and not remote else None
+                    ready = not office or remote or (reading is not None and reading.state == "ready")
                     if not ready:
                         waiting("office worker unreachable" if reading is None else f"office Jevos is {reading.state}")
                     if ready and not sample.invalidated.is_set() and self.harness.run_next(
@@ -409,6 +450,8 @@ class Decisions:
                         preempted = (gpu or office) and self.harness.queue.status(work.scope.job_id) == "cancelled"
                         if retry or preempted:
                             with self._changed:
+                                if remote and retry and not sample.invalidated.is_set() and self._pending is None:
+                                    self._changed.wait(timeout=1)
                                 if not sample.invalidated.is_set() and self._pending is None:
                                     self._pending = sample
                         return
@@ -460,11 +503,10 @@ class Decisions:
                     self.harness.watch_job_process(work.scope.job_id, pid, warm=True)
                 self.harness.mark_ready(work.scope.job_id)
                 self._report(sample, "Jevos · scoring the latest 3 messages", True)
-                self._warm_since = (monotonic(), sample.invalidated)
+                self._warm_context = sample.invalidated
                 scores = model.score(sample.messages, sample.settings.questions, stop)
                 if scores is None or stop.is_set():
                     return
-                self._warm_since = (monotonic(), sample.invalidated)
             if not stop.is_set():
                 label = VULKAN_LABEL if backend == "vulkan" else MODEL
                 self.history.save(work, sample.observed, sample.settings.questions, scores, model=label)

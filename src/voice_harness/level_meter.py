@@ -15,8 +15,8 @@ class LevelMeter(QWidget):
     def __init__(self, source="Microphone"):
         super().__init__()
         self.source = source
-        self.setFixedWidth(100)
-        self.setMinimumHeight(220)
+        self.setFixedWidth(max(78, self.fontMetrics().horizontalAdvance(source) + 14))
+        self.setMinimumHeight(144)
         self.setAccessibleName(f"{source} RMS and held sample peak")
         self.setToolTip(f"Bars show average {source.lower()} level (RMS). The white line holds the sample peak for 1.5 s.")
         self.idle_timer = QTimer(self)
@@ -62,21 +62,22 @@ class LevelMeter(QWidget):
         p.fillRect(self.rect(), QColor("#152027"))
         p.setPen(QColor("#d8e6eb"))
         center = Qt.AlignmentFlag.AlignCenter
-        p.drawText(QRect(0, 4, self.width(), 22), center, "dBFS")
-        top, bottom = 34, self.height() - 45
+        p.drawText(QRect(0, 2, self.width(), 20), center, self.source)
+        top, bottom = 28, self.height() - 30
         height = bottom - top
+        bar_width = self.width() - 46
 
         def y(db):
             return top + round(height * db / self.floor)
 
         for db in range(-78, 1, 2):
             color = "#45cf88" if db <= -18 else "#ffc15c" if db <= -6 else "#ff6c61"
-            p.fillRect(11, y(db), 43, max(1, y(db - 2) - y(db) - 1),
+            p.fillRect(8, y(db), bar_width, max(1, y(db - 2) - y(db) - 1),
                        QColor(color if self.running and self.level >= db else "#33444d"))
-        for db in (0, -12, -24, -36, -48, -60, -72, -80):
-            p.drawText(QRect(60, y(db) - 9, 36, 18), Qt.AlignmentFlag.AlignVCenter, str(db))
+        for db in (0, -24, -48, -80):
+            p.drawText(QRect(bar_width + 15, y(db) - 9, 28, 18), Qt.AlignmentFlag.AlignVCenter, str(db))
         if self.running and self.peak > self.floor:
-            p.fillRect(7, y(self.peak) - 1, 50, 3, QColor("white"))
-        p.drawText(QRect(0, bottom + 11, self.width(), 22), center,
-                   f"Peak {self.peak:.0f}" if self.running else f"{self.source} off")
+            p.fillRect(6, y(self.peak) - 1, bar_width + 4, 3, QColor("white"))
+        p.drawText(QRect(0, bottom + 8, self.width(), 20), center,
+                   f"{self.peak:.0f} dBFS" if self.running else "Off")
         p.end()

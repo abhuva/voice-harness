@@ -2,8 +2,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from PyQt6.QtWidgets import QApplication, QTabWidget
+from PyQt6.QtWidgets import QApplication
 
+from voice_harness.application import Application
 from voice_harness.decision_view import DecisionHeatmap
 from voice_harness.decisions import QUESTIONS, Score
 from voice_harness.harness import Harness
@@ -27,7 +28,7 @@ class MonitorTests(unittest.TestCase):
             root = Path(directory)
             settings = Settings(root, root / "bundle")
             harness = Harness(State(settings.local))
-            window = Window(settings, harness)
+            window = Window(Application(settings, harness))
             window.show()
             self.addCleanup(window.close)
             job = harness.submit("Local fixture")
@@ -51,8 +52,8 @@ class MonitorTests(unittest.TestCase):
                 monitor.close()
                 self.assertTrue(window.isVisible())
                 self.assertFalse(monitor.timer.isActive())
-            self.assertTrue(any(window.findChild(QTabWidget).tabText(i) == "Jevos"
-                                for i in range(window.findChild(QTabWidget).count())))
+            window.navigation.show_page(window.decision_controls)
+            self.assertTrue(window.decision_controls.isVisible())
             window.close()
 
     def test_heatmap_shows_percentages_and_preserves_question_provenance(self):
@@ -73,16 +74,15 @@ class MonitorTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             settings = Settings(root, root / "assets")
-            window = Window(settings, Harness(State(settings.local)))
+            window = Window(Application(settings, Harness(State(settings.local))))
             self.addCleanup(window.close)
             monitor = window.monitor
             usage = ModelUsage(200 * 2**20, 12.5, 38.2, 480 * 2**20)
-            monitor.model_usage = {"cuda": usage}
             tts = ModelObservation(ModelKey("tts", (root, "18m", "alba", 0.3, "cuda")), "Warm", None, "cuda", 123)
             cpu = ModelObservation(ModelKey("stt", (root, "german", 4, "cpu")), "Warm", 300 * 2**20, "cpu")
-            self.assertEqual(monitor.model_row(tts)[1:],
+            self.assertEqual(monitor.model_row(tts, {"cuda": usage})[1:],
                              ("Pocket TTS 18M REFL · GPU (CUDA)", "Warm", "200 MiB", "12.5%", "38.2%", "480 MiB"))
-            self.assertEqual(monitor.model_row(cpu)[3:], ("300 MiB", "Shared", "0.0%", "0 MiB"))
+            self.assertEqual(monitor.model_row(cpu, {})[3:], ("300 MiB", "Shared", "0.0%", "0 MiB"))
             window.close()
 
         instances = [("pid_123_luid_1_eng_0", 30), ("pid_123_luid_1_eng_1", 41), ("pid_1234_luid_1_eng_0", 9)]

@@ -58,7 +58,7 @@ def conversation_state(messages):
 class DecisionProcess:
     """Authenticated local worker, with bounded responses and owned cancellation."""
 
-    def __init__(self, directory, process_started):
+    def __init__(self, directory, process_started, *, keep_warm_on_cancel=False):
         self.directory = directory
         self.process_started = process_started
         self.process = None
@@ -66,6 +66,7 @@ class DecisionProcess:
         self.request = None
         self.reader = None
         self.loaded = False
+        self.keep_warm_on_cancel = keep_warm_on_cancel
 
     @property
     def process_id(self):
@@ -147,11 +148,13 @@ class DecisionProcess:
         self.request = Thread(target=run, daemon=True, name="jevos-loopback")
         self.request.start()
         deadline = time.monotonic() + 45
-        while not stop.is_set() and time.monotonic() < deadline:
+        while (self.keep_warm_on_cancel or not stop.is_set()) and time.monotonic() < deadline:
             try:
                 result = results.get(timeout=0.05)
             except Empty:
                 continue
+            if stop.is_set():
+                return None
             if isinstance(result, VoiceError):
                 raise result
             return result

@@ -12,6 +12,10 @@ class VoiceError(Exception):
     """An error message safe to show to the operator."""
 
 
+class ModelCleanupError(VoiceError):
+    """A native model's resource release could not be confirmed."""
+
+
 class MicrophoneDropout(VoiceError):
     """The current utterance lost audio while the capture device stayed open."""
 

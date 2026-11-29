@@ -19,7 +19,7 @@ def stream_reply(manager, key, kin_id, message, stop, *, on_submit=None):
     payload = {"ai_id": kin_id, "message": message, "stream": True}
     packets = post_packets(manager, BASE + "send-message", key, payload, stop, on_submit=on_submit,
                            rejection=lambda status: PostRejected(
-                               status, f"Kindroid returned HTTP {status}. Check delivery before calling again."))
+                               status, f"Kindroid returned HTTP {status}."))
     try:
         yield from decode_reply(packets, stop)
     finally:
@@ -29,7 +29,12 @@ def stream_reply(manager, key, kin_id, message, stop, *, on_submit=None):
 class PostRejected(VoiceError):
     def __init__(self, status, message=None):
         self.status = status
+        self.retry_after = ""
         super().__init__(message or f"The reply endpoint returned HTTP {status}.")
+
+    @property
+    def not_sent(self):
+        return self.status in (400, 401, 402, 403, 404, 413, 422, 429)
 
 
 def post_packets(manager, endpoint, key, payload, stop, *, on_submit=None, service="Kindroid", rejection=PostRejected):
@@ -95,7 +100,10 @@ def post_packets(manager, endpoint, key, payload, stop, *, on_submit=None, servi
                 raise VoiceError(f"The {service} reply timed out. Check the conversation.")
             status = response.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             if status is not None and status != 200:
-                raise rejection(status)
+                error = rejection(status)
+                if status == 429 and isinstance(error, PostRejected):
+                    error.retry_after = bytes(response.rawHeader(b"Retry-After")).decode("ascii", errors="ignore")
+                raise error
             if response.bytesAvailable() and status == 200:
                 yield bytes(response.readAll())
             elif response.isFinished():
@@ -176,6 +184,19 @@ def history_rows(payload, start_after):
     return rows[-10:], bool(payload.get("pagination", {}).get("hasMore"))
 
 
+def retry_delay(value):
+    value = value.strip()
+    try:
+        if value.isdigit():
+            return max(1, float(int(value)))
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return max(1, date.timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError):
+        return 3600
+
+
 def read_history(get, key, kin_id, guard, stop):
     """Read one recent page per launch, using Kindroid's forward timestamp cursor."""
     import requests
@@ -197,20 +218,8 @@ def read_history(get, key, kin_id, guard, stop):
                  headers={"Authorization": "Bearer " + key}, allow_redirects=False,
                  timeout=(8, 15), stream=True) as response:
             if response.status_code == 429:
-                delay = 3600
-                retry = response.headers.get("Retry-After", "").strip()
-                if retry.isdigit():
-                    delay = max(1, int(retry))
-                elif retry:
-                    try:
-                        date = parsedate_to_datetime(retry)
-                        if date.tzinfo is None:
-                            date = date.replace(tzinfo=timezone.utc)
-                        delay = max(1, date.timestamp() - time.time())
-                    except (ValueError, TypeError, OverflowError):
-                        pass
                 # Retry-After can specify a shorter wait than local spacing.
-                defer(max(HISTORY_SPACING, delay))
+                defer(max(HISTORY_SPACING, retry_delay(response.headers.get("Retry-After", ""))))
             if response.status_code != 200:
                 raise VoiceError(f"History unavailable · Kindroid HTTP {response.status_code}.")
             body = bytearray()
@@ -225,7 +234,7 @@ def read_history(get, key, kin_id, guard, stop):
         raise VoiceError("Could not load the Kindroid history page.") from None
 
 
-def reply_events(chunks, stop, *, on_first_text=None):
+def reply_events(chunks, stop, *, on_first_text=None, on_rejected=lambda _: None):
     """Translate Kindroid's first valid text into its delivery acknowledgment."""
     confirmed = False
     try:
@@ -238,6 +247,9 @@ def reply_events(chunks, stop, *, on_first_text=None):
             yield ReplyText(text)
         if not stop.is_set():
             yield ReplyCompleted()
+    except PostRejected as exc:
+        on_rejected(exc)
+        yield ReplyFailed(str(exc), "confirmed" if confirmed else "not_sent" if exc.not_sent else "uncertain")
     except VoiceError as exc:
         yield ReplyFailed(str(exc), "confirmed" if confirmed else "uncertain")
     finally:
@@ -245,17 +257,28 @@ def reply_events(chunks, stop, *, on_first_text=None):
 
 
 class KindroidClient:
-    def __init__(self, key, kin):
+    def __init__(self, key, kin, *, cooldown=None):
         from PyQt6.QtNetwork import QNetworkAccessManager
 
         self.key = key
         self.kin = kin
         self.manager = QNetworkAccessManager()
+        self.cooldown = cooldown if cooldown is not None else {}
 
     def send(self, request, stop):
+        if self.cooldown.get(self.kin, 0) > time.monotonic():
+            def deferred():
+                yield ReplyFailed("Kindroid is rate limited. Wait before speaking again.", "not_sent")
+            return deferred()
+
+        def remember(rejection):
+            if rejection.status == 429:
+                delay = max(HISTORY_SPACING, retry_delay(rejection.retry_after))
+                self.cooldown[self.kin] = time.monotonic() + delay
+
         chunks = stream_reply(self.manager, self.key, self.kin, request.text, stop,
                               on_submit=request.on_submit)
-        return reply_events(chunks, stop, on_first_text=request.on_first_text)
+        return reply_events(chunks, stop, on_first_text=request.on_first_text, on_rejected=remember)
 
     def history(self, guard, stop):
         import requests

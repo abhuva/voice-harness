@@ -74,6 +74,23 @@ def available_nvidia_vram():
     return None
 
 
+class ProcessMemory:
+    """Measure only processes that an execution adapter owns."""
+
+    def __init__(self):
+        self.gpu = None
+
+    def read(self, pids):
+        if self.gpu is None:
+            self.gpu = GpuCounters()
+        _, dedicated = self.gpu.read()
+        return {pid: (working_set(pid), dedicated.get(pid) if dedicated is not None else None) for pid in pids}
+
+    def close(self):
+        if self.gpu is not None:
+            self.gpu.close()
+
+
 @dataclass(frozen=True)
 class ModelUsage:
     rss: int | None

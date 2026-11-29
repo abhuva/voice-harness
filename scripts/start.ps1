@@ -2,6 +2,7 @@
 param(
     [string]$Assets,
     [switch]$Phone,
+    [switch]$Headless,
     [string]$PhoneOrigin,
     [int]$PhonePort = 8768,
     [string]$PhoneIceAddress
@@ -40,6 +41,7 @@ if ($Phone) {
     }
     if ($PhoneIceAddress) { $appArgs += @('--phone-ice-address', $PhoneIceAddress) }
 }
+if ($Headless) { $appArgs += '--headless' }
 $phonePath = Join-Path $root 'var/phone-runtime'
 & $python -c $bootstrap (Join-Path $root 'src') (Join-Path $root 'var/webrtc-audio-0.2.0') $phonePath @appArgs
 if ($LASTEXITCODE) { throw 'Voice Harness did not start or close normally.' }

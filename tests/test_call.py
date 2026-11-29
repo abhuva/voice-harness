@@ -6,15 +6,15 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, MicrophoneDropout, VoiceError
+from voice_harness.contracts import CallInput, MicrophoneDropout, TurnRequest, VoiceError
 from voice_harness.echo import FRAME_SAMPLES
 from voice_harness.reply import receive_reply
-from voice_harness.provider import reply_events
+from voice_harness.provider import KindroidClient, PostRejected, reply_events
 from voice_harness.state import State
 from voice_harness.speech_input import SpeechInput
 
@@ -213,6 +213,24 @@ class CallTests(unittest.TestCase):
         self.assertEqual(restarted.pending_delivery(), checked.id)
         with self.assertRaises(VoiceError):
             restarted.claim_delivery("second-turn")
+
+    def test_kindroid_rate_limit_refuses_new_turn_without_post_during_cooldown(self):
+        client = KindroidClient.__new__(KindroidClient)
+        client.key, client.kin, client.manager, client.cooldown = "fixture-key", "fixture-kin", None, {}
+
+        def limited():
+            yield from ()
+            rejection = PostRejected(429)
+            rejection.retry_after = "30"
+            raise rejection
+
+        with patch("voice_harness.provider.stream_reply", return_value=limited()) as stream:
+            first = list(client.send(TurnRequest("First"), self.stop))
+            later = list(client.send(TurnRequest("A distinct later turn"), self.stop))
+            stream.assert_called_once()
+        self.assertEqual(first[0].delivery, "not_sent")
+        self.assertEqual(later[0].delivery, "not_sent")
+        self.assertIn("rate limited", later[0].message)
 
     def test_stop_in_capture_sends_nothing(self):
         def capture(settings, stop, stage, accept, **hooks):

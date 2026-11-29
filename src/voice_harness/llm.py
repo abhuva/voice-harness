@@ -164,9 +164,13 @@ def separate_thinking(texts, on_reasoning):
             yield pending
 
 
+DEFAULT_HISTORY_CHARS = 24 * 1024
+
+
 class ChatClient:
-    def __init__(self, profile, key, *, manager=None, post=post_packets, sampling=None):
-        if manager is None:
+    def __init__(self, profile, key, *, manager=None, post=post_packets, sampling=None,
+                 history_chars=DEFAULT_HISTORY_CHARS):
+        if manager is None and post is post_packets:
             from PyQt6.QtNetwork import QNetworkAccessManager
             manager = QNetworkAccessManager()
         self.manager, self.profile, self.key, self.post = manager, profile, key, post
@@ -174,11 +178,12 @@ class ChatClient:
         self.label = profile.name
         self.speaker = f"LLM · {profile.name}"
         self.history = deque(maxlen=8)
+        self.history_chars = history_chars
 
     def send(self, request, stop, *, on_reasoning=None):
         profile = self.profile
         history = []
-        budget = 24 * 1024
+        budget = self.history_chars
         for user, assistant in reversed(self.history):
             budget -= len(user) + len(assistant)
             if budget < 0:
@@ -212,8 +217,7 @@ class ChatClient:
             self.history.append((request.text, "".join(parts)))
             yield ReplyCompleted()
         except PostRejected as exc:
-            rejected = exc.status in (400, 401, 402, 403, 404, 413, 422, 429)
-            yield ReplyFailed(str(exc), "confirmed" if parts else "not_sent" if rejected else "uncertain")
+            yield ReplyFailed(str(exc), "confirmed" if parts else "not_sent" if exc.not_sent else "uncertain")
         except VoiceError as exc:
             yield ReplyFailed(str(exc), "confirmed" if parts else "uncertain")
         finally:

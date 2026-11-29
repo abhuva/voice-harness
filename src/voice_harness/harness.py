@@ -108,7 +108,6 @@ class Harness:
         notified = None
         try:
             while not stop.is_set():
-                self.models.evict_idle(only="decision", scope=job.work.scope)
                 with self._changed:
                     active = tuple(self._reservations[ident] for ident in self._background)
                     yielding = any(work.request.yield_to_interactive for work, _ in self._background.values())
@@ -117,6 +116,8 @@ class Harness:
                     ):
                         admitted = True
                         break
+                if not yielding and self.models.evict_idle(only="decision", scope=job.work.scope):
+                    continue
                 status = self._memory_wait_status(profile, active, job.strict_memory)
                 if status != notified:
                     waiting("Speech recognition · " + status)
@@ -178,7 +179,6 @@ class Harness:
 
     def _admit_desktop(self, job, waiting):
         waiting_with_other_work = None
-        self.models.evict_idle(only="decision", scope=job.work.scope)
         while not job.stop.is_set():
             profile = job.profile
             if job.recognition_on_demand and profile.advisory_memory and profile.memory is not None:

@@ -1,6 +1,8 @@
 # ADR-015 Office-only Jevos scoring
 
 Accepted 2026-11-27 for the first delegated processing capability.
+The desktop now uses the worker protocol described in
+[ADR-017](017-tailnet-model-placement.md).
 
 ## Context
 
@@ -29,3 +31,8 @@ The operator must provide an authorized tunnel. An unavailable office worker
 leaves the newest snapshot pending. Turning Jevos off invalidates outstanding
 results while the independent office runtime can finish an accepted request.
 The trial worker can run with a bounded lifetime.
+
+The current bridge expects the native Jevos API. It recognizes `ready` from
+`/health` and submits `jev-latest` questions to `/v1/systemone`. The local
+Vulkan adapter has its own health and scoring protocol. See
+[office setup and acceptance](../operations.md#office-jevos).

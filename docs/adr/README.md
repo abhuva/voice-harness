@@ -24,3 +24,11 @@ reviewed: 2026-11-26
 | [ADR-013 Tailnet presence and routed reply playback](013-tailnet-routing.md) | Accepted |
 | [ADR-014 Named LLM reply profiles](014-llm-profiles.md) | Accepted |
 | [ADR-015 Office-only Jevos scoring](015-office-jevos.md) | Accepted |
+| [ADR-016 Headless application commands](016-headless-application.md) | Accepted |
+| [ADR-017 Model placement on approved Tailnet workers](017-tailnet-model-placement.md) | Accepted |
+| [ADR-018 Routed model choices and worker defaults](018-routed-tts-settings.md) | Accepted |
+| [ADR-019 Office Pi review worker](019-office-pi-review.md) | Accepted |
+| [ADR-020 Phone turn recovery and replay](020-phone-delivery-and-replay.md) | Accepted |
+| [ADR-021 Routed text completion](021-routed-text-completion.md) | Accepted |
+| [ADR-022 Node model discovery and shared GPU admission](022-node-model-discovery.md) | Accepted |
+| [ADR-023 Long-context completion with a managed Strata backend](023-context-and-strata.md) | Accepted |

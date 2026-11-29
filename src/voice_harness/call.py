@@ -27,7 +27,8 @@ class Turn:
 
 
 def run_call(microphone, open_recognizer, speaker, provider, state, settings, stop, stage, publish, ready,
-             *, work=None, completed=lambda _message: None):
+             *, work=None, completed=lambda _message: None, continue_after_failure=False,
+             issue=lambda *_: None, record_reply=lambda _: nullcontext()):
     """Own devices and turn order and obtain a recognizer for each utterance."""
     if not stop.is_set():
         stage("Opening microphone")
@@ -35,11 +36,11 @@ def run_call(microphone, open_recognizer, speaker, provider, state, settings, st
         with microphone.open(), online(telemetry, "Call orchestrator", "Microphone / speech detection"):
             ready()
             _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
-                          publish, work, completed, telemetry)
+                          publish, work, completed, telemetry, continue_after_failure, issue, record_reply)
 
 
 def _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
-                  publish, work, completed, telemetry):
+                  publish, work, completed, telemetry, continue_after_failure, issue, record_reply):
     closing = Event()
     capture_failed = Event()
     previous = None
@@ -85,7 +86,7 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                 if text:
                     if not turn.reply_done.is_set():
                         turn.waited_for_delivery = True
-                        stage("Draft ready · waiting for the earlier delivery check")
+                        stage("Draft ready · waiting for the earlier reply to settle")
                     return text
             return ""
         except Exception:
@@ -101,7 +102,8 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                 text = incoming.result()
                 if cancel.is_set():
                     break
-                state.claim_delivery(pending.id)
+                reply_label = getattr(provider, "label", "Kindroid")
+                state.claim_delivery(pending.id, destination=reply_label, allow_unresolved=continue_after_failure)
                 if cancel.is_set():
                     state.clear_delivery(pending.id)
                     break
@@ -109,7 +111,6 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                 previous = pending
                 previous.submitted = True
                 publish(Message(previous.id, "Marc", text, "Sending"))
-                reply_label = getattr(provider, "label", "Kindroid")
                 stage(f"Waiting for {reply_label}" + (" · speak to interrupt" if settings.interrupt else ""))
                 if previous.waited_for_delivery:
                     microphone.discard_buffered()
@@ -128,16 +129,24 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                             )
                             attempted = True
                             _receive(provider, speaker, request, previous, interrupt, state,
-                                     cancel, stage, publish, work=work, completed=completed, telemetry=telemetry)
+                                     cancel, stage, publish, work=work, completed=completed, telemetry=telemetry,
+                                     record_reply=record_reply, continuing=continue_after_failure)
                             if work and not previous.confirmed:
                                 raise VoiceError("Delivery was interrupted. Review the conversation.")
-                    except Exception:
+                    except Exception as exc:
                         if not attempted:
                             state.clear_delivery(previous.id)
                             previous.delivery = "not_sent"
                             publish(Message(previous.id, "Marc", text, "Not sent"))
                         if not cancel.is_set():
-                            raise
+                            if not (continue_after_failure and attempted and isinstance(exc, VoiceError)):
+                                raise
+                            if previous.confirmed:
+                                issue("Reply interrupted", "Your message was sent. The reply or its audio ended early.")
+                            elif previous.delivery == "not_sent":
+                                issue("Not sent", str(exc))
+                            else:
+                                issue("Delivery unconfirmed", f"Check {reply_label} for this turn when convenient.")
                 finally:
                     pending.reply_done.set()
                 if not cancel.is_set() and not pending.started.is_set():
@@ -157,7 +166,8 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
 
 
 def _receive(provider, speaker, request, sent, interrupt, state, stop, stage, publish, *,
-             work, completed, telemetry):
+             work, completed, telemetry, record_reply, continuing):
+    bind = getattr(speaker, "set_turn", None)
     answer_id = uuid4().hex
     reply_label = getattr(provider, "label", "Kindroid")
     reply_speaker = getattr(provider, "speaker", "Hannah")
@@ -181,7 +191,9 @@ def _receive(provider, speaker, request, sent, interrupt, state, stop, stage, pu
         completed(Message(answer_id, reply_speaker, body))
 
     try:
-        with online(telemetry, f"{reply_label} connector"):
+        if bind is not None:
+            bind(sent.id)
+        with online(telemetry, f"{reply_label} connector"), record_reply(answer_id):
             receive_reply(speaker, lambda cancel: provider.send(request, cancel), stop, stage, reply_update,
                           interrupt=interrupt, delivery=delivery, complete_text=reply_complete,
                           timing=sent.timing, telemetry=telemetry, reply_label=reply_label)
@@ -189,5 +201,8 @@ def _receive(provider, speaker, request, sent, interrupt, state, stop, stage, pu
             raise VoiceError(f"{reply_label} returned no reply. Check delivery before calling again.")
     finally:
         if not sent.confirmed:
-            status = "Not sent" if sent.delivery == "not_sent" else "Check delivery"
+            if sent.delivery == "uncertain":
+                state.mark_delivery_uncertain(sent.id)
+            status = ("Not sent" if sent.delivery == "not_sent" else
+                      "Delivery unconfirmed" if continuing else "Check delivery")
             publish(Message(sent.id, "Marc", request.text, status))

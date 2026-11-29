@@ -24,10 +24,11 @@ DEVICE = "Vulkan0"
 
 
 class FluidVulkan:
-    def __init__(self, directory, threads, process_started):
+    def __init__(self, directory, threads, process_started, *, device=DEVICE):
         self.directory = directory
         self.threads = threads
         self.process_started = process_started
+        self.device = device
         self.process = None
         self.client = None
         self.reader = None
@@ -56,7 +57,7 @@ class FluidVulkan:
         env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA")
                if key in os.environ}
         env["PATH"] = os.pathsep.join((str(self.directory), str(Path(env.get("SystemRoot", "C:/Windows")) / "System32")))
-        env["PARAKEET_DEVICE"] = DEVICE
+        env["PARAKEET_DEVICE"] = self.device
         env["VK_LOADER_LAYERS_DISABLE"] = "VK_LAYER_AMD_switchable_graphics,VK_LAYER_OW_*"
         self.client = requests.Session()
         self.client.trust_env = False
@@ -76,7 +77,7 @@ class FluidVulkan:
 
         def read_status(pipe):
             for line in pipe:
-                if line.strip() == f"[parakeet] pk::Backend using device: {DEVICE}".encode("ascii"):
+                if line.strip() == f"[parakeet] pk::Backend using device: {self.device}".encode("ascii"):
                     device_confirmed.set()
                 if line.startswith(f"parakeet-server: listening on {self.url} ".encode("ascii")):
                     listening.set()
@@ -86,7 +87,7 @@ class FluidVulkan:
         deadline = monotonic() + 45
         while not stop.is_set() and monotonic() < deadline:
             if self.process.poll() is not None or (listening.is_set() and not device_confirmed.is_set()):
-                raise VoiceError("Fluid Speech Pro could not use Vulkan0. Check the GPU or select CPU in SST.")
+                raise VoiceError(f"Fluid Speech Pro could not use {self.device}. Check the GPU or select CPU in SST.")
             if listening.is_set():
                 try:
                     with self.client.get(self.url + "/health", timeout=0.3, allow_redirects=False) as response:

@@ -2,9 +2,9 @@
 
 [Read the Voice Harness documentation](https://abhuva.github.io/voice-harness/)
 
-A local Windows desktop app for talking to a Kindroid. It transcribes your microphone
-with local Dictate models, sends the completed text turn to Kindroid, and plays the
-streamed reply with local Pocket TTS. The chat window shows both sides as they arrive.
+A Windows voice harness for Kindroid and compatible chat completion providers.
+It can transcribe speech and synthesize replies on the call host or an approved
+Tailnet worker. Desktop and phone calls use the same workflow and saved reply profile.
 
 ## Start on Windows
 
@@ -13,20 +13,21 @@ streamed reply with local Pocket TTS. The chat window shows both sides as they a
    **Start Voice Harness.bat**, or run `.\scripts\start.ps1 -Assets 'D:\voice-bundle'`
    to specify a different bundle. See [setup and operation](docs/operations.md) for
    the expected layout.
-2. The local `.env` holds `KINDROID_AI_ID` and `KINDROID_API_KEY`. Opening the app with
-   credentials requests one recent history page. The TTS and cloning tools also run
-   locally without Kindroid credentials.
+2. For Kindroid, set `KINDROID_AI_ID` and `KINDROID_API_KEY` in the local `.env`.
+   With Kindroid selected at launch, the app attempts one guarded recent history
+   request. For another provider, configure a reply profile in **Chat → LLM** and
+   select it in **Chat → Chat**. Voice previews and cloning run locally.
 3. Click **Call** and speak when the status shows **Listening**. Pause to send the turn.
    The microphone stays open, and speech recognition loads on demand by default. During a
    reply, about three seconds of sustained speech interrupts Kindroid and keeps audio from
    the start of your utterance. If a dropout drops the current draft, pause and
    speak again in the same call. **Stop** ends the call.
-   If the app asks you to check delivery, inspect the Kindroid conversation and then
-   click **I checked delivery** to enable a new call.
+   If the app asks you to check delivery, review the outcome with the provider used
+   for that turn and click **I checked delivery** to enable a new call.
 
-Expand **Playback** in the chat tab for live speed and EQ controls and mute for
+Expand **Playback** in **Chat → Chat** for live speed and EQ controls and mute for
 the next call. **Save playback settings** keeps those choices across restarts.
-The microphone and output meters stay visible. In the **SST** tab,
+The microphone and output meters stay visible. In **Voice → SST**,
 clear **Load recognizer on demand and unload after silence** to load at call
 startup and keep the model warm after **Stop**. The tab also controls pause timing
 and interruption. Click **Save SST settings** to use the selected recognizer and
@@ -41,33 +42,41 @@ Fluid Speech Pro also offers **CPU** and **GPU (Vulkan)** in **SST → Recogniti
 device**. The GPU option uses the optional local Windows Vulkan bundle.
 See [Fluid Speech Pro on Vulkan](docs/operations.md#fluid-speech-pro-on-vulkan).
 
-In **TTS**, choose the English 18M REFL or 7M REFL model, a compatible voice,
+In **Voice → TTS**, choose Pocket TTS 18M REFL, Pocket TTS 7M REFL, or Silencio-2 English, a compatible voice,
 and a **Synthesis device**. **Speak preview** uses the current selection. Click
 **Save TTS settings** to use it for calls and across restarts. The tab shows
-the saved call voice and device alongside any unsaved changes. See the
+the saved call voice and device alongside any unsaved changes. When routed
+to a worker, it shows that worker's installed voices and settings. See
+[model routing](docs/operations.md#model-routing) and the
 [CUDA setup and per-model readings](docs/operations.md#pocket-tts-on-cuda).
-In **Voice cloning**, import recordings, choose one to eight clips, and click
+In **Voice → Voice cloning**, import recordings, choose one to eight clips, and click
 **Clone and save new preset**. Your clone appears in the 18M voice list.
 See [setup and operation](docs/operations.md) for the recording formats and storage paths.
 
-Click **Monitor** to open a separate window for CPU, GPU, RAM, loaded models,
-module activity, recent jobs, and per-turn call timings. In **Jevos**, choose
-**CPU (OpenVINO)** or **GPU (Vulkan)**, set the yes/no questions, and click
-**Save Jevos settings**. The independent **Enable Jevos decision scoring** switch
-can turn the workflow off while keeping the selected device. When enabled,
-the chat heatmap shows up to 100 scored samples from three-message windows. See
-[monitoring and Jevos](docs/operations.md#monitoring-and-jevos) for setup and timing definitions.
+Click **Monitor** to see CPU, GPU, RAM, loaded local models, module activity,
+recent jobs, and per-turn call timings. In **Decision → JevOS**, set the yes/no questions
+and choose **CPU (OpenVINO)** or **GPU (Vulkan)**. **Network → Routing** assigns SST, TTS,
+Jevos, and text completion to this machine, an approved worker on Tailscale, or
+**Automatic**.
+With a named worker selected, each model tab shows its available choices and
+lets authorized clients edit the worker's defaults.
+**Save Jevos settings** applies the independent
+**Enable Jevos decision scoring** switch. The chat heatmap shows up to 100 scored
+samples from three-message windows. See [monitoring and Jevos](docs/operations.md#monitoring-and-jevos)
+and [model routing](docs/operations.md#model-routing).
 
-Open the optional **Phone** tab to pair a browser on your Tailscale network.
+Open the optional **Network → Phone** page to pair a browser on your Tailscale network.
 The phone can use **Push to talk** or **Hands-free · WebRTC** while the laptop
-does the processing. See [Phone calls](docs/operations.md#phone-calls).
+does the processing. The phone gateway also has a console launch mode.
+See [Phone calls](docs/operations.md#phone-calls).
 
-Use **LLM** to save named OpenRouter or compatible reply profiles, then choose
-the next call’s provider in **Chat**. See [Reply profiles](docs/operations.md#reply-profiles)
-and [Office Jevos](docs/operations.md#office-jevos).
-
-Double-click **Start LFM3 Playground.bat** to test the installed local LFM3 models in
-a separate text window. See [LFM3 Playground](docs/operations.md#lfm3-playground).
+**Network → Routing** shows installed models and their availability on approved workers.
+After saving the destination there, open **Chat → Text completion** to choose an
+advertised model, edit its generation settings, and send a test prompt.
+See [Text completion](docs/operations.md#text-completion)
+and [Reply profiles](docs/operations.md#reply-profiles) for call connectors.
+Office Pi review accepts selected committed files through its own job contract.
+See [Office Pi review](docs/operations.md#office-pi-review).
 
 ## Develop
 
