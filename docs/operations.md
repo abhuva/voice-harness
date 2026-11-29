@@ -156,8 +156,11 @@ Double-click **Start LFM3 Playground.bat** at the repository root. The launcher
 starts the installed local LFM3 server when needed. The playground opens as a
 separate text-only window with the local endpoint and model already filled in.
 Use **Model** to switch between the installed `lfm3-local` and
-`lfm3-abliterated` variants. Both use Vulkan and a 4,096-token context. The
-server loads one variant at a time when you send a message. The first reply
+`lfm3-abliterated` variants. The Vulkan runner fits the context at model load
+using available device memory, with a target of 1 GiB of GPU headroom. It can
+use the model's full 262,144-token window when memory permits. The server loads
+one variant at a time when you check context or send a message. Restart a
+server launched by an older version to apply automatic sizing. The first reply
 after a switch can take longer. A switch starts with fresh chat context while
 keeping your prompts, generation settings, and visible replies for comparison.
 The optional abliterated weights are a [Q4_K_M GGUF conversion of OrcaRouter’s model](https://huggingface.co/adolan/LFM3-1.7B-abliterated-GGUF).
@@ -167,17 +170,23 @@ Edit the **System prompt** and **User prompt**, then click **Send** or press
 **Ctrl+Enter**. Generation settings include streaming, temperature, output token
 limit, top-p, top-k, repetition penalty, and seed. **Load file** opens a UTF-8
 Markdown prompt such as `var/lfm3/test-prompt.md`. Save edits in your editor,
-then click **Reload file**. On supported llama.cpp servers, the playground
-counts the formatted prompt and checks it against the context limit before
-generating.
+then click **Reload file**. **Check context** counts the draft without generating
+a reply. It shows the formatted input, reserved output, the smallest displayed
+window size that fits them, and the remaining tokens in the model's active
+window. **Send** checks the budget again and stops an oversized request before
+generation. Shorten the prompts, turn off **Include previous turns**, or lower
+**Max output tokens** to make it fit. A custom endpoint without context metadata
+can still generate replies and shows that the budget is unavailable.
 
 **Thinking mode** offers **Off**, **On**, and **Server default**. With
 thinking on, choose a token limit and look in the **Thinking** tab for the
 trace. **Max output tokens** covers both thinking and the final response.
 The **Chat output** tab and carried history contain the final response.
 
-Clear **Include previous turns** to send each prompt independently. **Stop** cancels the current
-generation. **Clear chat** also cancels a running generation and resets the
+The context check includes all completed turns for the selected model when
+**Include previous turns** is on. Clear that checkbox to send each prompt
+independently. **Stop** cancels the current generation. **Clear chat** also
+cancels a running generation and resets the
 conversation, while **Clear prompts** empties the two text fields. The window
 keeps prompts and replies in memory for the session.
 
@@ -201,6 +210,11 @@ steady, and change one setting at a time.
 For another local llama.cpp endpoint, start it separately and run
 `.\scripts\start-lfm3-playground.ps1 -SkipServer`. Set its loopback chat
 completions URL and type its model ID into **Model**.
+
+The offline playground fixture checks token counts, long inputs, retained chat
+turns, and overflow handling with a loopback server. To check a real machine,
+open the playground, enter a representative prompt, and click **Check context**.
+Confirm the reported active window and send the prompt once to verify generation.
 
 ## Monitoring and Jevos
 
@@ -329,8 +343,8 @@ phone call connects. The network's displayed online state comes from Tailscale.
 1. On the laptop, open **Nodes**, select the work PC, and click **Open playback
    receiver**. The host's **Phone** tab also has the button and a copyable link
    ending in `/listen` for devices without the desktop app.
-2. Enter a device name, such as **Laptop**, and the PIN from the host's **Phone**
-   tab. Click **Connect playback** and keep that browser page open.
+2. Enter a device name, such as **Laptop**. Click **Connect playback** and
+   keep that browser page open.
 3. On the host, select that device under **Play phone call replies on**. Start
    the call from the phone. The phone records, the host processes the call,
    and the receiver plays the reply through its own default audio output.
@@ -339,7 +353,7 @@ If the receiver disconnects, the call stops. Reconnect the receiver or select
 another output before starting a new call. In hands-free mode with remote playback,
 wait for the reply to finish before speaking.
 
-The offline fixture pairs a receiver, sends a synthetic phone utterance, checks
+The offline fixture connects a receiver, sends a synthetic phone utterance, checks
 that reply PCM arrives only at the receiver, and verifies cancellation on
 disconnect. Physical acceptance uses a phone and laptop on the tailnet, with
 the **Nodes** tab showing their connection state and the laptop playing a reply
@@ -356,10 +370,9 @@ during an approved disposable conversation.
    [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 4. Restart Voice Harness from a regular PowerShell window with
    `.\scripts\start.ps1 -Phone -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'`.
-   Open the URL shown on the desktop **Phone** tab, or open the plain HTTPS
-   address and enter the six-digit **Pairing PIN** shown there. To choose your
-   own, enter 4 to 8 digits in the laptop’s **Phone** tab and click **Set pairing PIN**.
-   The pairing link updates immediately. Restarting Voice Harness generates a new PIN.
+   Open the URL shown on the desktop **Phone** tab. HTTPS sessions use the
+   signed-in user identity supplied by private Tailscale Serve. Anyone your
+   tailnet policy gives access to this service can use the phone and receiver pages.
 5. Choose a mode, tap **Start call**, and grant microphone access. In
    **Push to talk**, hold the talk button and release to submit. In
    **Hands-free · WebRTC**, speak and pause as you would at the laptop.
@@ -491,7 +504,7 @@ the worker is unreachable and runs once it returns, even under low laptop RAM.
 A live office trial uses synthetic messages through the second SSH connection.
 
 After phone runtime setup, run `.\scripts\test.ps1 -Pattern test_phone.py`.
-The fixture checks pairing, a single phone session, push-to-talk release, and
+The fixture checks Tailscale identity, a single phone session, push-to-talk release, and
 bidirectional WebRTC audio through a synthetic recognizer, connector, and
 synthesizer. It also checks that disconnect releases the call.
 

@@ -118,6 +118,7 @@ class Window(QWidget):
         self.call = None
         self.closing = False
         self.history_requested = False
+        self.kindroid_cooldown = {}
         decision_path = settings.local / "jevos.json"
         decision_settings = read_settings(decision_path, settings.assets)
         self.decisions = Decisions(harness, decision_settings)
@@ -286,7 +287,8 @@ class Window(QWidget):
         active = self.worker is not None
         state_ok = True
         try:
-            pending = self.harness.state.pending_delivery() is not None
+            delivery_record = self.harness.state.delivery_record()
+            pending = delivery_record is not None
         except StateError:
             state_ok = pending = False
             self.status.setText("Could not read the local delivery state.")
@@ -296,7 +298,7 @@ class Window(QWidget):
         self.review.setEnabled(not active)
         self.delivery.setVisible(pending)
         if pending:
-            self.delivery.setText(f"Review the last {self.llm.active} request before starting another call.")
+            self.delivery.setText(f"Review the unresolved {delivery_record[1] or 'reply provider'} delivery.")
         self.dictation.setEnabled(not active)
         self.strict_memory.setEnabled(not active)
         self.tts.setEnabled(not active)
@@ -340,25 +342,13 @@ class Window(QWidget):
         else:
             self.decisions.clear_context()
 
-    def enable_phone(self, origin, pairing, gateway=None):
+    def enable_phone(self, origin, gateway=None):
         self.phone_gateway = gateway
         page = QWidget()
         form = QFormLayout(page)
-        pin = QLineEdit(pairing.pin)
-        pin.setMaxLength(8)
-        pin.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
-        font = pin.font()
-        font.setPointSize(24)
-        pin.setFont(font)
-        form.addRow("Pairing &PIN", pin)
-        save_pin = QPushButton("Set pairing PIN")
-        form.addRow(save_pin)
-        notice = QLabel("Use 4 to 8 digits.")
-        notice.setAccessibleName("Pairing PIN status")
-        form.addRow(notice)
-        link = QLineEdit(f"{origin}/#code={pairing.pin}")
+        link = QLineEdit(f"{origin}/")
         link.setReadOnly(True)
-        form.addRow("Phone pairing &link", link)
+        form.addRow("Phone &link", link)
         form.addRow("Microphone", QLabel("Phone browser"))
         form.addRow("Processing", QLabel(f"{gethostname()} (this PC)"))
         if gateway is not None:
@@ -418,19 +408,6 @@ class Window(QWidget):
             refresh.timeout.connect(refresh_outputs)
             refresh.start()
 
-        def apply():
-            try:
-                pairing.set_pin(pin.text().strip())
-            except VoiceError as exc:
-                notice.setText(str(exc))
-                return
-            pin.setText(pairing.pin)
-            link.setText(f"{origin}/#code={pairing.pin}")
-            notice.setText("Pairing PIN set.")
-
-        pin.textEdited.connect(lambda _: notice.setText("Click Set pairing PIN to apply."))
-        pin.returnPressed.connect(apply)
-        save_pin.clicked.connect(apply)
         self.tabs.addTab(page, "Phone")
         self.phone_requested.connect(self.start_phone_call, Qt.ConnectionType.QueuedConnection)
         self.phone_disconnected.connect(self.stop_phone_call, Qt.ConnectionType.QueuedConnection)
@@ -461,9 +438,13 @@ class Window(QWidget):
             blocked("The laptop is busy. Wait for the current operation to end.")
             return
         try:
-            if self.harness.state.pending_delivery():
-                blocked("Review the unresolved reply request on the laptop.")
-                return
+            pending = self.harness.state.delivery_record()
+            if pending:
+                text = f"Review the unresolved {pending[1] or 'reply provider'} delivery."
+                if phone is None:
+                    blocked(text)
+                    return
+                phone.event("issue", label="Earlier delivery unconfirmed", text=text)
         except StateError:
             self.update_controls()
             blocked("Could not read the local delivery state.")
@@ -483,7 +464,8 @@ class Window(QWidget):
             call_input = replace(call_input, interrupt=False)
         self.call = CallOperation(self.settings, call_input, playback,
                                   reply_profile=self.llm.profiles.get(self.llm.active), phone=phone,
-                                  desktop_phone_output=desktop_phone_output, receiver=receiver)
+                                  desktop_phone_output=desktop_phone_output, receiver=receiver,
+                                  kindroid_cooldown=self.kindroid_cooldown)
         keys = [recognition_key(self.settings.dictate, call_input, vulkan_directory=self.settings.fluid_vulkan)]
         if playback.speed:
             keys.append(self.settings.synthesis.key(playback))
@@ -731,7 +713,8 @@ class Window(QWidget):
             turn = self.harness.state.pending_delivery()
             if turn:
                 self.harness.state.clear_delivery(turn)
-                self.status.setText("Delivery check recorded. A new call can be started.")
+                self.status.setText("Delivery check recorded." if self.harness.state.pending_delivery()
+                                    else "Delivery check recorded. A new call can be started.")
         except StateError:
             self.status.setText("Could not record the delivery check.")
         self.update_controls()

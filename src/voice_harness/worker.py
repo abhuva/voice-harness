@@ -61,11 +61,12 @@ def call_profile(call_input, playback, synthesis):
 
 class CallOperation:
     def __init__(self, settings, call_input, playback, *, reply_profile=None, phone=None,
-                 desktop_phone_output=False, receiver=None):
+                 desktop_phone_output=False, receiver=None, kindroid_cooldown=None):
         self.settings = settings
         self.call_input = call_input
         self.playback = playback
         self.reply_profile = reply_profile
+        self.kindroid_cooldown = kindroid_cooldown
         self.phone = phone
         self.desktop_phone_output = desktop_phone_output
         self.receiver = receiver
@@ -78,7 +79,7 @@ class CallOperation:
 
     def __call__(self, worker, stop):
         profile = self.reply_profile
-        provider = (KindroidClient(*self.settings.credentials()) if profile is None
+        provider = (KindroidClient(*self.settings.credentials(), cooldown=self.kindroid_cooldown) if profile is None
                     else ChatClient(profile, self.settings.reply_key(profile.credential)))
         reference = None
         if self.phone is None:
@@ -158,10 +159,18 @@ class CallOperation:
                             if endpoint is not None
                             else AudioPlayback(self.playback, worker.speaker_level.emit, reference=reference))
                     self.speaker = SynthesizedSpeech(model, sink)
+                replay = (self.phone.record_reply if self.phone is not None and
+                          not (self.desktop_phone_output or self.receiver) else lambda _: nullcontext())
+
+                def issue(label, text):
+                    if self.phone is not None:
+                        self.phone.event("issue", label=label, text=text)
+
                 run_call(microphone, recognize, self.speaker, provider, harness.state,
                          self.call_input, stop, stage, worker.message.emit, ready,
                          work=harness.call_work(job, cloud=True),
-                         completed=lambda message: worker.completed_message.emit(job.id, message))
+                         completed=lambda message: worker.completed_message.emit(job.id, message),
+                         continue_after_failure=self.phone is not None, record_reply=replay, issue=issue)
         finally:
             self.speaker = None
         return "Call ended."

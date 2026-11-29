@@ -15,6 +15,6 @@ if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
 }
 $modelIds = @()
 if (!$SkipServer) { $modelIds = @(& (Join-Path $PSScriptRoot 'start-lfm3-server.ps1')) }
-$bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from voice_harness.lfm3_playground import main; sys.exit(main(sys.argv[1:]))"
+$bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from voice_harness.lfm3_playground import main; models = sys.argv[1:]; sys.exit(main(models, managed=bool(models)))"
 & $python -c $bootstrap (Join-Path $root 'src') @modelIds
 if ($LASTEXITCODE) { throw 'LFM3 Playground did not start or close normally.' }

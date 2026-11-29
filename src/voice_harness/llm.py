@@ -165,7 +165,8 @@ def separate_thinking(texts, on_reasoning):
 
 
 class ChatClient:
-    def __init__(self, profile, key, *, manager=None, post=post_packets, sampling=None):
+    def __init__(self, profile, key, *, manager=None, post=post_packets, sampling=None,
+                 history_turns=8, history_chars=24 * 1024):
         if manager is None:
             from PyQt6.QtNetwork import QNetworkAccessManager
             manager = QNetworkAccessManager()
@@ -173,22 +174,29 @@ class ChatClient:
         self.sampling = dict(sampling or {})
         self.label = profile.name
         self.speaker = f"LLM · {profile.name}"
-        self.history = deque(maxlen=8)
+        self.history = deque(maxlen=history_turns)
+        self.history_chars = history_chars
+
+    def payload(self, prompt):
+        profile = self.profile
+        history = []
+        budget = self.history_chars
+        for user, assistant in reversed(self.history):
+            if budget is not None:
+                budget -= len(user) + len(assistant)
+                if budget < 0:
+                    break
+            history.extend([{"role": "assistant", "content": assistant}, {"role": "user", "content": user}])
+        if profile.system_prompt:
+            history.append({"role": "system", "content": profile.system_prompt})
+        history.reverse()
+        history.append({"role": "user", "content": prompt})
+        return {**self.sampling, "model": profile.model, "messages": history, "stream": profile.stream,
+                "temperature": profile.temperature, "max_tokens": profile.max_tokens}
 
     def send(self, request, stop, *, on_reasoning=None):
         profile = self.profile
-        history = []
-        budget = 24 * 1024
-        for user, assistant in reversed(self.history):
-            budget -= len(user) + len(assistant)
-            if budget < 0:
-                break
-            history[0:0] = [{"role": "user", "content": user}, {"role": "assistant", "content": assistant}]
-        if profile.system_prompt:
-            history.insert(0, {"role": "system", "content": profile.system_prompt})
-        history.append({"role": "user", "content": request.text})
-        payload = {**self.sampling, "model": profile.model, "messages": history, "stream": profile.stream,
-                   "temperature": profile.temperature, "max_tokens": profile.max_tokens}
+        payload = self.payload(request.text)
         packets = self.post(self.manager, profile.endpoint, self.key, payload, stop,
                             service=profile.name, on_submit=request.on_submit)
         parts = []

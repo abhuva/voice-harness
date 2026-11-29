@@ -16,9 +16,9 @@ separates microphone capture, recognition, delivery and playback.
 ## Decision
 
 We added an opt-in browser client behind a loopback server suitable for
-Tailscale Serve. The page starts a call explicitly and pairs using a
-per-launch numeric PIN with rate-limited attempts. The operator can replace
-the PIN in the desktop Phone tab. Each connection uses the desktop's foreground slot, saved
+Tailscale Serve. The page starts a call explicitly. The gateway checks the browser
+origin and uses the signed-in user identity supplied by private Tailscale Serve
+for HTTPS. Each call uses the desktop's foreground slot, saved
 settings, model leases and durable delivery guard. Provider credentials stay
 on the laptop. Disconnect cancels the matching call.
 

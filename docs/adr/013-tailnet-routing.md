@@ -4,9 +4,9 @@
 
 Voice Harness reads presence from the local Tailscale client. The host overlays
 its processing capabilities, the active phone session, and the playback endpoints
-paired through the existing private phone gateway. The proxy client address
-associates endpoints with devices in the display. Pairing uses the origin and
-PIN checks already enforced by the gateway.
+connected through the existing private phone gateway. The proxy client address
+associates endpoints with devices in the display. Receiver connections use the
+origin and Tailscale Serve identity checks enforced by the gateway.
 
 The host retains the call, model leases, and delivery guard. An operator chooses
 one reply destination for the next phone call. A separate browser receiver plays

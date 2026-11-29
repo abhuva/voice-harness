@@ -84,8 +84,25 @@ class State:
                     COMMIT;
                 """)
                 version = 3
-            if version != 3:
+            if version == 3:
+                db.executescript("""
+                    BEGIN;
+                    ALTER TABLE delivery RENAME TO delivery_legacy;
+                    CREATE TABLE delivery (
+                        turn_id TEXT NOT NULL UNIQUE,
+                        destination TEXT,
+                        status TEXT NOT NULL CHECK (status IN ('sending', 'uncertain'))
+                    );
+                    INSERT INTO delivery SELECT turn_id, NULL, 'uncertain' FROM delivery_legacy;
+                    DROP TABLE delivery_legacy;
+                    CREATE UNIQUE INDEX one_delivery_in_flight ON delivery(status) WHERE status = 'sending';
+                    PRAGMA user_version = 4;
+                    COMMIT;
+                """)
+                version = 4
+            if version != 4:
                 raise VoiceError("The local voice state requires a different version of the app.")
+            db.execute("UPDATE delivery SET status = 'uncertain' WHERE status = 'sending'")
             db.execute("""
                 UPDATE work SET status = CASE
                     WHEN status = 'running' AND retry_safe = 1 AND foreground = 0 THEN 'queued'
@@ -123,16 +140,28 @@ class State:
             db.execute("UPDATE operation SET status = ?, active = 0 WHERE id = ?", (status, ident))
 
     def pending_delivery(self):
-        with self.connect() as db:
-            row = db.execute("SELECT turn_id FROM delivery WHERE slot = 1").fetchone()
-            return row[0] if row else None
+        row = self.delivery_record()
+        return row[0] if row else None
 
-    def claim_delivery(self, turn_id):
+    def delivery_record(self):
+        with self.connect() as db:
+            return db.execute("SELECT turn_id, destination FROM delivery ORDER BY rowid LIMIT 1").fetchone()
+
+    def claim_delivery(self, turn_id, *, destination=None, allow_unresolved=False):
         try:
             with self.connect() as db:
-                db.execute("INSERT INTO delivery VALUES (1, ?)", (turn_id,))
+                inserted = db.execute("""
+                    INSERT INTO delivery (turn_id, destination, status)
+                    SELECT ?, ?, 'sending' WHERE ? OR NOT EXISTS (SELECT 1 FROM delivery)
+                """, (turn_id, destination, allow_unresolved)).rowcount
         except sqlite3.IntegrityError:
-            raise VoiceError("Check the previous delivery before starting another call.") from None
+            inserted = 0
+        if not inserted:
+            raise VoiceError("A previous delivery still needs to settle or be reviewed.")
+
+    def mark_delivery_uncertain(self, turn_id):
+        with self.connect() as db:
+            db.execute("UPDATE delivery SET status = 'uncertain' WHERE turn_id = ?", (turn_id,))
 
     def clear_delivery(self, turn_id):
         with self.connect() as db:

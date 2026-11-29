@@ -1,6 +1,5 @@
 """A standalone text playground for the laptop's local llama.cpp server."""
 
-from collections import deque
 from pathlib import Path
 import sys
 from threading import Event
@@ -48,25 +47,34 @@ class Generation(QThread):
     first_text = pyqtSignal()
     budget_checked = pyqtSignal(str)
 
-    def __init__(self, profile, sampling, prompt, history, parent):
+    def __init__(self, profile, sampling, prompt, history, parent, *, check_only, require_budget):
         super().__init__(parent)
         self.profile, self.sampling, self.prompt = profile, sampling, prompt
         self.history = history
+        self.check_only = check_only
+        self.require_budget = require_budget
         self.stop = Event()
         self.answer = None
         self.note = ""
 
-    def request_with_budget(self, manager, endpoint, key, payload, stop, **options):
+    def check_budget(self, endpoint, payload, stop):
         counts = context_budget(endpoint, payload, stop)
         if stop.is_set():
             return
         if counts is None:
             self.budget_checked.emit("Token budget unavailable for this endpoint.")
-        else:
-            output = payload["max_tokens"]
-            self.budget_checked.emit(counts.display(output))
-            if counts.prompt + output > counts.context:
-                raise VoiceError("This request exceeds the context. Shorten the prompt or lower max output tokens.")
+            if self.require_budget:
+                raise VoiceError("Could not verify the local context window. Check the model or restart the LFM3 server.")
+            return False
+        output = payload["max_tokens"]
+        self.budget_checked.emit(counts.display(output))
+        if counts.prompt + output > counts.context:
+            raise VoiceError("This request exceeds the context. Shorten the prompts, turn off previous turns, "
+                             "or lower max output tokens.")
+        return True
+
+    def request_with_budget(self, manager, endpoint, key, payload, stop, **options):
+        self.check_budget(endpoint, payload, stop)
         yield from post_packets(manager, endpoint, key, payload, stop, **options)
 
     def run(self):
@@ -89,10 +97,14 @@ class Generation(QThread):
             manager = QNetworkAccessManager()
             manager.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
             client = ChatClient(self.profile, "", manager=manager, sampling=self.sampling,
-                                post=self.request_with_budget)
+                                post=self.request_with_budget, history_turns=None, history_chars=None)
             client.history.extend(self.history)
+            if self.check_only:
+                checked = self.check_budget(self.profile.endpoint, client.payload(self.prompt), self.stop)
+                self.note = "Context checked." if checked else "Context check unavailable."
             request = TurnRequest(self.prompt, on_first_text=received_first)
-            for event in client.send(request, self.stop, on_reasoning=received_thinking):
+            events = () if self.check_only else client.send(request, self.stop, on_reasoning=received_thinking)
+            for event in events:
                 if isinstance(event, ReplyText):
                     pieces.append(event.text)
                     self.fragment.emit(event.text)
@@ -117,11 +129,12 @@ class Generation(QThread):
 
 
 class Playground(QWidget):
-    def __init__(self, model_ids=()):
+    def __init__(self, model_ids=(), *, managed=False):
         super().__init__()
         self.setWindowTitle("LFM3 Playground")
         self.resize(1060, 720)
-        self.history = deque(maxlen=8)
+        self.history = []
+        self.managed = managed
         self.history_target = None
         self.system_file = None
         self.job = None
@@ -221,6 +234,9 @@ class Playground(QWidget):
         self.send.setToolTip("Send prompt (Ctrl+Enter)")
         self.send.clicked.connect(self.generate)
         prompt_actions.addWidget(self.send)
+        self.check = QPushButton("Check context")
+        self.check.clicked.connect(lambda: self.generate(check_only=True))
+        prompt_actions.addWidget(self.check)
         self.clear_prompts = QPushButton("Clear prompts")
         self.clear_prompts.clicked.connect(self.reset_prompts)
         prompt_actions.addWidget(self.clear_prompts)
@@ -261,8 +277,8 @@ class Playground(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.budget = QLabel()
-        self.budget.setAccessibleName("Last request token budget")
+        self.budget = QLabel("Check context to see the token budget before sending.")
+        self.budget.setAccessibleName("Context window and last checked token budget")
         self.budget.setTextFormat(Qt.TextFormat.PlainText)
         self.budget.setWordWrap(True)
         layout.addWidget(self.budget)
@@ -292,12 +308,15 @@ class Playground(QWidget):
         if self.system_file is not None:
             self.load_system_file(self.system_file)
 
-    def generate(self):
+    def generate(self, *, check_only=False):
         if self.job is not None or self.closing:
             return
         prompt = self.user.toPlainText().strip()
-        if not prompt or len(prompt) > 16_384:
-            self.status.setText("Enter a user prompt of 1 to 16,384 characters.")
+        if not prompt and not check_only:
+            self.status.setText("Enter a user prompt.")
+            return
+        if len(prompt.encode("utf-8")) > SYSTEM_LIMIT:
+            self.status.setText("Use a user prompt of up to 1 MiB.")
             return
         try:
             endpoint = self.endpoint.text().strip()
@@ -325,22 +344,25 @@ class Playground(QWidget):
             sampling.update(chat_template_kwargs={"enable_thinking": True},
                             reasoning_budget_tokens=self.thinking_limit.value())
         target = (profile.endpoint, profile.model)
-        if self.history_target != target:
+        if not check_only and self.history_target != target:
             self.history.clear()
             self.history_target = target
-        history = tuple(self.history) if self.context.isChecked() else ()
-        self.job = Generation(profile, sampling, prompt, history, self)
+        history = tuple(self.history) if self.context.isChecked() and self.history_target == target else ()
+        self.job = Generation(profile, sampling, prompt, history, self, check_only=check_only,
+                              require_budget=self.managed and profile.endpoint == DEFAULT_ENDPOINT)
         self.job.fragment.connect(self.append_reply)
         self.job.thought.connect(self.append_thinking)
         self.job.budget_checked.connect(self.show_budget)
         self.job.first_text.connect(self.show_receiving)
         self.job.finished.connect(self.finish)
-        separator = "" if self.output.document().isEmpty() else "\n\n"
-        self.append_text(f"{separator}You\n{prompt}\n\nLFM3 · {profile.model}\n")
-        self.thinking_output.clear()
+        if not check_only:
+            separator = "" if self.output.document().isEmpty() else "\n\n"
+            self.append_text(f"{separator}You\n{prompt}\n\nLFM3 · {profile.model}\n")
+            self.thinking_output.clear()
         self.budget.clear()
         self.status.setText("Checking model and prompt…")
         self.send.setEnabled(False)
+        self.check.setEnabled(False)
         self.settings_fields.setEnabled(False)
         self.stop.setEnabled(True)
         self.job.start()
@@ -365,8 +387,9 @@ class Playground(QWidget):
 
     def show_budget(self, text):
         if self.job is not None and not self.job.stop.is_set():
-            self.budget.setText(text)
-            self.status.setText("Waiting for LFM3…")
+            self.budget.setText(f"Last context check · {text}")
+            if not self.job.check_only:
+                self.status.setText("Waiting for LFM3…")
 
     def show_receiving(self):
         if self.job is not None and not self.job.stop.is_set():
@@ -402,12 +425,13 @@ class Playground(QWidget):
             note = "Stopped." if job.stop.is_set() else job.note
             if job.answer is not None and not job.stop.is_set():
                 self.history.append((job.prompt, job.answer))
-            elif note:
+            elif note and not job.check_only:
                 self.append_text(f"\n[{note}]")
             self.status.setText(note)
         job.deleteLater()
         self.clearing = False
         self.send.setEnabled(True)
+        self.check.setEnabled(True)
         self.settings_fields.setEnabled(True)
         self.stop.setEnabled(False)
         if self.closing:
@@ -422,12 +446,12 @@ class Playground(QWidget):
             event.accept()
 
 
-def main(model_ids=()):
+def main(model_ids=(), *, managed=False):
     app = QApplication(sys.argv[:1])
     font = app.font()
     font.setPointSize(11)
     app.setFont(font)
-    window = Playground(model_ids)
+    window = Playground(model_ids, managed=managed)
     window.show()
     return app.exec()
 

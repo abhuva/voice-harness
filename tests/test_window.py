@@ -16,7 +16,6 @@ from voice_harness.decisions import CAPABILITY
 from voice_harness.harness import Harness, Outcome
 from voice_harness.nodes import NodesPanel
 from voice_harness.phone_audio import PhoneAudio
-from voice_harness.phone_pairing import PhonePairing
 from voice_harness.presets import Recipe
 from voice_harness.receiver import PlaybackReceiver
 from voice_harness.settings import Settings
@@ -126,7 +125,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(factory.call_args.kwargs["reply_profile"], saved[active])
 
     def test_phone_uses_desktop_call_slot_and_respects_delivery_guard(self):
-        self.window.enable_phone("http://127.0.0.1:8768", PhonePairing())
+        self.window.enable_phone("http://127.0.0.1:8768")
         self.state.claim_delivery("prior")
         refused = PhoneAudio("ptt")
         self.window.phone_requested.emit(refused)
@@ -157,26 +156,13 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(phone.events[-1]["text"], "Call stopped.")
         self.assertTrue(self.window.start.isEnabled())
 
-    def test_phone_pairing_pin_can_be_edited(self):
-        pairing = PhonePairing()
+    def test_phone_tab_shows_plain_link(self):
         origin = "http://127.0.0.1:8768"
-        self.window.enable_phone(origin, pairing)
+        self.window.enable_phone(origin)
         page = self.window.tabs.widget(self.window.tabs.count() - 1)
-        pin, link = page.findChildren(QLineEdit)
-        apply = page.findChild(QPushButton)
-        original = pairing.pin
-        self.assertEqual(pin.text(), original)
-        self.assertFalse(pin.isReadOnly())
-
-        pin.setText("ABC")
-        apply.click()
-        self.assertEqual(pairing.pin, original)
-        self.assertTrue(link.text().endswith(original))
-
-        pin.setText("0420")
-        apply.click()
-        self.assertEqual(pairing.pin, "0420")
-        self.assertEqual(link.text(), origin + "/#code=0420")
+        link, = page.findChildren(QLineEdit)
+        self.assertTrue(link.isReadOnly())
+        self.assertEqual(link.text(), origin + "/")
 
     def test_nodes_opens_selected_host_playback_in_browser(self):
         with patch.object(NodesPanel, "refresh"):
@@ -197,7 +183,7 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(panel.open_playback.isEnabled())
 
     def test_phone_playback_destination_is_saved_and_applied_to_new_calls(self):
-        self.window.enable_phone("http://127.0.0.1:8768", PhonePairing())
+        self.window.enable_phone("http://127.0.0.1:8768")
         page = self.window.tabs.widget(self.window.tabs.count() - 1)
         output = page.findChild(QComboBox)
         self.assertEqual(output.currentData(), "phone")
@@ -218,7 +204,7 @@ class WindowTests(unittest.TestCase):
         self.settings.save_phone_output(f"receiver:{ident}")
         gateway = SimpleNamespace(receivers=lambda: () if receiver.closed.is_set() else (receiver,),
                                   receiver=lambda key: receiver if key == ident else None)
-        self.window.enable_phone("http://127.0.0.1:8768", PhonePairing(), gateway)
+        self.window.enable_phone("http://127.0.0.1:8768", gateway)
         page = self.window.tabs.widget(self.window.tabs.count() - 1)
         button = next(button for button in page.findChildren(QPushButton) if button.text() == "Open playback receiver")
         with patch("voice_harness.window.QDesktopServices.openUrl", return_value=True) as open_url:

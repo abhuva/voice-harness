@@ -15,7 +15,6 @@ form [type=submit] { margin-top: .5rem; }
 input, select, button, audio { box-sizing: border-box; width: 100%; min-height: 2.8rem; }
 input, select, button { border: 1px solid #527179; border-radius: .5rem; padding: .55rem .8rem; font: inherit; }
 input, select { background: #19292e; }
-#code { font-size: 1.6rem; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
 button { background: #a8e2d5; color: #122822; font-weight: 650; }
 button:disabled { opacity: .55; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #edca7d; outline-offset: 2px; }
@@ -26,3 +25,35 @@ ol { display: grid; gap: .75rem; list-style: none; padding: 0; }
 li { border-radius: .55rem; background: #19292e; padding: .65rem .85rem; overflow-wrap: anywhere; }
 li p { white-space: pre-wrap; margin: .25rem 0; }
 li small { color: #a7c1c9; }
+
+.in-call {
+  box-sizing: border-box;
+  height: 100dvh;
+  padding: max(.6rem, env(safe-area-inset-top)) .8rem max(.6rem, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+#call { flex: 0 0 auto; gap: .45rem; }
+.call-bar, .call-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.call-bar button, .call-actions button { width: auto; }
+.pill {
+  background: #22363b;
+  color: #d8ede6;
+  border-radius: 1rem;
+  padding: .28rem .58rem;
+  font-size: .82rem;
+  line-height: 1.2;
+}
+#elapsed { font-variant-numeric: tabular-nums; }
+#issue { background: #433621; color: #ffe0a1; min-height: 2.25rem; border-color: #8e7040; }
+#issue-detail { margin: 0; padding: .35rem .55rem; color: #ffe0a1; font-size: .85rem; }
+#stop { margin-left: auto; padding: .34rem .55rem; min-height: 2.25rem; font-size: .82rem; }
+.call-actions:empty { display: none; }
+#call #talk { min-height: 2.75rem; flex: 1; }
+#conversation { display: block; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.in-call #conversation { flex: 1; }
+#chat { margin: .15rem 0; }
+.message-body[role=button] { cursor: pointer; border-radius: .2rem; }
+.message-body:focus-visible, #conversation:focus-visible { outline: 2px solid #edca7d; outline-offset: -2px; }
+.replay-action { margin-top: .35rem; width: auto; min-height: 2.5rem; font-size: .85rem; }

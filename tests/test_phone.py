@@ -11,9 +11,8 @@ import unittest
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyText, VoiceError
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyText
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
-from voice_harness.phone_pairing import PhonePairing
 from voice_harness.speaker import SynthesizedSpeech
 from voice_harness.state import State
 from voice_harness.synthesis import PCM
@@ -31,25 +30,6 @@ if PHONE_MODULES:
 
 
 ORIGIN = "http://127.0.0.1:8768"
-
-
-class PhonePairingTests(unittest.TestCase):
-    def test_short_pins_require_rate_limited_pairing(self):
-        now = 0
-        pairing = PhonePairing(clock=lambda: now)
-        self.assertRegex(pairing.pin, r"^[0-9]{6}$")
-        pairing.set_pin("0042")
-        for _ in range(5):
-            with self.assertRaisesRegex(VoiceError, "Check the pairing PIN"):
-                pairing.verify("123")
-        with self.assertRaisesRegex(VoiceError, "Too many"):
-            pairing.verify("0042")
-        now = 60
-        pairing.verify("0042")
-        pairing.set_pin("7890")
-        with self.assertRaises(VoiceError):
-            pairing.verify("0042")
-        pairing.verify("7890")
 
 
 @unittest.skipUnless(PHONE_MODULES, "requires scripts/setup-phone.ps1")
@@ -109,9 +89,11 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         yield ReplyCompleted()
 
     async def connect(self, mode, **data):
-        ws = await self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN)
+        headers = {"Tailscale-User-Login": "fixture@example.invalid"} if self.gateway.origin.startswith("https://") else {}
+        ws = await self.client.ws_connect(self.server.make_url("/session"), origin=self.gateway.origin,
+                                          headers=headers)
         self.addAsyncCleanup(ws.close)
-        await ws.send_json({"type": "call", "code": self.gateway.pairing.pin, "mode": mode, **data})
+        await ws.send_json({"type": "call", "mode": mode, **data})
         return ws
 
     async def until(self, ws, kind):
@@ -124,19 +106,18 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
                     self.fail(body["text"])
         self.fail(message)
 
-    async def test_origin_pairing_and_one_session_are_enforced(self):
+    async def test_origin_and_one_session_are_enforced(self):
         async with self.client.get(self.server.make_url("/")) as page:
             self.assertEqual(page.status, 200)
             self.assertIn("Hands-free", await page.text())
-            self.assertIn('inputmode="numeric"', await page.text())
-            self.assertNotIn(self.gateway.pairing.pin, await page.text())
+            self.assertNotIn('id="code"', await page.text())
         with self.assertRaises(WSServerHandshakeError) as exc:
             await self.client.ws_connect(self.server.make_url("/session"), origin="https://example.invalid")
         self.assertEqual(exc.exception.status, 403)
-        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
-            await socket.send_json({"type": "call", "mode": "ptt", "code": "bad"})
-            result = await socket.receive_json(timeout=3)
-            self.assertEqual(result["type"], "ended")
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN,
+                                         headers={"X-Forwarded-For": "100.64.1.9"})
+        self.assertEqual(exc.exception.status, 403)
         self.assertEqual(self.calls, [])
         first = await self.connect("ptt")
         await self.until(first, "ready")
@@ -145,12 +126,12 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("already active", refused["text"])
         self.assertEqual(len(self.calls), 1)
 
-    async def test_custom_pin_takes_effect_for_the_next_connection(self):
-        previous = self.gateway.pairing.pin
-        self.gateway.pairing.set_pin("0971")
-        rejected = await self.connect("ptt", code=previous)
-        self.assertIn("Check the pairing PIN", (await rejected.receive_json(timeout=3))["text"])
-        socket = await self.connect("ptt", code="0971")
+    async def test_https_requires_serve_identity(self):
+        self.gateway.origin = "https://host.fixture.ts.net"
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(self.server.make_url("/session"), origin=self.gateway.origin)
+        self.assertEqual(exc.exception.status, 403)
+        socket = await self.connect("ptt")
         await self.until(socket, "ready")
 
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
@@ -184,18 +165,15 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((await socket.receive(timeout=3)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
         await self.join_call(phone, thread)
 
-    async def test_paired_receiver_gets_reply_pcm_and_stops_call_on_disconnect(self):
+    async def test_tailnet_receiver_gets_reply_pcm_and_stops_call_on_disconnect(self):
         ident = str(uuid4())
         url = self.server.make_url("/session")
         request = {"type": "receiver", "id": ident, "name": "Laptop"}
-        async with self.client.ws_connect(url, origin=ORIGIN) as denied:
-            await denied.send_json({**request, "code": "invalid"})
-            self.assertEqual((await denied.receive_json(timeout=3))["type"], "ended")
-        self.assertEqual(self.gateway.receivers(), ())
-
-        async with self.client.ws_connect(url, origin=ORIGIN,
-                                          headers={"X-Forwarded-For": "192.0.2.8, 100.64.1.9"}) as receiver:
-            await receiver.send_json({**request, "code": self.gateway.pairing.pin})
+        self.gateway.origin = "https://host.fixture.ts.net"
+        headers = {"Tailscale-User-Login": "fixture@example.invalid",
+                   "X-Forwarded-For": "192.0.2.8, 100.64.1.9"}
+        async with self.client.ws_connect(url, origin=self.gateway.origin, headers=headers) as receiver:
+            await receiver.send_json(request)
             await self.until(receiver, "ready")
             self.receiver = self.gateway.receiver(ident)
             self.assertEqual(self.receiver.address, "100.64.1.9")

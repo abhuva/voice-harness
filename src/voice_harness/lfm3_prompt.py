@@ -31,7 +31,13 @@ class PromptBudget:
     context: int
 
     def display(self, output_tokens):
-        return f"{self.prompt:,} prompt + {output_tokens:,} output / {self.context:,} context tokens"
+        total = self.prompt + output_tokens
+        usage = f"{self.prompt:,} prompt + {output_tokens:,} reserved output = {total:,} tokens"
+        if total > self.context:
+            return f"{usage} · {total - self.context:,} over the {self.context:,}-token window"
+        window = min(self.context, max(1024, 1 << (total - 1).bit_length()))
+        return (f"{usage} · Fits in {window:,} tokens · "
+                f"{self.context - total:,} left in the {self.context:,}-token window")
 
 
 def _metadata(session, method, url, stop, payload=None, *, read_timeout=10):

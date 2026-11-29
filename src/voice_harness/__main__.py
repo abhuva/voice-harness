@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory for .env and local state")
     parser.add_argument("--assets", type=Path, help="Directory containing voice/ and pocket-tts/")
     parser.add_argument("--phone", action="store_true", help="Enable the private phone server")
+    parser.add_argument("--skip-history", action="store_true", help="Skip the startup history request")
     parser.add_argument("--phone-port", type=int, default=8768, help="Phone server loopback port")
     parser.add_argument("--phone-origin", help="Private HTTPS origin exposed by Tailscale Serve")
     parser.add_argument("--phone-ice-address", type=IPv4Address, help="IPv4 address offered for WebRTC")
@@ -69,7 +70,7 @@ def main():
             phone = PhoneServer(args.phone_port, origin, address, window.phone_requested.emit,
                                 window.phone_disconnected.emit)
             phone.start()
-            window.enable_phone(origin, phone.gateway.pairing, phone.gateway)
+            window.enable_phone(origin, phone.gateway)
         phone_tab = window.tabs.currentIndex()
         if phone is not None:
             phone_tab = window.tabs.count() - 1
@@ -88,7 +89,8 @@ def main():
 
     try:
         window.show()
-        window.start_history()
+        if not args.skip_history:
+            window.start_history()
         return app.exec()
     finally:
         if nodes is not None:
