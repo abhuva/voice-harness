@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyText, VoiceError
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
 from voice_harness.phone_pairing import PhonePairing
 from voice_harness.speaker import SynthesizedSpeech
@@ -85,7 +85,9 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         def call():
             try:
                 run_call(mic, lambda *_: nullcontext(recognizer), speaker, provider, self.state,
-                         CallInput(finish=0.25), stop, phone.say, phone.message, lambda: None)
+                         CallInput(finish=0.25), stop, phone.say, phone.message, lambda: None,
+                         continue_after_failure=True, record_reply=phone.record_reply,
+                         issue=lambda label, text: phone.event("issue", label=label, text=text))
             except Exception as exc:
                 self.errors.append(exc)
             finally:
@@ -153,9 +155,32 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         socket = await self.connect("ptt", code="0971")
         await self.until(socket, "ready")
 
+    async def test_saved_sessions_require_pairing_and_select_the_voice_conversation(self):
+        ident = "4cf51edb27ff4ae9a72fc700105d947b"
+        rows = [{"id": ident, "title": "<b>Synthetic session</b>"}]
+        selected = []
+        self.gateway.sessions = lambda: rows
+
+        def start(phone, *, session_id=None):
+            selected.append(session_id)
+            phone.finish("Fixture ended.")
+
+        self.gateway.start_call = start
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
+            await socket.send_json({"type": "sessions", "code": "bad"})
+            self.assertEqual((await socket.receive_json(timeout=3))["type"], "ended")
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
+            await socket.send_json({"type": "sessions", "code": self.gateway.pairing.pin})
+            self.assertEqual(await socket.receive_json(timeout=3), {"type": "sessions", "items": rows})
+        call = await self.connect("ptt", session=ident)
+        async with asyncio.timeout(3):
+            while (await call.receive_json())["type"] != "ended":
+                pass
+        self.assertEqual(selected, [ident])
+
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
         ws = await self.connect("ptt")
-        await self.until(ws, "ready")
+        ready = await self.until(ws, "ready")
         await ws.send_json({"type": "press"})
         frame = (tone(16_000, 1) * 32767).astype("<i2").tobytes()
         for _ in range(20):
@@ -170,9 +195,66 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(packet.data), 960)
         self.assertTrue(any(packet.data))
         self.assertEqual(self.sent, ["Fixture words"])
+        async with asyncio.timeout(5):
+            while True:
+                event = await ws.receive()
+                if event.type == WSMsgType.TEXT and event.json()["type"] == "replay_available":
+                    replay_url = self.server.make_url("/replay/" + event.json()["id"])
+                    break
+        async with self.client.get(replay_url) as response:
+            self.assertEqual(response.status, 403)
+        headers = {"Authorization": "Bearer " + ready["replay_key"]}
+        async with self.client.get(replay_url, headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, "audio/wav")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            replay = await response.read()
+            self.assertEqual(replay[:4], b"RIFF")
+            self.assertEqual(replay[44:1004], packet.data)
+        self.assertEqual(self.sent, ["Fixture words"])
         await ws.close()
         await self.join_call(*self.calls[0])
         self.assertIsNone(self.state.pending_delivery())
+        async with self.client.get(replay_url, headers=headers) as response:
+            self.assertEqual(response.status, 403)
+
+    async def test_failed_turns_leave_phone_connected_and_do_not_resend(self):
+        successful = self.send
+
+        def reply(request, stop):
+            if len(self.sent) < 2:
+                delivery = "not_sent" if not self.sent else "uncertain"
+                self.sent.append(request.text)
+                yield ReplyFailed("Fixture delivery failure.", delivery)
+            else:
+                yield from successful(request, stop)
+
+        self.send = reply
+        ws = await self.connect("ptt")
+        await self.until(ws, "ready")
+
+        async def speak():
+            await ws.send_json({"type": "press"})
+            frame = (tone(16_000, 1) * 32767).astype("<i2").tobytes()
+            for _ in range(20):
+                await ws.send_bytes(frame)
+            await ws.send_json({"type": "release"})
+
+        await speak()
+        self.assertEqual((await self.until(ws, "issue"))["label"], "Not sent")
+        self.assertIsNone(self.state.pending_delivery())
+        await speak()
+        self.assertEqual((await self.until(ws, "issue"))["label"], "Delivery unconfirmed")
+        pending = self.state.pending_delivery()
+        self.assertIsNotNone(pending)
+        await speak()
+        async with asyncio.timeout(5):
+            while (packet := await ws.receive()).type == WSMsgType.TEXT:
+                self.assertNotEqual(packet.json()["type"], "ended")
+        self.assertEqual(packet.type, WSMsgType.BINARY)
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.state.pending_delivery(), pending)
 
     async def test_laptop_can_end_the_phone_session(self):
         socket = await self.connect("ptt")

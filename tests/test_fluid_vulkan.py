@@ -10,7 +10,7 @@ import wave
 import numpy as np
 
 from voice_harness.contracts import VoiceError
-from voice_harness.fluid_vulkan import FLUID_VULKAN_DIRECTORY, MODEL, MODEL_BYTES, FluidVulkan
+from voice_harness.fluid_vulkan import FLUID_VULKAN_DIRECTORY, MODEL, MODEL_BYTES, FluidVulkan, fluid_adapter
 
 
 class FluidVulkanTests(unittest.TestCase):
@@ -38,6 +38,8 @@ class FluidVulkanTests(unittest.TestCase):
                 return process
 
             with (patch("voice_harness.fluid_vulkan.MODEL_BYTES", len(b"fixture")),
+                  patch("voice_harness.fluid_vulkan.fluid_adapter", return_value=(0, "GPU-fixture")),
+                  patch("voice_harness.fluid_vulkan.available_nvidia_vram", return_value=2 * 1024 ** 3),
                   patch("voice_harness.fluid_vulkan.subprocess.Popen", side_effect=start)):
                 self.addCleanup(model.close)
                 with self.assertRaisesRegex(VoiceError, "could not use Vulkan0"):
@@ -45,6 +47,15 @@ class FluidVulkanTests(unittest.TestCase):
                 self.assertFalse(model.ready)
                 model.close()
                 process.kill.assert_called_once()
+
+    def test_selected_adapter_is_used_for_the_vram_budget(self):
+        probe = Mock(stdout=b'[[0,32902,"integrated"],[2,4318,"discrete"]]')
+        with patch("voice_harness.fluid_vulkan.subprocess.run", return_value=probe):
+            with self.assertRaisesRegex(VoiceError, "Vulkan0"):
+                fluid_adapter("Vulkan0")
+            self.assertEqual(fluid_adapter("Vulkan1"), (2, "GPU-discrete"))
+            with self.assertRaises(VoiceError):
+                fluid_adapter("Vulkan\u0661")
 
     def test_sends_mono_pcm_and_treats_empty_transcript_as_valid(self):
         model = FluidVulkan(Path("."), 4, Mock())

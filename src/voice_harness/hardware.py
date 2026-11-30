@@ -43,13 +43,14 @@ def cpu_times():
     return None
 
 
-def _nvidia_readings():
+def _nvidia_readings(gpu_uuid=None):
     binary = shutil.which("nvidia-smi.exe" if os.name == "nt" else "nvidia-smi")
     if binary is None:
         return ()
     try:
         result = subprocess.run(
-            [binary, "--query-gpu=name,utilization.gpu,memory.free,memory.total", "--format=csv,noheader,nounits"],
+            [binary, "--query-gpu=name,utilization.gpu,memory.free,memory.total", "--format=csv,noheader,nounits",
+             *([f"--id={gpu_uuid}"] if gpu_uuid is not None else ())],
             capture_output=True, check=True, text=True, errors="replace", timeout=2,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -66,12 +67,29 @@ def gpus():
                      for name, util, free, total in _nvidia_readings()) or "GPU telemetry unavailable"
 
 
-def available_nvidia_vram():
+def available_nvidia_vram(*, gpu_uuid=None):
     """A single NVIDIA adapter can be matched to the confirmed Vulkan worker device."""
-    rows = _nvidia_readings()
+    rows = _nvidia_readings() if gpu_uuid is None else _nvidia_readings(gpu_uuid)
     if len(rows) == 1 and rows[0][2].isdecimal():
         return int(rows[0][2]) * 1024 ** 2
     return None
+
+
+class ProcessMemory:
+    """Measure only processes that an execution adapter owns."""
+
+    def __init__(self):
+        self.gpu = None
+
+    def read(self, pids):
+        if self.gpu is None:
+            self.gpu = GpuCounters()
+        _, dedicated = self.gpu.read()
+        return {pid: (working_set(pid), dedicated.get(pid) if dedicated is not None else None) for pid in pids}
+
+    def close(self):
+        if self.gpu is not None:
+            self.gpu.close()
 
 
 @dataclass(frozen=True)

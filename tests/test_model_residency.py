@@ -14,7 +14,7 @@ from voice_harness.residency import ModelKey, ModelResidency
 from voice_harness.state import State
 from voice_harness.synthesis import SynthesisFactory
 from voice_harness.work_types import Lineage, ResourceProfile
-from voice_harness.worker import CallOperation
+from voice_harness.call_runtime import CallOperation
 
 
 class Model:
@@ -194,14 +194,13 @@ class ModelResidencyTests(unittest.TestCase):
                 stop.set()
 
             worker = Mock(harness=harness)
-            with (patch("voice_harness.worker.DictateRecognizer", STT),
+            with (patch("voice_harness.call_runtime.DictateRecognizer", STT),
                   patch("voice_harness.synthesis.PocketSynthesizer", TTS),
-                  patch("voice_harness.worker.run_call", side_effect=run),
-                  patch("voice_harness.worker.KindroidClient")):
+                  patch("voice_harness.call_runtime.run_call", side_effect=run)):
                 for tts in (playback, Playback("18m", "alba", 0.3, speed=1.1),
                             Playback("7m", "alba", 0.3)):
                     worker.job = harness.submit("Call")
-                    operation = CallOperation(settings, call_input, tts)
+                    operation = CallOperation(settings, call_input, tts, session=Mock(cloud=True))
                     self.assertEqual(harness.execute(worker.job, lambda stop: operation(worker, stop)),
                                      "Call stopped.")
                     self.assertIsNone(operation.speaker)
@@ -233,14 +232,13 @@ class ModelResidencyTests(unittest.TestCase):
                         self.assertIs(model, recognizer)
                 stop.set()
 
-            with (patch("voice_harness.worker.DictateRecognizer", return_value=recognizer) as create,
-                  patch("voice_harness.worker.run_call", side_effect=run),
-                  patch("voice_harness.worker.KindroidClient"),
+            with (patch("voice_harness.call_runtime.DictateRecognizer", return_value=recognizer) as create,
+                  patch("voice_harness.call_runtime.run_call", side_effect=run),
                   patch("voice_harness.residency.Timer") as timer):
                 for _ in range(2):
                     worker.job = harness.submit("Call")
                     operation = CallOperation(settings, CallInput(stt_on_demand=False),
-                                              Playback("18m", "alba", 0.3, speed=0))
+                                              Playback("18m", "alba", 0.3, speed=0), session=Mock(cloud=True))
                     self.assertEqual(harness.execute(worker.job, lambda stop: operation(worker, stop)), "Call stopped.")
                     self.assertEqual(harness.models.snapshot()[0][1], "Warm")
                 timer.assert_not_called()
@@ -264,14 +262,14 @@ class ModelResidencyTests(unittest.TestCase):
                 with recognize("turn", stop, stage) as model:
                     selected.append(model)
 
-            with (patch("voice_harness.worker.DictateRecognizer", return_value=cpu),
-                  patch("voice_harness.worker.FluidVulkan", return_value=gpu),
-                  patch("voice_harness.worker.run_call", side_effect=run),
-                  patch("voice_harness.worker.KindroidClient")):
+            with (patch("voice_harness.call_runtime.DictateRecognizer", return_value=cpu),
+                  patch("voice_harness.call_runtime.FluidVulkan", return_value=gpu),
+                  patch("voice_harness.call_runtime.run_call", side_effect=run)):
                 for backend, dynamic in (("cpu", False), ("vulkan", False), ("cpu", True)):
                     options = CallInput(model="fluid-speech-pro", stt_backend=backend, stt_on_demand=dynamic)
                     worker.job = harness.submit("Call", recognition_on_demand=dynamic)
-                    operation = CallOperation(settings, options, Playback("18m", "alba", 0.3, speed=0))
+                    operation = CallOperation(settings, options, Playback("18m", "alba", 0.3, speed=0),
+                                              session=Mock(cloud=True))
                     self.assertEqual(harness.execute(worker.job, lambda stop: operation(worker, stop)), "Call ended.")
                     self.assertEqual(harness.models.snapshot()[0][0].configuration[-1], backend)
             self.assertEqual(selected, [cpu, gpu, cpu])

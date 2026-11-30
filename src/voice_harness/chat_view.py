@@ -29,6 +29,13 @@ class ChatView(QScrollArea):
         if self.follow:
             self.verticalScrollBar().setValue(maximum)
 
+    def clear(self):
+        for row, _, _ in self.entries.values():
+            self.rows.removeWidget(row)
+            row.deleteLater()
+        self.entries.clear()
+        self.follow = True
+
     def put(self, ident, speaker, origin, text, status=""):
         if ident not in self.entries:
             if len(self.entries) >= 500:

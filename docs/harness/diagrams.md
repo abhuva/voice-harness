@@ -4,7 +4,7 @@ description: The voice workflow, independent jobs, and the lifetime of warm spee
 kind: reference
 scope: harness
 status: current
-reviewed: 2026-11-26
+reviewed: 2026-11-30
 ---
 
 # Architecture diagrams
@@ -18,33 +18,44 @@ delivery, streamed text, and a terminal outcome.
 ```mermaid
 flowchart TB
     UI["Desktop UI"]
+    PH["Phone gateway"]
+    A["Application commands"]
     H["Harness"]
     C["Call orchestrator"]
     S["App-owned STT and TTS"]
-    I["Capture and echo cancellation"]
+    I["Desktop or phone capture"]
     R["Reply connector"]
-    K["Kindroid"]
-    P["Playback"]
+    K["Kindroid or saved compatible endpoint"]
+    P["Windows output, phone or paired receiver"]
     D[("Local state and artifacts")]
 
-    UI -->|"Submits and cancels"| H
+    UI -->|"Operator commands"| A
+    PH -->|"Start and disconnect"| A
+    A -->|"Submits and cancels"| H
+    A -->|"Presentation events"| UI
     H -->|"Admits foreground job"| C
     H <-->|"Durable claims and outcomes"| D
     C -->|"Borrows TTS for the call and STT by residency mode"| S
     I -->|"Speech chunks"| S
     S -->|"Recognized text"| C
-    C -->|"Claims reply work"| R
+    C -->|"Requests a reply claim"| H
+    C -->|"Submits the claimed turn"| R
     R <-->|"One submitted turn and streamed reply"| K
     R -->|"Delivery, text and completion"| C
     C -->|"Text segments"| S
     S -->|"PCM"| P
-    P -.->|"Render reference"| I
+    P -.->|"Local render reference when available"| I
 ```
+
+The caller records delivery before contacting a provider. Uncertain sends
+remain available for desktop reconciliation. Phone capture can continue
+with a new turn after a recoverable exchange failure, and the handset can
+request recent completed audio from its active call.
 
 ## Recognition after a long pause
 
 In dynamic mode the microphone opens independently of STT. A call acquires the
-selected Pocket voice when unmuted and borrows recognition for spoken turns.
+selected synthesis model when unmuted and borrows recognition for spoken turns.
 Warm mode borrows STT before opening the microphone and releases it after the
 call with no silence deadline.
 
@@ -100,24 +111,64 @@ flowchart TB
 ```mermaid
 flowchart LR
     C["Call orchestrator"]
+    A["Application message handoff"]
     O["Complete-message observer"]
     H["Harness admission and claims"]
-    J["Local Jevos scorer"]
+    J["Local OpenVINO or Vulkan scorer"]
+    OJ["Approved Tailnet worker"]
+    JW["Worker-owned Jevos process"]
     D[("Rolling SQLite scores")]
     V["Chat-side heatmap"]
     M["Monitor window"]
     T["Module activity and call timings"]
     R["Host and model readings"]
+    N["Nodes tab"]
 
-    C -->|"Confirmed operator message or complete Kindroid text"| O
+    C -->|"Confirmed operator message or complete provider reply"| A
+    A -->|"Completed messages and explicit history seed"| O
     O -->|"Three full messages in memory"| H
     H -->|"Admitted local claim"| J
+    H -->|"Bounded scoring job after remote admission"| OJ
+    OJ <-->|"Native or Vulkan scoring"| JW
     J -->|"Question probabilities and provenance"| D
+    OJ -->|"Question probabilities and provenance"| D
+    OJ -->|"Readiness and available resources"| N
     D -->|"Completed scores"| V
     H -->|"Job state"| M
     C --> T
     T --> M
     R --> M
+```
+
+## Text completion and Office review
+
+Completion uses one foreground job and reports live progress. Office review
+uses its own background job and publishes a saved report. On Office PC, the
+managed inference runtimes share a GPU lock within the Windows account that
+runs the services.
+
+```mermaid
+flowchart LR
+    D["Desktop tabs"]
+    A["Application commands"]
+    H["Harness admission and claims"]
+    C["Completion on execution node"]
+    W["Approved model worker"]
+    R["Managed llama.cpp or Strata"]
+    S["Granted Git snapshot"]
+    P["Office Pi review worker"]
+    O[("Versioned review report")]
+
+    D --> A
+    A --> H
+    H -->|"Local completion"| C
+    H -->|"Routed completion claim"| W
+    W --> C
+    C <-->|"Private loopback"| R
+    C -->|"Budget, text, and terminal result"| A
+    S -->|"Authorized input"| H
+    H -->|"Review job and lineage"| P
+    P -->|"Report and provenance"| O
 ```
 
 See the [voice runtime](../architecture.md) for current adapters and the

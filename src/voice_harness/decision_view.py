@@ -1,6 +1,5 @@
 """Jevos settings and a rolling question-by-time score heatmap."""
 
-from dataclasses import replace
 from datetime import datetime
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -11,8 +10,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .contracts import VoiceError
-from .decisions import DEVICES, QUESTIONS, save_settings, validate_settings
-from .office_worker import loopback_url
+from .decisions import DEVICES, QUESTIONS
+from .routed_model_view import RoutedModelControls
 
 
 QUESTION_LABELS = dict(zip(QUESTIONS, (
@@ -33,34 +32,25 @@ def score_colors(probability):
 
 
 class DecisionControls(QWidget):
-    saved = pyqtSignal(object)
+    saved = pyqtSignal()
 
-    def __init__(self, settings, path, *, vulkan_directory=None):
+    def __init__(self, settings, save):
         super().__init__()
-        self.path = path
-        self.vulkan_directory = vulkan_directory
+        self.save_settings = save
         self.settings = settings
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        form = self.form = QFormLayout()
         layout.addLayout(form)
         self.enabled = QCheckBox("Enable Jevos decision scoring")
         self.enabled.setChecked(settings.enabled)
         form.addRow(self.enabled)
-        self.route = QComboBox()
-        self.route.addItem("Local laptop", "local")
-        self.route.addItem("Office only", "office")
-        self.route.setCurrentIndex(self.route.findData(settings.route))
-        form.addRow("Run scoring &on", self.route)
-        self.office_url = QLineEdit(settings.office_url)
-        self.office_url.setToolTip("Local address of the SSH tunnel to the office worker.")
-        form.addRow("Office &tunnel URL", self.office_url)
         self.backend = QComboBox()
         for ident, label in DEVICES.items():
             self.backend.addItem(label, ident)
         self.backend.setCurrentIndex(self.backend.findData(settings.backend))
         self.backend.setToolTip("GPU (Vulkan) uses the local bundle installed by scripts/setup-jevos-vulkan.ps1.")
         form.addRow("Scoring &device", self.backend)
-        folder = QHBoxLayout()
+        folder = self.folder = QHBoxLayout()
         self.directory = QLineEdit(settings.directory)
         self.directory.setAccessibleName("Jevos v5 installation folder")
         folder.addWidget(self.directory)
@@ -68,6 +58,8 @@ class DecisionControls(QWidget):
         self.browse_button.clicked.connect(self.browse)
         folder.addWidget(self.browse_button)
         form.addRow("Jevos CPU installation &folder", folder)
+        self.routed_model = RoutedModelControls("decision")
+        form.addRow(self.routed_model)
         self.questions = QPlainTextEdit("\n".join(settings.questions))
         self.questions.setAccessibleName("Jevos yes/no questions")
         form.addRow("Yes/no &questions, one per line", self.questions)
@@ -84,7 +76,6 @@ class DecisionControls(QWidget):
             field.setEnabled(settings.enabled)
             self.enabled.toggled.connect(field.setEnabled)
         self.enabled.toggled.connect(self.update_fields)
-        self.route.currentIndexChanged.connect(self.update_fields)
         self.backend.currentIndexChanged.connect(self.update_fields)
         self.status = QLabel()
         self.status.setAccessibleName("Jevos settings status")
@@ -95,15 +86,21 @@ class DecisionControls(QWidget):
         self.update_fields()
 
     def update_fields(self):
-        local = self.route.currentData() == "local"
-        self.backend.setEnabled(local)
-        self.office_url.setEnabled(not local)
-        cpu = local and self.enabled.isChecked() and self.backend.currentData() == "cpu"
+        cpu = self.enabled.isChecked() and self.backend.currentData() == "cpu"
         self.directory.setEnabled(cpu)
         self.browse_button.setEnabled(cpu)
         state = "On" if self.settings.enabled else "Off"
-        target = "Office only" if self.settings.route == "office" else DEVICES[self.settings.backend]
-        self.status.setText(f"Saved · {state} · {target}")
+        device = f" · {DEVICES[self.settings.backend]}" if self.routed_model.view is None else ""
+        self.status.setText(f"Saved · {state}{device}")
+
+    def show_model_settings(self, view):
+        local = view is None
+        switched = local != (self.routed_model.view is None)
+        self.routed_model.render(view)
+        if switched:
+            self.form.setRowVisible(self.backend, local)
+            self.form.setRowVisible(self.folder, local)
+            self.update_fields()
 
     def browse(self):
         path = QFileDialog.getExistingDirectory(self, "Choose the Jevos v5 installation", self.directory.text())
@@ -111,23 +108,10 @@ class DecisionControls(QWidget):
             self.directory.setText(path)
 
     def apply(self):
-        notice = ""
         try:
-            backend = self.backend.currentData()
-            route = self.route.currentData()
-            office_url = self.office_url.text()
-            if self.enabled.isChecked():
-                questions = [line.strip() for line in self.questions.toPlainText().splitlines() if line.strip()]
-                settings = validate_settings(True, self.directory.text(), questions, backend=backend,
-                                             vulkan_directory=self.vulkan_directory, route=route, office_url=office_url)
-            else:
-                try:
-                    office_url = loopback_url(office_url.strip())
-                except ValueError:
-                    office_url = self.settings.office_url
-                    notice = " · Kept the saved tunnel URL. Enter a valid loopback URL to change it."
-                settings = replace(self.settings, enabled=False, backend=backend, route=route, office_url=office_url)
-            save_settings(self.path, settings)
+            questions = tuple(line.strip() for line in self.questions.toPlainText().splitlines() if line.strip())
+            settings = self.save_settings(self.enabled.isChecked(), self.directory.text(), questions,
+                                          self.backend.currentData(), self.routed_model.settings())
         except VoiceError as exc:
             self.status.setText(str(exc))
         except OSError:
@@ -135,9 +119,7 @@ class DecisionControls(QWidget):
         else:
             self.settings = settings
             self.update_fields()
-            if notice:
-                self.status.setText(self.status.text() + notice)
-            self.saved.emit(settings)
+            self.saved.emit()
 
 
 class DecisionHeatmap(QWidget):

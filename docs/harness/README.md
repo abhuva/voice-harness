@@ -26,6 +26,7 @@ what the operator can do and by the contracts modules provide.
 | Modules | Scoped capabilities and their declared inputs, outputs, side effects, data needs, and expected resources. Workers perform work. Decision models can publish findings or propose follow-up work within their scope. |
 | Orchestrators | The state and decisions of a workflow. A call orchestrator owns a call, advances its turns, and decides when audio plays or a delayed result belongs in the conversation. |
 | Harness | Event delivery, work claims, cancellation, resource allocation, and enforcement of operator policies. |
+| Operator interfaces | Submit explicit commands and present state and outcomes. The application accepts the same commands from desktop and headless clients. |
 | Shared data | Versioned inputs and results, with permissions and provenance. Results can outlive the worker and workflow that produced them. |
 
 A decision model informs an orchestrator. The orchestrator decides which

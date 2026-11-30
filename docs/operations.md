@@ -2,7 +2,7 @@
 kind: guide
 scope: windows-voice
 status: current
-reviewed: 2026-11-25
+reviewed: 2026-11-30
 ---
 
 # Setup and operation
@@ -25,15 +25,38 @@ paths above or install the Python package into a compatible local environment an
 run `voice-harness --root <settings-directory> --assets <bundle-directory>`.
 The package contains the app but the portable interpreter, native executable,
 models and voice recordings are installed separately under their own terms.
-The launcher reuses the bundle in place. The voice process lock, history
-spacing/cooldown timestamp, imported recordings and saved clone presets are shared
+The launcher reuses the bundle in place. The voice process lock, imported
+recordings and saved clone presets are shared
 with the original voice frontend. Close that frontend before starting the new one.
 Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` and
-`KINDROID_API_KEY` in the local `.env` to enable live calls.
+`KINDROID_API_KEY` in the local `.env` for Kindroid calls. See
+[Reply profiles](#reply-profiles) for compatible endpoints.
+
+## Desktop window
+
+Voice Harness fits within the usable area of the current display, including
+when you move it to a smaller monitor. Use the standard Windows controls to
+resize or maximize it. The two tab rows stay at the top while the page and
+call controls scroll below them. Each group remembers its selected page
+while the window is open.
+
+| Group | Pages |
+|---|---|
+| Chat | Sessions, Local Model, Cloud Model |
+| Voice | SST, TTS, Voice cloning |
+| Decision | JevOS |
+| Network | Nodes, Routing, Phone when the desktop gateway is enabled |
+
+**Chat → Sessions** uses a compact, independently scrollable conversation panel,
+two level meters, and the Jevos heatmap. Use **Older messages** to page farther
+back and **Latest messages** to return to the current turns.
 
 ## During a call
 
-- **Call** opens the microphone after preparing the saved Pocket TTS voice when
+These controls describe the desktop call. See [Phone calls](#phone-calls) for
+the handset's recovery and replay behavior.
+
+- **Call** opens the microphone after preparing the saved TTS voice when
   unmuted and the recognizer when warm mode is selected. Speak after **Listening**.
   In dynamic mode, capture keeps up to two seconds of cleaned mic lead-in and
   continues recording while speech recognition loads. The
@@ -42,14 +65,14 @@ Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` an
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
-  early while Kindroid is still replying, it is discarded. If the reply ends while
+  early while the provider is still replying, it is discarded. If the reply ends while
   you are still speaking, the captured audio becomes your next normal turn.
   When interrupted, the app drops queued speech and fades the current output.
   If the prior
   POST has no reply yet, the new draft stays local until the previous delivery
   is confirmed. If the earlier delivery fails or stays uncertain, the app keeps
-  the draft in the window and stops. Review the Kindroid conversation before a
-  new call.
+  the draft in the window and stops. Review the request with the provider used
+  for that turn before starting a new call.
 - Brief microphone gaps during dictation are filled with silence, up to 100 ms
   per utterance. The finish-pause timer uses captured audio. If the loss exceeds
   that limit, the app marks the draft **Not sent · microphone dropout** and
@@ -62,23 +85,22 @@ Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` an
   the actual audio sent to the speaker. Without it, interruption is available
   during silent reply waits and muted calls. The detector waits through recent
   speaker output. Use **SST → Interrupt Kindroid replies by speaking** to
-  disable interruption if your audio setup triggers it unexpectedly.
+  disable interruption if your audio setup triggers it unexpectedly. The label
+  mentions Kindroid and the setting applies to all desktop reply profiles.
 - Expand **Playback** in the chat tab to adjust speed, EQ and mute. Speed and EQ
   affect playback as it runs. Mute applies to the next call. Click **Save playback
   settings** to persist those controls. Click **Save SST settings** in **SST**
   to apply recognizer and dictation changes to the next call.
-- The app tries one recent history request at startup when `.env` is present. It shows
-  up to ten displayable messages from a page of up to 100 records within the
-  forward 24-hour range and flags when newer records are outside that page. There is
-  no automatic pagination.
+- Opening a session shows its locally saved transcript. Opening the app or a
+  session uses the session database for history.
 - **Stop** cancels capture, remote waiting and queued playback. Recognition follows
   the selected residency mode after the call ends. A different recognition model
   or thread count takes effect when the next call loads the recognizer. A different TTS
   model, voice or temperature reloads synthesis. A preview also uses the synthesis
   slot. App exit and foreground memory pressure can release idle models.
 - During native recognition load or decode the status can remain **Stopping**
-  until that operation returns. If delivery is unresolved, check the Kindroid
-  conversation and mark it reviewed before starting a new call.
+  until that operation returns. If delivery is unresolved, use **I checked
+  delivery** after verifying the outcome with the provider used for that turn.
 
 ## Memory settings
 
@@ -119,6 +141,9 @@ The baseline speech bundle still supplies the Windows app runtime.
 In **SST**, select **Fluid Speech Pro** as the recognizer and **GPU (Vulkan)**
 under **Recognition device**. Choose **CPU** to use the existing Sherpa-ONNX
 model. Click **Save SST settings** to apply the selection to the next call.
+Fluid checks for 1,250 MiB of free VRAM on its selected NVIDIA adapter before
+loading. A worker’s `-SttVulkanDevice` selects its Vulkan adapter, with `Vulkan0`
+as the default.
 With **Load recognizer on demand and unload after silence** cleared, the GPU
 worker warms up before **Listening** and stays resident between matching calls.
 In dynamic mode, the first utterance can wait while the worker warms up.
@@ -132,44 +157,113 @@ and input. A GPU startup or decode failure appears in the call status. Select
 
 ## Reply profiles
 
-The **Chat** tab’s **Reply profile** selector saves the provider for the next
-desktop or phone call. **Kindroid** is the default. Open **LLM** to edit the
-example **Gemini Fast** profile or click **New profile** to create another.
-**Save LLM profile** saves the form. Choose the profile separately in **Chat**.
+### Sessions and prompts
 
-The OpenRouter example uses the full URL
-`https://openrouter.ai/api/v1/chat/completions` and the model ID
-`google/gemini-2.5-flash-lite`. Add `OPENROUTER_API_KEY` to the local `.env`
-file before starting a call. The profile stores the credential name.
-Streaming lets TTS begin while text arrives. The temperature, reply token limit,
-and optional system prompt apply to that profile. A new call starts fresh and
-only carries completed turns from its own session. Kindroid history is loaded
-on launch with Kindroid selected. [OpenRouter chat API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
+1. In **Chat → Sessions**, click **New session** and name the conversation.
+   Choose a saved model profile directly, or choose a prompt profile.
+   Use **Prompt profiles** to save a named system prompt with a local or cloud model.
+2. Open the conversation from the session picker. Click **Send** for a typed
+   turn, or **Call** for dictated turns and spoken replies. **Stop** ends the
+   current generation, call, or playback. End the call to resume typing in the
+   same session. **Play last reply** speaks the
+   newest completed response again using the current TTS route and voice.
+3. Use **Change profile** to apply different settings or the latest edits to a
+   saved profile. Each session pins the effective model and prompt at creation
+   or explicit change. Subsequent edits to reusable profiles apply when you
+   choose them again. The first turn with different settings is labeled in history.
 
-A compatible endpoint can use a different HTTPS URL and its own credential
-variable. A loopback HTTP endpoint can use an empty credential field. An
-interrupted or uncertain send goes through the existing delivery review.
+Local and compatible API requests include up to eight recent completed exchanges.
+Compatible API requests use a 24,576-character history budget. Local requests
+also apply the selected generation settings and the backend’s token window.
+The transcript retains earlier and interrupted turns. When you select a compatible
+cloud model, **Send** or **Call** authorizes use of the relevant recent conversation
+at its configured endpoint.
 
-## LFM3 Playground
+### Cloud Model
 
-Double-click **Start LFM3 Playground.bat** at the repository root. The launcher
-starts the installed local LFM3 server when needed. The playground opens as a
-separate text-only window with the local endpoint and model already filled in.
-Use **Model** to switch between the installed `lfm3-local` and
-`lfm3-abliterated` variants. Both use Vulkan and a 4,096-token context. The
-server loads one variant at a time when you send a message. The first reply
-after a switch can take longer. A switch starts with fresh chat context while
-keeping your prompts, generation settings, and visible replies for comparison.
-The optional abliterated weights are a [Q4_K_M GGUF conversion of OrcaRouter’s model](https://huggingface.co/adolan/LFM3-1.7B-abliterated-GGUF).
-The launcher looks for `LFM3-1.7B-abliterated-Q4_K_M.gguf` in `var/lfm3`.
+**Kindroid** uses the host’s `KINDROID_API_KEY` and `KINDROID_AI_ID` by default.
+Use **Chat → Cloud Model** to save profiles that reference other environment
+variable names. Kindroid uses the configured persona and its provider-side
+conversation. Two local sessions using the same AI ID continue that same
+provider conversation. For a prompt profile referencing Kindroid, leave the
+system prompt empty. The session pins the configured AI identity on first use.
+
+The supplied **Gemini Fast** profile uses the OpenRouter chat completions URL
+`https://openrouter.ai/api/v1/chat/completions` and model ID
+`google/gemini-2.5-flash-lite`. Add `OPENROUTER_API_KEY` to the host’s local
+`.env`. The form saves the variable name, model, temperature, reply token limit,
+and streaming preference. Custom HTTPS endpoints use their own credential
+variable. An HTTP loopback endpoint can use an empty credential field.
+**Test in a new session** opens a test conversation. **Send** submits the prompt
+to the configured provider. [OpenRouter chat API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
+
+If a cloud delivery is uncertain, check the configured provider conversation
+and use **I checked delivery** on the desktop. The turn and its recovery record
+survive restart. Paired phone calls can continue with a fresh turn after an issue.
+
+### Session storage and backup
+
+The harness stores model profiles, prompt profiles, and text transcripts in
+`var/sessions.sqlite3` under its settings root. The first launch imports saved
+legacy API reply profiles and turns their nonempty system prompts into prompt
+profiles. The previously selected reply profile seeds the initial **Conversation**.
+Earlier provider-side history remains with the provider. Raw audio stays
+in the live audio path, with bounded handset replay during an active call.
+
+Treat the session database and its WAL sidecar as private conversation data.
+For a simple backup, close the app cleanly and copy `sessions.sqlite3` to private
+storage. For a live backup use SQLite’s backup API. The existing
+`var/state.sqlite3` holds runtime and delivery recovery records. Preserve it
+alongside the session backup if you need recovery state. Restore while the host
+is stopped. Keep credentials in the host’s `.env`.
+
+The desktop and the paired phone use the one harness host’s database. Identical
+Git checkouts on two machines have independent session databases. The host
+must be running for the handset to resume a session. Approved Tailnet workers
+receive bounded model requests through the existing routing contract.
+
+## Text completion
+
+Open **Network → Routing** and set **Text completion** to **This machine**, **Automatic**,
+or a named approved worker, then click **Save routing**. Open **Chat → Local
+Model** to see the saved destination and choose one of its advertised
+models. **Automatic** looks for an available node with the selected model and
+backend. The tab reports which node ran the prompt. **Save settings** stores
+generation settings on the caller for this destination and model. You can also
+edit the form and send a one-off request. Enter a profile name and click
+**Save model profile** to reuse the selected model and settings in **Sessions**.
+Select **New local model profile** in the picker to save another. The test
+prompt, system prompt, and output in this tab are for the playground. Save a
+system prompt for conversations through **Sessions → Prompt profiles**.
+The tab uses the shared interactive
+job slot, so finish the current call, preview, or generation before starting one.
+
+The bundled setup advertises `lfm3-local` and `lfm3-abliterated` wherever their
+assets are installed. Both use Vulkan and a 4,096-token context. The worker
+starts the selected model on loopback and releases it when the job ends.
+Changing the destination or model starts fresh conversation context.
+The worker uses the Vulkan runner at
+`var/jevos-vulkan/b12777/llama-server.exe`. It looks in `var/lfm3` for
+`LFM3-1.7B-Q4_K_M.gguf` and the optional `LFM3-1.7B-abliterated-Q4_K_M.gguf`.
+The latter is a [Q4_K_M GGUF conversion of OrcaRouter’s model](https://huggingface.co/adolan/LFM3-1.7B-abliterated-GGUF).
 
 Edit the **System prompt** and **User prompt**, then click **Send** or press
 **Ctrl+Enter**. Generation settings include streaming, temperature, output token
 limit, top-p, top-k, repetition penalty, and seed. **Load file** opens a UTF-8
 Markdown prompt such as `var/lfm3/test-prompt.md`. Save edits in your editor,
-then click **Reload file**. On supported llama.cpp servers, the playground
+then click **Reload file**. On supported llama.cpp servers, the module
 counts the formatted prompt and checks it against the context limit before
 generating.
+
+**Prompt limit (characters)** and **Generation timeout (seconds)** are
+editable per model and destination. Defaults are 16,384 characters and 180
+seconds. The maximums are 524,288 characters and one hour. The generation
+timer covers model prefill and reply generation. Model startup, token counting,
+and retries for short Tailnet interruptions have separate bounded allowances.
+Non-default prompt limits and generation deadlines require an updated worker.
+Use **Save settings**
+to keep a longer timeout for document or agent requests. The engine's token
+window and the routed request's 8 MiB envelope also apply.
 
 **Thinking mode** offers **Off**, **On**, and **Server default**. With
 thinking on, choose a token limit and look in the **Thinking** tab for the
@@ -180,6 +274,164 @@ Clear **Include previous turns** to send each prompt independently. **Stop** can
 generation. **Clear chat** also cancels a running generation and resets the
 conversation, while **Clear prompts** empties the two text fields. The window
 keeps prompts and replies in memory for the session.
+
+### Enable completion on a worker
+
+Deploy a worker version that supports text completion and start it with
+`completion` included in its `-Capability` list. The **Routing** inventory
+shows whether a reachable worker advertises a model and whether this caller
+has approval. If the worker is missing from the destination list, add
+`"completion"` to that worker's `capabilities` in the caller's private
+`var/node-peers.json`, or add the grant in `var/node-capabilities.json` using
+`{"<enrolled-worker-uuid>": ["completion"]}`. Then reopen Voice Harness.
+The additional grants file uses existing worker IDs and contains no credentials.
+Managed inference ports stay on loopback. Model work travels through the
+authenticated Tailnet worker. See [worker enrollment](#enroll-a-worker-on-the-tailnet).
+
+### Discover installed models
+
+**Routing** lists models discovered on this machine and each worker approved
+for completion. It shows installed weights, models advertised by a registered
+loopback server, and reasons an installed model is unavailable. The completion
+dropdown lists the models with a supported execution path. Discovery reads
+metadata and files without loading weights. The node refreshes the inventory
+while running. A failed refresh marks the last completion catalogue stale and
+retries automatically. Stale completion offers are skipped by automatic
+placement. Speech and other discovery continue while completion refreshes.
+
+Built-in locations include `var/lfm3`, `var/models`, and
+`%LOCALAPPDATA%/VoiceHarness/pi-review`. The Pi installation supplies the
+`bonsai-2.5-27b` completion offer when the pinned model and CUDA runner are
+present. It uses a 32K context and the same GPU reservation as Pi review.
+On Office PC, save **Office PC** as the text completion route, then select
+`lfm3-local` or `bonsai-2.5-27b` in **Text completion**.
+
+Add other locations in the execution node's `var/model-inventory.json`.
+List each directory containing GGUF files. Paths can be absolute or relative
+to the node's `var`. Use `gguf` to supply an installed runner and load profile
+for a file. Use `endpoints` to discover served models from explicitly configured
+loopback chat servers. Those servers must publish a `models` endpoint. Set
+RAM and VRAM estimates for loading the model and handling a request.
+An on-demand CUDA or Vulkan profile needs supported VRAM telemetry. CPU profiles
+omit `vram_mib`. Use stable model IDs, distinct for each model on a backend.
+Accelerated GGUF profiles can pin a `device` such as `Vulkan1` or `CUDA0`.
+Use an explicit device when the runner lists multiple GPUs for that backend.
+Managed runners check free VRAM on the selected adapter before loading.
+`cpu_moe_layers` keeps the first N layers' expert weights in system RAM.
+`ubatch_size` caps the physical batch size to control temporary GPU memory.
+Set `auto_fit` to `false` to keep a manually measured split and `warmup` to
+`false` to skip the runner's startup warmup.
+`zero_thinking_budget: false` allows templates such as Inkling's to use their
+own zero-effort behavior when **Thinking mode** is **Off**.
+
+```json
+{
+  "directories": ["D:/Models"],
+  "endpoints": [
+    {
+      "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+      "backend": "cpu",
+      "ram_mib": 2048
+    }
+  ],
+  "gguf": [
+    {
+      "id": "example-q4",
+      "file": "D:/Models/example-q4.gguf",
+      "runner": "D:/Runtimes/llama-server.exe",
+      "backend": "cuda",
+      "context": 8192,
+      "ram_mib": 2048,
+      "vram_mib": 4096
+    }
+  ]
+}
+```
+
+Reopen the desktop app or restart the worker after editing the configuration.
+Changes on disk or at an already configured endpoint are picked up by the
+next discovery refresh. Existing deployments can keep using
+`var/completion-endpoint.json` for a single additional loopback server.
+
+### Inkling 2 Mini on Office PC
+
+Select `inkling-2-mini-iq4-nl` in **Text completion** with **Office PC** as
+the saved route. The verified profile serves ggml-org's IQ4_NL GGUF through
+llama.cpp b12845 on the RTX 5070 Ti. It uses a 4,096-token context, a
+16-token microbatch, and keeps the first 16 layers' expert weights in system
+RAM. The Office profile accepts text prompts. On 2026-11-29 it returned
+`OK` and `37` in separate authenticated Tailnet jobs, each in about 25 seconds
+including a cold load. [GGUF release](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)
+· [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/tag/b12845)
+
+The two long-context offers are `inkling-2-mini-llamacpp-32k` and
+`inkling-2-mini-strata-32k`. Both use the same installed IQ4_NL file and a
+32,768-token window. The former uses llama.cpp's Vulkan attention path. The
+latter uses the Strata 0.2.23 HTTP server and its pinned 0.1.71 CUDA engine
+with FP8 conversation memory. Each uses the same node reservation and stops
+its private server at the end of the job. [Strata release](https://github.com/Niko1221/Strata/releases/tag/v0.2.23)
+
+The enrolled desktop has saved starting settings for both Office PC offers.
+They use a 262,144-character limit, a 1,200-second generation timeout, and
+a 1,024-token output budget. Use **Save settings** to change them for either
+offer. Leave room for output in the 32,768-token window.
+
+For a managed Strata profile, add a `gguf` entry using `engine: "strata"`,
+`backend: "cuda"`, and the usual model, runner, context, and resource fields.
+Set `strata_source` to the pinned Strata checkout root, `python` to its
+isolated Python interpreter with the published runtime dependencies, and
+set `vram_experts_gib` and `ram_experts_gib` for the measured GPU/host split.
+For a GGUF, place the upstream `tokenizer.json` and `chat_template.jinja`
+beside the model or in the runner's `tokenizers` folder.
+The model and the Strata source stay on the execution node. The server
+binds to loopback and runs with one slot and drafting disabled.
+
+When pinning a Vulkan device for a Windows worker, list the devices from
+the same Windows session that runs the worker. The Office PC scheduled
+worker sees the RTX 5070 Ti as `Vulkan0`. An SSH process can see a different
+order. The Office llama.cpp profile enables flash attention, uses a
+16-token microbatch, and keeps the first 19 layers' experts in system RAM.
+The Strata profile budgets 2.5 GiB of GPU memory and 12 GiB of host memory
+for experts. Each budget is specific to this model and machine.
+
+On 2026-11-29, both profiles recovered three exact synthetic codes from
+different positions in the same 132,461-character document, about 27,100
+input tokens. The authenticated Office PC route took 384.5 seconds with
+llama.cpp and 80.6 seconds with Strata, including server startup. Both
+requests used a 1,024-token output budget. Sampled free VRAM stayed above
+the 1,536 MiB voice reserve on both runs.
+
+### SenseNova Loop 9B on Office PC
+
+Save **Office PC** as the text completion route and select
+`sensenova-loop-9b` in **Text completion**. This offer uses SenseNova's
+5.8 GB Q4_K_M GGUF and a separate llama.cpp build from the publisher's
+pinned fork. The Office profile uses Vulkan on the RTX 5070 Ti and a
+32,768-token window. The worker starts the runner on loopback for each
+request and uses the same GPU reservation as other managed completion offers.
+[Official GGUF](https://huggingface.co/sensenova/SenseNova-Loop-9B-GGUF/commit/b489b15c1e359e6ad429566ab02067bc4b1b12b5)
+· [Pinned runner source](https://github.com/OpenSenseNova/llama.cpp/commit/24ea7bb78410e0f0f7bbb362e37c60cd9ecfc761)
+
+On 2026-11-29, authenticated Tailnet jobs returned `ORCHID` in 5.4 seconds
+and recovered `MAGENTA-72` from a 6,861-token synthetic document in 23.6
+seconds. Both timings include runner startup.
+
+### Headless completion
+
+Use `Application.completion_routes()` and `completion_models(destination)` to
+read the catalogue. `start_completion(destination, offer, request)` returns a
+harness job. `CompletionRequest` and `GenerationSettings` are defined in
+`voice_harness.completion`. The application publishes the selected destination,
+budget, text and thinking updates, and a terminal `completion_finished` event.
+`stop_completion()` cancels that job. The completion adapter also accepts an
+explicit loopback endpoint directly through `voice_harness.completion.generate()`.
+
+### LFM3 Playground
+
+**Start LFM3 Playground.bat** still opens the standalone local launcher with
+the same generation engine. It accepts a manually entered loopback endpoint.
+Its bundled router can keep one LFM3 model warm until the idle timeout.
+The integrated **Text completion** tab uses the approved-worker catalogue.
 
 For persona tests, use these sections in the prompt file.
 
@@ -213,22 +465,27 @@ The CPU recognizer shares the Python process, so its CPU column shows **Shared**
 and its host RAM is the working-set increase observed at load. An em dash marks
 an unavailable reading. The tab also shows the last cold STT load time and the
 observed host working-set decrease at idle unload.
-**Modules** shows current activity. **Jobs** shows recent durable claims and
-terminal outcomes. **Call timings** keeps up to 100 turns from the running app.
+**Modules** shows activity for the built-in module list and active connectors
+and scorers. **Jobs**
+shows recent durable claims and terminal outcomes. **Call timings** keeps up
+to 100 turns from the running app. The model table tracks local app-owned
+workers. Remote readings appear in **Nodes** and **Routing**.
+The standalone playground has its own server and timing display.
 
 | Interval | Start | End |
 |---|---|---|
 | Last speech → STT ready | End of the last detected speech frame | The full transcript is ready, including the configured finish pause |
-| Send → first Kindroid text | Submission of the one-shot POST | The first decoded reply text |
+| Send → first reply text | Submission of the one-shot POST to the selected provider | The first decoded reply text for that provider |
 | First text → first audio | The first decoded reply text | Estimated DAC time of the first non-silent output frame |
 
 A blank milestone appears as an em dash. Muted or interrupted turns can leave
 the audio interval blank. The hardware readings are observations and the
 configured CPU and memory figures for admission are estimates.
 
-In **Jevos**, choose a **Scoring device**, set the yes/no questions, and click
-**Save Jevos settings**. The app starts its own loopback worker when a scoring
-job is admitted.
+In **Jevos**, choose **Local laptop** under **Run scoring on**, choose a
+**Scoring device**, set the yes/no questions, and click **Save Jevos settings**.
+When a local scoring job is admitted, the app starts or reuses its loopback
+worker.
 
 - **CPU (OpenVINO)** uses the existing Jevos v5 INT8 installation. With no
   saved settings, the app detects and enables it if it finds the default folder
@@ -244,14 +501,14 @@ job is admitted.
 
 To turn scoring off, clear **Enable Jevos decision scoring** and click
 **Save Jevos settings**. This applies during a call and persists across restarts.
-The footer shows when active or queued scoring has stopped and the local model
+The footer shows when laptop scoring has stopped and any owned local model
 has unloaded. With scoring off, the heatmap is hidden and Jevos collects no
 conversation context. Your current call continues. When you re-enable scoring,
 the heatmap shows saved scores and new samples start with three complete messages
 received after re-enabling. You can save a different scoring device with Jevos off.
 Your last saved CPU folder and questions are kept.
 
-After an outgoing message is confirmed or a Kindroid stream completes, Jevos
+After an outgoing message is confirmed or the selected provider completes a reply, Jevos
 can score the latest three complete messages with their full paragraph breaks.
 Displayed history can supply context. If scoring waits for resources, the
 newest pending snapshot replaces older waiting snapshots. The footer shows
@@ -260,10 +517,10 @@ priority. Jevos GPU scoring waits for dictation or the current reply to finish.
 When speech preempts an active GPU score, Jevos queues the snapshot again
 unless a newer one arrived. A dropped or empty utterance releases the speech
 gate when capture returns to listening.
-After a score, the model can stay warm for up to 30 seconds between requests.
-When memory blocks a score, the footer shows the amount Jevos needs and the
-budget available for that job after reservations. The Monitor shows system-wide
-free memory. Scoring can wait while speech models stay loaded.
+After a local score, the model can stay warm for up to 30 seconds between requests.
+When memory blocks a local score, the footer identifies host RAM or dedicated
+VRAM and shows the estimated need and available budget for the job. The Monitor
+shows system-wide free memory. Scoring can wait while speech models stay loaded.
 The GPU worker has a 4,096-token context and reports an error if the full
 evidence and question exceed it.
 
@@ -272,47 +529,205 @@ horizontally. Scroll right for the newest samples. Each cell gives Jevos's
 estimated probability of **yes**. Hover for the full question, timestamp,
 score, and model. Changing a question preserves the wording of earlier samples.
 SQLite retains 100 scored samples across launches. The scoring workflow keeps
-its message snapshots in memory and feeds the heatmap. Conversation replies
-continue through the existing Kindroid path.
+its message snapshots in memory and feeds the heatmap. Replies continue through
+the selected reply profile.
+
+## Model routing
+
+Open **Network → Routing** to see the detected host, installed models, and the readiness
+of approved workers. **Network → Nodes** shows Tailscale presence separately from worker
+availability. Choose a location for **SST**, **TTS**, **Jevos**, and **Text
+completion**, then click **Save routing**.
+
+| Choice | Behavior |
+|---|---|
+| **This machine** | Use the host running Voice Harness. |
+| A named worker | Use that worker for the selected model and device. An unreachable, busy, or incompatible worker reports a blocker. |
+| **Automatic** | Select an approved compatible node with capacity. Prefer a warm model, then compare available memory and measured probe latency. |
+
+Model and CPU or GPU choices come from the **SST**, **TTS**, and **Jevos** tabs.
+For a named worker, the corresponding tab shows its installed model and device
+combinations. **TTS** also shows the worker's voices, and **SST** allows a
+thread count for the chosen route. Each tab saves a separate model choice for
+**This machine**, **Automatic**, and each named worker. **Automatic** shows
+choices from reachable approved nodes and matches the exact model, device,
+and voice version where applicable. If a saved choice becomes unavailable,
+open the matching tab and save an installed replacement.
+Speech routes are
+chosen at call start and stay fixed for that call. The **Chat** tab displays
+the nodes used. **Speak preview** also uses saved TTS placement with the model
+and voice shown in its form. Jevos uses the placement saved for new scoring
+work and records the selected worker in the heatmap.
+
+For a named worker, open **Worker settings** in the module tab to inspect its
+defaults. Authorized clients can change them with **Save to _worker name_**.
+The worker stores them in `var/worker-stt.json`, `var/worker-tts.json`, or
+`var/worker-decision.json`. Select **Use worker defaults** and save the
+module settings to follow them on new calls, previews, or Jevos scoring jobs.
+Active calls keep their chosen speech settings. SST timing and keep-warm policy,
+Jevos questions, and the **Enable Jevos decision scoring** switch stay with the
+caller. Jevos can be disabled while its worker is offline.
+If another client saved newer defaults, use **Reload worker settings** before
+editing again. Restart the worker after installing or replacing a model or
+voice so it publishes the updated catalogue.
+
+The call host keeps microphone capture, interruption, playback, and external
+reply delivery. A remote recognizer receives bounded audio chunks. A remote
+synthesizer receives short text segments and returns PCM for local playback.
+The worker only receives the selected capability's input after reserving it.
+SST respects the saved idle or keep-warm setting on its execution node.
+Jevos stays warm after scoring. A worker keeps a healthy Jevos model through
+brief reconnects and discards cancelled scoring results. Local speech work
+can reclaim Jevos memory when needed.
+
+**Nodes** and **Routing** keep the last verified worker status during a brief
+probe failure and show that the check is being retried. An active model job
+reconnects to the same worker and recovers its existing receipt. If the retry
+window is exhausted, the operation status and previous-operation record identify
+the module, worker, and failed stage.
+
+The worker uses live free RAM and VRAM plus the remaining reserved estimates to
+admit work. Before a model has a usable process measurement, the worker keeps
+its full estimate. If native cleanup fails, the affected job ends and Routing
+marks that capability failed. Restarting clears the failed state and subsequent
+jobs use the worker's current memory readings. Other capabilities continue
+when their resource checks pass.
+
+### Enroll a worker on the tailnet
+
+On the execution node, install the required local model bundle and use
+`scripts/start-node-worker.ps1` with its Tailscale IPv4 address, the caller's
+Tailscale IPv4 address, and a private key file containing 32 random bytes as
+64 lowercase hexadecimal characters. The launcher enables SST, TTS, Jevos,
+and text completion by default. Use `-Capability` to choose the enabled set.
+
+```powershell
+.\scripts\start-node-worker.ps1 -Bind <worker-tailscale-ipv4> -Client <caller-tailscale-ipv4> -KeyFile <private-key-file>
+```
+
+Allow TCP port `18771` on the worker's Tailscale interface from the approved
+caller. Run the launcher independently of the administration session. On
+Windows an interactive scheduled task at sign-in can keep the worker running
+while the console is locked. The PowerShell launcher also accepts
+`-CudaPython` for an installed Python executable matching the CUDA bundle and
+`-SttVulkanDevice` to select the worker's Vulkan device when needed.
+Use `-SstSettingsClient`, `-TtsSettingsClient`, or `-JevosSettingsClient` with
+an approved caller's Tailscale IPv4 address to grant worker defaults editing
+for that capability. The address must also be in
+`-Client`. Approved callers can read defaults and use the models they
+are configured to route.
+
+Copy the worker's ID from its local `var/node-id`. In the call host's ignored
+`var/node-peers.json`, register the ID, display name, private URL, shared key,
+and capabilities the node may receive. Reopen Voice Harness to load enrollment.
+Routing chooses only from those registrations and the current machine.
+Tailscale encrypts the connection, and the worker checks both the caller and
+the key. [Tailscale encryption](https://tailscale.com/docs/concepts/tailscale-encryption)
+
+```json
+[
+  {
+    "id": "<worker node-id>",
+    "name": "Office PC",
+    "url": "http://<worker-tailscale-ipv4>:18771",
+    "key": "<shared private worker key>",
+    "capabilities": ["stt", "tts", "decision", "completion"]
+  }
+]
+```
+
+Keep this configuration outside Git. A remote worker uses its own local
+model processes and capacity checks. Use SSH separately for deployments
+and maintenance.
 
 ## Office Jevos
 
-In **Jevos**, select **Office only**, set the local SSH tunnel URL, and click
-**Save Jevos settings**. Leave **Enable Jevos decision scoring** checked to
-score. The office worker is the only target in this mode. If it is busy or
-unreachable, the latest eligible snapshot waits. **Nodes** shows its model,
-backend, readiness, and any available RAM and VRAM readings. Saved scores show
-the office hostname and backend.
+Set **Jevos** to **Office PC** in **Routing** and leave **Enable Jevos decision
+scoring** checked in **Jevos**. Choose **CPU (OpenVINO)** or **GPU (Vulkan)**
+from the offered installations. If the worker is busy or unreachable, the
+newest eligible snapshot waits. The call continues and the heatmap displays
+results after a score completes.
 
-On the office PC, run the standalone `src/voice_harness/office_worker.py`
-with Python and the loopback URL of the existing Jevos v5 server. The server
-must expose `/health` and `/v1/systemone`. If it uses a bearer key, make that
-key available as `JEV_API_KEY` in the worker’s environment. The worker
-listens on office loopback port 18769 by default. Use `--seconds 120` for a
-short trial. On the laptop, forward its loopback port 18769 to office port
-18769 through the authorized SSH connection.
+An earlier **Office only** preference maps to an approved worker named
+**Office PC** if it is registered. Use **Routing** to review the migrated
+choice or assign a different worker.
+
+## Office Pi review
+
+Use `scripts/review.ps1` from the review client's checkout. Supply exact
+repository-relative paths with forward slashes. `-Revision` defaults to `HEAD`.
+The client reads up to 32 selected UTF-8 files from that commit, up to 96 KiB
+per file and 384 KiB for the encoded request including its envelope. Specify
+which documents and source files the reviewer should compare.
 
 ```powershell
-# On the office PC, replace 8880 with the installed Jevos server port.
-python office_worker.py --jevos-url http://127.0.0.1:8880 --seconds 120
-
-# On the laptop, substitute the SSH user and host.
-ssh -N -L 127.0.0.1:18769:127.0.0.1:18769 user@office-host
+.\scripts\review.ps1 -Status
+.\scripts\review.ps1 -Task 'Compare the documented startup behavior with the source.' `
+    -File README.md,src/voice_harness/__main__.py
 ```
 
-The laptop sends the three-message scoring window and questions through the
-tunnel. It keeps the job and score history locally. Turning Jevos off stops
-new requests and discards results from invalidated jobs. The office worker
-can finish an already accepted computation within its request limit. The
-existing office Jevos server has its own lifetime.
+Progress appears on stderr and a completed Markdown report appears on stdout.
+Ctrl+C requests cancellation. The CLI prints the location of its local job and
+artifact records. It uses a separate state directory so it can run alongside the
+desktop process. An existing application can instead use `submit_review()` and
+schedule `RemoteReview.worker()` through its own `Harness.run_next()` loop. The
+`artifact.ready` event identifies the committed report.
+
+### Installation and enrollment
+
+On the CUDA-equipped Office host, run `scripts/install-pi-review.ps1`. The
+installer verifies the published SHA-256 checksums for the PrismML runtime
+archives and the 6.23 GB Bonsai 2.5 `PTQ1_0-mtp` model. It installs Pi 1.7.0
+under `%LOCALAPPDATA%/VoiceHarness/pi-review`. Node.js 22.19 or newer and Python
+3.11 or newer are required. Use a new private 64-character lowercase hex key and
+a stable UUID for this worker. Store the key outside Git on the worker and the
+approved caller. Configure both the Office bind address and the authorized
+caller address using their Tailscale IPv4 addresses.
+
+```powershell
+.\scripts\start-pi-review-worker.ps1 -Bind <office-ip> -Client <caller-ip> -Node <uuid>
+```
+
+The launcher defaults to `worker.key` in the install directory. Allow TCP
+18773 on Office from the approved peer only. Run the worker under a normal
+user account independently of the SSH session, for example with a scheduled
+task triggered at sign-in. The caller's ignored `var/pi-review/client.json`
+holds `origin` (`http://<office-ip>:18773`), `node` (the same UUID), and
+`key_file` (the caller's private key filename relative to that configuration).
+
+The worker runs one review at a time with a four-minute deadline and a 32K
+model context. It checks for at least 4,608 MiB available RAM and 11,136 MiB
+free NVIDIA VRAM before loading, including 1,536 MiB of VRAM for voice work.
+Pi review and accelerated completion share an OS reservation under the same
+Windows account. Run both Office worker tasks under that account.
+Speech uses its own reservations. The VRAM reserve is a check at model startup,
+and speech and Pi can still compete while they load.
+The review worker releases the model and Pi process when the job ends.
+The Office job directory retains authenticated receipts and
+reports. Handle both the local artifacts and Office reports as repository
+data. Review copies held by the live process are removed on normal exit.
+
+### Verification
+
+The offline fixture exercises authentication, claims, reports, repeated
+submissions, cancellation, and restart recovery. Run
+`.\scripts\test.ps1 -Pattern test_review.py`.
+
+On 2026-11-29, the Office RTX 5070 Ti completed a synthetic cold review over
+Tailscale in 16.5 seconds. Pi cited both lines of a planted documentation and
+code mismatch. Available VRAM went from 10,994 MiB to a sampled minimum of
+2,157 MiB and returned to 10,992 MiB after the job. A separate live job was
+cancelled during model loading. Office confirmed cancellation and released its
+slot. An unauthenticated status request was rejected.
 
 ## Phone calls
 
 The phone supplies the microphone and plays the reply. The laptop runs the
-call, uses the saved SST and TTS choices, and contacts Kindroid. The phone page
+call, uses the saved SST and TTS choices, and sends the turn through the saved
+reply profile. The phone page
 shows the current call and its messages. The laptop and phone share one call
 slot, and either can end the phone call. Unmute **Playback** on the host PC
-to hear replies. In its **Phone** tab, choose **Smartphone** or **Work PC default
+to hear replies. In **Network → Phone**, choose **Smartphone** or **Work PC default
 audio output** under **Play phone call replies on**. The choice is saved and
 applies when the next phone call starts. The phone still supplies the microphone.
 To use speakers, headphones, or a Bluetooth device on the PC, select it as the
@@ -321,16 +736,16 @@ reply finishes before speaking so the phone microphone does not pick up the repl
 
 ### Route replies to another device
 
-Open **Nodes** on the host for the Tailscale devices it can see and the Voice
+Open **Network → Nodes** on the host for the Tailscale devices it can see and the Voice
 Harness capabilities currently connected. A device can be online before it has
 a connected microphone or playback receiver. Phone capabilities appear when a
 phone call connects. The network's displayed online state comes from Tailscale.
 
-1. On the laptop, open **Nodes**, select the work PC, and click **Open playback
-   receiver**. The host's **Phone** tab also has the button and a copyable link
+1. On the laptop, open **Network → Nodes**, select the work PC, and click **Open playback
+   receiver**. The host's **Network → Phone** page also has the button and a copyable link
    ending in `/listen` for devices without the desktop app.
-2. Enter a device name, such as **Laptop**, and the PIN from the host's **Phone**
-   tab. Click **Connect playback** and keep that browser page open.
+2. Enter a device name, such as **Laptop**, and the PIN from the host's
+   **Network → Phone** page. Click **Connect playback** and keep that browser page open.
 3. On the host, select that device under **Play phone call replies on**. Start
    the call from the phone. The phone records, the host processes the call,
    and the receiver plays the reply through its own default audio output.
@@ -342,7 +757,7 @@ wait for the reply to finish before speaking.
 The offline fixture pairs a receiver, sends a synthetic phone utterance, checks
 that reply PCM arrives only at the receiver, and verifies cancellation on
 disconnect. Physical acceptance uses a phone and laptop on the tailnet, with
-the **Nodes** tab showing their connection state and the laptop playing a reply
+the **Nodes** tab showing their connection state and the selected receiver playing a reply
 during an approved disposable conversation.
 
 ### Connect the phone to the tailnet
@@ -356,14 +771,30 @@ during an approved disposable conversation.
    [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 4. Restart Voice Harness from a regular PowerShell window with
    `.\scripts\start.ps1 -Phone -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'`.
-   Open the URL shown on the desktop **Phone** tab, or open the plain HTTPS
+   Open the URL shown under **Network → Phone**, or open the plain HTTPS
    address and enter the six-digit **Pairing PIN** shown there. To choose your
    own, enter 4 to 8 digits in the laptop’s **Phone** tab and click **Set pairing PIN**.
    The pairing link updates immediately. Restarting Voice Harness generates a new PIN.
-5. Choose a mode, tap **Start call**, and grant microphone access. In
+5. Tap **Load saved sessions** to choose from the host’s 100 most recently
+   active sessions, or leave **Laptop’s selected session** selected. The phone
+   shows a bounded page of recent messages after the call starts. Choose a
+   mode, tap **Start call**, and grant microphone access. In
    **Push to talk**, hold the talk button and release to submit. In
    **Hands-free · WebRTC**, speak and pause as you would at the laptop.
    Use **End call** when finished.
+
+During a call the fixed bar shows elapsed time, the current stage and any
+delivery issue. Tap the issue for details. The conversation panel scrolls
+independently. Tap a completed handset reply and choose **Replay** while the
+call is listening. The host keeps up to 16 recent clips in memory for the
+current call, within a 12 MiB total budget and a two-minute limit per clip.
+Starting a new utterance with push-to-talk stops replay. Hands-free capture
+pauses during replay. Use **Stop replay** to resume listening.
+
+A failed send is marked **Not sent** or **Delivery unconfirmed**. The call
+stays open and a later utterance starts a new turn. The host retains the
+unconfirmed turn for desktop review. An earlier unresolved turn appears as
+an issue on the phone and a phone call can still start.
 
 To enable phone mode when opening **Start Voice Harness.bat**, save an ignored
 `var/phone-launch.json` with an `origin` field containing the private HTTPS
@@ -382,11 +813,27 @@ Keep the browser page in the foreground during phone calls. The page requests
 a screen wake lock for the call to prevent automatic screen timeout and
 releases it when the call ends. If you lock the phone or leave the page, Android
 and the browser may suspend the microphone or connection. WebRTC
-uses the phone browser's echo cancellation. Tap **Play reply audio** if the
+uses the phone browser's echo cancellation. Tap **Enable reply audio** if the
 browser asks you to start playback. The laptop preserves unresolved send
-claims when the connection drops and displays its usual delivery check.
+claims when the connection drops and displays them for review on the desktop.
 For a same-laptop test, launch with `-Phone` and open the loopback address in
 the **Phone** tab.
+
+### Host phone calls without opening the desktop
+
+Create a session and save the speech settings and phone output in the desktop first.
+Close the desktop instance. With the optional phone runtime installed and
+Tailscale Serve running, start the same application in a console.
+
+```powershell
+.\scripts\start.ps1 -Phone -Headless -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'
+```
+
+Open the printed address on the phone and enter the pairing PIN shown in the
+console. Both launch modes use the same session database, call slot, local state, and speech
+bundle locks. Press **Ctrl+C** in the host console to stop the service and wait
+for active work to settle. Use the desktop to reconcile unconfirmed turns
+after checking the provider.
 
 ## TTS and voice cloning
 
@@ -404,8 +851,9 @@ the **Phone** tab.
    from an earlier recipe and create another version.
 4. In **TTS**, choose a model and voice. English 18M REFL supports Alba, the
    original clone if present, and saved clones. English 7M REFL supports its
-   own Alba voice. **Speak preview** plays locally with the chat speed and EQ
-   settings. Unmute playback in **Kindroid chat** to hear it. **Save TTS settings**
+   own Alba voice. **Speak preview** synthesizes on the selected TTS route and
+   plays on the host with the chat speed and EQ settings. Unmute playback in
+   **Chat → Sessions** to hear it. **Save TTS settings**
    saves the model, voice, temperature, and device for future calls. The tab shows
    which choice is saved and flags unsaved changes.
 
@@ -444,8 +892,8 @@ a Pocket TTS state file can still be used with Pocket TTS 18M. Use source clips
 to create a recipe for that voice if you want to select it in Silencio-2.
 
 **Save TTS settings** selects Silencio-2 for subsequent calls. Expressive tags
-are rendered when present in the supplied text. The app does not add tags to
-Kindroid replies.
+are rendered when present in the supplied text. The reply connector's text is
+passed to synthesis as supplied.
 
 ## Verification
 
@@ -467,6 +915,12 @@ synthetic silence, builds a preset from a generated waveform, renders fixture
 sentences to PCM, checks resident-process measurements, and scores synthetic chat messages. These checks use
 temporary clone files and run without real audio devices or Kindroid.
 
+The desktop fixture simulates a smaller display and checks that long status
+text expands the scrollable content, the tab rows stay visible, and the Call
+button remains reachable. It also checks the tab groups, the Nodes-to-Phone
+link, and that the compact Chat page fits with Playback expanded at the
+default window height.
+
 Audio fixtures also exercise two seconds of pre-roll, capture during a cold load,
 short overlaps, and sustained speech with brief microphone loss during a reply.
 Recognition fixtures check expiry and reuse across calls in both residency modes.
@@ -484,20 +938,50 @@ After Jevos Vulkan setup, run
 and GPU scores on synthetic messages. Check **Models** for the Jevos worker's
 host working set and dedicated VRAM while it is warm.
 
-Use `.\scripts\test.ps1 -Pattern test_llm.py` and
-`.\scripts\test.ps1 -Pattern test_office.py` for synthetic reply and office
-worker fixtures. `test_decisions.py` checks that an office-only job waits while
-the worker is unreachable and runs once it returns, even under low laptop RAM.
-A live office trial uses synthetic messages through the second SSH connection.
+Use `.\scripts\test.ps1 -Pattern test_llm.py` for the synthetic reply
+fixture and `.\scripts\test.ps1 -Pattern test_node_placement.py` for private
+worker authentication, all three model adapters, cancellation, automatic
+placement, worker settings permissions and revision checks, and recovery after
+lost reservation, submission, and result responses. For live worker
+acceptance, run synthetic speak, transcribe, and
+score jobs against the worker's Tailscale address. Check the call's route and
+the completed score's worker name and backend. Select a voice from the
+worker's TTS catalogue and check that a synthetic preview and call use it.
+
+`test_lfm3_playground.py` covers prompt-file reload, token accounting, thinking
+output, and model switching with a loopback fixture. `test_completion.py`
+checks headless generation, discovery with and without a compatible runner,
+Strata launch selection, extended deadlines, streaming, cancellation, and
+exclusion across two processes sharing the GPU lock. The desktop fixture
+checks saving and restoring the prompt limit and timeout for a routed model.
+
+On 2026-11-29, the Office worker returned `OK` from `lfm3-local` and
+`bonsai-2.5-27b` in consecutive authenticated Tailnet jobs. LFM3 used a
+4,096-token context and Bonsai used 32,768. The Pi worker also returned the
+expected heading from a separate synthetic one-file snapshot.
 
 After phone runtime setup, run `.\scripts\test.ps1 -Pattern test_phone.py`.
 The fixture checks pairing, a single phone session, push-to-talk release, and
 bidirectional WebRTC audio through a synthetic recognizer, connector, and
-synthesizer. It also checks that disconnect releases the call.
+synthesizer. It also checks that disconnect releases the call and that listing
+saved sessions requires the pairing PIN.
+
+Run `.\scripts\test.ps1 -Pattern test_application.py` to exercise desktop
+and phone calls through the shared controller without creating a window. The
+fixture checks the shared slot, the selected receiver's disconnect, delivery
+recovery, and explicit scoring inputs.
+
+Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
+settings snapshots, transcript paging, and delivery recovery. A synthetic
+local model answers a typed turn, then resumes through phone dictation after
+the app restarts. The provider fixture tests Kindroid credential references and
+uncertain sends. For operator acceptance, save a local model and prompt profile,
+send a test message, restart, and continue the same session by voice. Use
+**Play last reply** and check that the saved transcript includes both input modes.
 
 Physical acceptance requires a normal Windows desktop with the intended microphone
-and output device. With explicit approval and a disposable Kin, launch with that
-Kin configured and permit one recent history read. Use two planned utterances
+and output device. With explicit approval and a disposable Kin, choose a session
+with that Kin configured. Use two planned utterances
 to test interruption of an in-flight reply. Check that the second starts with
 its first words, playback fades promptly, and both utterances are delivered at
 most once. Compare headphones and speakers and check that speaker-only playback

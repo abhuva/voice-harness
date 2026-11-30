@@ -2,8 +2,10 @@
 
 import json
 import math
+import os
 from pathlib import Path
 import re
+import subprocess
 from threading import Event
 
 import requests
@@ -16,6 +18,7 @@ VULKAN_DIRECTORY = "jevos-vulkan/b12777"
 VULKAN_MODEL = "jevos-v5-q8_0.gguf"
 VULKAN_LABEL = "Jevos v5 Q8 · GPU (Vulkan)"
 CONTEXT = 4096
+DISABLE_LAYERS = "VK_LAYER_AMD_switchable_graphics,VK_LAYER_OW_*"
 
 
 def vulkan_installation(directory):
@@ -27,6 +30,22 @@ def vulkan_installation(directory):
     raise VoiceError("Install Jevos Vulkan with scripts/setup-jevos-vulkan.ps1, or select CPU in Jevos.")
 
 
+def nvidia_device(executable):
+    env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TEMP", "TMP") if key in os.environ}
+    env["PATH"] = str(executable.parent) + os.pathsep + str(Path(env.get("SystemRoot", "C:/Windows")) / "System32")
+    env["VK_LOADER_LAYERS_DISABLE"] = DISABLE_LAYERS
+    try:
+        result = subprocess.run([str(executable), "--list-devices"], cwd=executable.parent, env=env,
+                                capture_output=True, timeout=5, check=True,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        devices = set(re.findall(rb"^\s*(Vulkan\d+):\s*NVIDIA\b", result.stdout + b"\n" + result.stderr, re.M))
+        if len(devices) == 1:
+            return devices.pop().decode("ascii")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise VoiceError("Jevos Vulkan needs one identifiable NVIDIA device. Select CPU in Jevos.")
+
+
 def binary_prompt(bos, state, question):
     # Match Jevos v5's evidence formatting and binary prompt, including the BOS token.
     body = json.dumps(state, ensure_ascii=False) if "</evidence>" in state.lower() else state.strip()
@@ -36,6 +55,8 @@ def binary_prompt(bos, state, question):
 def binary_scores(rows, count, no, yes):
     try:
         scores = {}
+        if count == 1 and isinstance(rows, dict):
+            rows = [rows]
         if not isinstance(rows, list) or len(rows) != count:
             raise ValueError
         for row in rows:
@@ -57,22 +78,23 @@ def binary_scores(rows, count, no, yes):
 class JevosVulkan(DecisionProcess):
     def prepare(self, stop):
         executable, model = vulkan_installation(self.directory)
+        selected = nvidia_device(executable)
         device = Event()
         offloaded = Event()
 
         def read_status(pipe):
             for line in pipe:
-                if b"using device Vulkan0 (NVIDIA " in line:
+                if f"using device {selected} (NVIDIA ".encode("ascii") in line:
                     device.set()
                 layers = re.search(rb"offloaded (\d+)/(\d+) layers to GPU", line)
                 if layers and layers[1] == layers[2] and int(layers[1]) > 0:
                     offloaded.set()
 
         self.launch(executable, ["--model", str(model), "--threads", str(THREADS), "--threads-batch", str(THREADS),
-                                 "--ctx-size", str(CONTEXT), "--parallel", "1", "--device", "Vulkan0",
+                                 "--ctx-size", str(CONTEXT), "--parallel", "1", "--device", selected,
                                  "--n-gpu-layers", "all", "--fit", "off", "--no-webui", "--no-context-shift", "-lv", "4"],
                     key_variable="LLAMA_API_KEY",
-                    env_updates={"VK_LOADER_LAYERS_DISABLE": "VK_LAYER_AMD_switchable_graphics,VK_LAYER_OW_*"},
+                    env_updates={"VK_LOADER_LAYERS_DISABLE": DISABLE_LAYERS},
                     read_status=read_status)
         if not self.wait_ready(stop, "ok"):
             return

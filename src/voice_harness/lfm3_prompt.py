@@ -3,10 +3,10 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-import requests
-
+from .completion_http import CompletionHttpError, packets
 from .contracts import VoiceError
 
 
@@ -27,55 +27,51 @@ def read_system_file(path):
 
 @dataclass(frozen=True)
 class PromptBudget:
-    prompt: int
+    prompt: int | None
     context: int
 
     def display(self, output_tokens):
+        if self.prompt is None:
+            return f"{self.context:,} context tokens. The server checks the formatted prompt."
         return f"{self.prompt:,} prompt + {output_tokens:,} output / {self.context:,} context tokens"
 
 
-def _metadata(session, method, url, stop, payload=None, *, read_timeout=10):
+def metadata(method, url, stop, payload=None, *, timeout=10):
     if stop.is_set():
         return None
-    with session.request(method, url, json=payload, stream=True,
-                         timeout=(2, read_timeout), allow_redirects=False) as response:
-        if response.status_code in (404, 405, 501):
-            return None
-        response.raise_for_status()
-        if response.status_code != 200:
-            return None
+    stream = packets(method, url, payload, stop, monotonic() + timeout)
+    try:
         data = bytearray()
-        for block in response.iter_content(8192):
-            if stop.is_set():
-                return None
+        for block in stream:
             data.extend(block)
             if len(data) > METADATA_LIMIT:
                 raise VoiceError("The formatted prompt is too large to check. Shorten the system prompt or history.")
-        return json.loads(data)
+        return json.loads(data) if data and not stop.is_set() else None
+    except (CompletionHttpError, ValueError):
+        return None
+    finally:
+        stream.close()
 
 
 def context_budget(endpoint, payload, stop):
     url = urlsplit(endpoint)
-    root = urlunsplit((url.scheme, url.netloc, "", "", ""))
-    with requests.Session() as session:
-        session.trust_env = False
-        try:
-            model = payload["model"]
-            props = _metadata(session, "GET", root + "/props?" + urlencode({"model": model}), stop,
-                              read_timeout=25)
-            if props is None:
-                return None
-            limit = props["default_generation_settings"]["n_ctx"]
-            if type(limit) is not int or limit <= 0:
-                return None
-            formatted = _metadata(session, "POST", root + "/apply-template", stop, payload)
-            if formatted is None:
-                return None
-            tokens = _metadata(session, "POST", root + "/tokenize", stop,
-                               {"model": model, "content": formatted["prompt"], "add_special": False,
-                                "parse_special": True})
-            if tokens is None or not isinstance(tokens["tokens"], list):
-                return None
-            return PromptBudget(len(tokens["tokens"]), limit)
-        except (requests.RequestException, KeyError, TypeError, ValueError):
+    mount = url.path.removesuffix("/chat/completions").removesuffix("/v1")
+    root = urlunsplit((url.scheme, url.netloc, mount, "", ""))
+    try:
+        model = payload["model"]
+        props = metadata("GET", root + "/props?" + urlencode({"model": model}), stop, timeout=25)
+        if props is None:
             return None
+        limit = props["default_generation_settings"]["n_ctx"]
+        if type(limit) is not int or limit <= 0:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    formatted = metadata("POST", root + "/apply-template", stop, payload)
+    prompt = formatted.get("prompt") if isinstance(formatted, dict) else None
+    if not isinstance(prompt, str):
+        return PromptBudget(None, limit)
+    response = metadata("POST", root + "/tokenize", stop,
+                        {"model": model, "content": prompt, "add_special": False, "parse_special": True})
+    tokens = response.get("tokens") if isinstance(response, dict) else None
+    return PromptBudget(len(tokens) if isinstance(tokens, list) else None, limit)

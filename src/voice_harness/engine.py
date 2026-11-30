@@ -30,13 +30,14 @@ def _read_packets(pipe, packets):
         packets.put((b"X", b""))
 
 
-def cuda_command(runtime, *, silencio=False):
+def cuda_command(runtime, *, silencio=False, python=None):
     if runtime is not None:
         try:
-            values = (line.split("=", 1) for line in (runtime / "pyvenv.cfg").read_text("utf-8").splitlines()
-                      if "=" in line)
-            config = {key.strip(): value.strip() for key, value in values}
-            python = Path(config["home"]) / "python.exe"
+            if python is None:
+                values = (line.split("=", 1) for line in (runtime / "pyvenv.cfg").read_text("utf-8").splitlines()
+                          if "=" in line)
+                config = {key.strip(): value.strip() for key, value in values}
+                python = Path(config["home"]) / "python.exe"
             site = runtime / "Lib/site-packages"
             if python.is_absolute() and python.is_file() and (site / "torch/__init__.py").is_file():
                 # Launch the real interpreter so its PID owns the CUDA context and can be reaped.
@@ -50,10 +51,11 @@ def cuda_command(runtime, *, silencio=False):
 
 
 class ResidentEngine:
-    def __init__(self, directory, *, process_started=None, cuda_runtime=None):
+    def __init__(self, directory, *, process_started=None, cuda_runtime=None, cuda_python=None):
         self.directory = directory
         self.process_started = process_started
         self.cuda_runtime = cuda_runtime
+        self.cuda_python = cuda_python
         self.child = None
         self.reader = None
         self.settings = None
@@ -114,7 +116,7 @@ class ResidentEngine:
         args = [config, profile, str(settings.temperature)]
         env = None
         if cuda or silencio:
-            command = cuda_command(self.cuda_runtime, silencio=silencio)
+            command = cuda_command(self.cuda_runtime, silencio=silencio, python=self.cuda_python)
             if silencio:
                 args += ["silencio2", settings.backend]
             env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "LOCALAPPDATA")

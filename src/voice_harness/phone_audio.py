@@ -3,7 +3,8 @@
 from collections import deque
 from contextlib import contextmanager
 from queue import Empty, Full, Queue
-from threading import Event
+from secrets import token_urlsafe
+from threading import Event, Lock
 from time import monotonic, sleep
 
 import numpy as np
@@ -20,6 +21,9 @@ OUTPUT_RATE = 24_000
 OUTPUT_SAMPLES = OUTPUT_RATE // 50
 OUTPUT_BYTES = 2 * OUTPUT_SAMPLES
 MAX_TALK_SAMPLES = 120 * INPUT_RATE
+MAX_REPLAY_CLIP = 120 * OUTPUT_RATE * 2
+MAX_REPLAY_BYTES = 12 * 1024 * 1024
+MAX_REPLAY_CLIPS = 16
 
 
 def empty(queue):
@@ -41,6 +45,35 @@ class PhoneAudio:
         self.finished = Event()
         self.listening = Event()
         self.call_stop = None
+        self.replay_key = token_urlsafe(32)
+        self.reply_id = None
+        self.replays = {}
+        self.replay_bytes = 0
+        self.replay_lock = Lock()
+
+    @contextmanager
+    def record_reply(self, ident):
+        self.reply_id = ident
+        try:
+            yield
+        finally:
+            self.reply_id = None
+
+    def save_replay(self, ident, clip):
+        with self.replay_lock:
+            if self.closed.is_set() or self.finished.is_set():
+                return
+            while (len(self.replays) >= MAX_REPLAY_CLIPS or self.replay_bytes + len(clip) > MAX_REPLAY_BYTES):
+                oldest = next(iter(self.replays))
+                self.replay_bytes -= len(self.replays.pop(oldest))
+                self.event("replay_evicted", id=oldest)
+            self.replays[ident] = clip
+            self.replay_bytes += len(clip)
+            self.event("replay_available", id=ident)
+
+    def replay(self, ident):
+        with self.replay_lock:
+            return self.replays.get(ident)
 
     def bind_call(self, stop):
         self.call_stop = stop
@@ -79,7 +112,7 @@ class PhoneAudio:
     @contextmanager
     def open(self):
         self.listening.set()
-        self.event("ready")
+        self.event("ready", replay_key=self.replay_key)
         try:
             yield
         finally:
@@ -111,7 +144,8 @@ class PhoneAudio:
         return PushToTalk(self, meter)
 
     def playback(self, settings, meter):
-        return AudioPlayback(settings, meter, device_factory=lambda rate, stop: PhoneOutput(self, rate, stop))
+        return AudioPlayback(settings, meter,
+                             device_factory=lambda rate, stop: PhoneOutput(self, rate, stop, reply_id=self.reply_id))
 
 
 class BrowserEchoControl:
@@ -165,11 +199,13 @@ class PushToTalk:
 
 
 class PhoneOutput:
-    def __init__(self, audio, rate, stop):
+    def __init__(self, audio, rate, stop, *, reply_id=None):
         if rate != OUTPUT_RATE:
             raise VoiceError("The phone audio sink expects 24 kHz speech.")
         self.audio, self.stop_token = audio, stop
         self.pending = bytearray()
+        self.reply_id = reply_id
+        self.clip = bytearray() if self.reply_id is not None else None
 
     def start(self):
         pass
@@ -178,6 +214,11 @@ class PhoneOutput:
         while not self.stop_token.is_set() and not self.audio.closed.is_set():
             try:
                 self.audio.output.put(packet, timeout=0.04)
+                if self.clip is not None:
+                    if len(self.clip) + len(packet) <= MAX_REPLAY_CLIP:
+                        self.clip.extend(packet)
+                    else:
+                        self.clip = None
                 return
             except Full:
                 continue
@@ -194,6 +235,8 @@ class PhoneOutput:
             self._send(bytes(self.pending).ljust(OUTPUT_BYTES, b"\0"))
         while not self.audio.output.empty() and not self.stop_token.is_set() and not self.audio.closed.is_set():
             sleep(0.02)
+        if self.clip and not self.stop_token.is_set() and not self.audio.closed.is_set():
+            self.audio.save_replay(self.reply_id, bytes(self.clip))
 
     def abort(self):
         empty(self.audio.output)

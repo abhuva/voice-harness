@@ -1,10 +1,13 @@
 """Windows Fluid Speech Pro worker using the pinned parakeet.cpp Vulkan server."""
 
 from io import BytesIO
+import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
+import sys
 from threading import Event, Thread
 from time import monotonic, sleep
 import wave
@@ -13,6 +16,8 @@ import numpy as np
 import requests
 
 from .contracts import VoiceError
+from .gpu_identity import DISABLE_VULKAN_LAYERS
+from .hardware import available_nvidia_vram
 
 
 FLUID_VULKAN_DIRECTORY = "fluid-vulkan/v0.6.1"
@@ -20,14 +25,33 @@ MODEL = "fluid-speech-pro-q8_0.gguf"
 MODEL_BYTES = 940_663_968
 # The GTX 1050 Ti fixture peaked near 975 MiB of host RSS during cold loading.
 COLD_HOST_BYTES = 1152 * 1024 ** 2
+COLD_VRAM_BYTES = 1250 * 1024 ** 2
 DEVICE = "Vulkan0"
 
 
+def fluid_adapter(device):
+    match = re.fullmatch(r"Vulkan([0-9]+)", device, re.ASCII)
+    if match:
+        try:
+            probe = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("gpu_identity.py"))],
+                                   env={**os.environ, "VK_LOADER_LAYERS_DISABLE": DISABLE_VULKAN_LAYERS},
+                                   capture_output=True, check=True, timeout=5,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            index, vendor, uuid = json.loads(probe.stdout)[int(match[1])]
+            if vendor == 0x10DE:
+                return index, "GPU-" + uuid
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pass
+    raise VoiceError(f"Could not match Fluid Speech Pro {device} to an NVIDIA adapter. Select CPU in SST.")
+
+
 class FluidVulkan:
-    def __init__(self, directory, threads, process_started):
+    def __init__(self, directory, threads, process_started, *, device=DEVICE, adapter=None):
         self.directory = directory
         self.threads = threads
         self.process_started = process_started
+        self.device = device
+        self.adapter = adapter
         self.process = None
         self.client = None
         self.reader = None
@@ -48,6 +72,15 @@ class FluidVulkan:
             raise VoiceError("Install Fluid Speech Pro Vulkan with scripts/setup-fluid-vulkan.ps1, or select CPU in SST.")
         if stop.is_set():
             return
+        adapter = fluid_adapter(self.device)
+        if self.adapter is not None and adapter != self.adapter:
+            raise VoiceError("The configured Fluid Speech Pro adapter changed. Restart the worker.")
+        index, uuid = adapter
+        free = available_nvidia_vram(gpu_uuid=uuid)
+        if free is None or free < COLD_VRAM_BYTES:
+            raise VoiceError(f"Fluid Speech Pro needs 1,250 MiB free VRAM on {self.device}. Select CPU in SST.")
+        if stop.is_set():
+            return
 
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -56,8 +89,10 @@ class FluidVulkan:
         env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA")
                if key in os.environ}
         env["PATH"] = os.pathsep.join((str(self.directory), str(Path(env.get("SystemRoot", "C:/Windows")) / "System32")))
+        # Limit ggml to the measured adapter. It names the single visible device Vulkan0.
+        env["GGML_VK_VISIBLE_DEVICES"] = str(index)
         env["PARAKEET_DEVICE"] = DEVICE
-        env["VK_LOADER_LAYERS_DISABLE"] = "VK_LAYER_AMD_switchable_graphics,VK_LAYER_OW_*"
+        env["VK_LOADER_LAYERS_DISABLE"] = DISABLE_VULKAN_LAYERS
         self.client = requests.Session()
         self.client.trust_env = False
         try:
@@ -86,7 +121,7 @@ class FluidVulkan:
         deadline = monotonic() + 45
         while not stop.is_set() and monotonic() < deadline:
             if self.process.poll() is not None or (listening.is_set() and not device_confirmed.is_set()):
-                raise VoiceError("Fluid Speech Pro could not use Vulkan0. Check the GPU or select CPU in SST.")
+                raise VoiceError(f"Fluid Speech Pro could not use {self.device}. Check the GPU or select CPU in SST.")
             if listening.is_set():
                 try:
                     with self.client.get(self.url + "/health", timeout=0.3, allow_redirects=False) as response:
