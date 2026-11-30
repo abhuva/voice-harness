@@ -55,7 +55,8 @@ def metadata(method, url, stop, payload=None, *, timeout=10):
 
 def context_budget(endpoint, payload, stop):
     url = urlsplit(endpoint)
-    root = urlunsplit((url.scheme, url.netloc, "", "", ""))
+    mount = url.path.removesuffix("/chat/completions").removesuffix("/v1")
+    root = urlunsplit((url.scheme, url.netloc, mount, "", ""))
     try:
         model = payload["model"]
         props = metadata("GET", root + "/props?" + urlencode({"model": model}), stop, timeout=25)
@@ -64,14 +65,13 @@ def context_budget(endpoint, payload, stop):
         limit = props["default_generation_settings"]["n_ctx"]
         if type(limit) is not int or limit <= 0:
             return None
-        formatted = metadata("POST", root + "/apply-template", stop, payload)
-        if formatted is None:
-            return PromptBudget(None, limit)
-        tokens = metadata("POST", root + "/tokenize", stop,
-                          {"model": model, "content": formatted["prompt"], "add_special": False,
-                           "parse_special": True})
-        if tokens is None or not isinstance(tokens["tokens"], list):
-            return PromptBudget(None, limit)
-        return PromptBudget(len(tokens["tokens"]), limit)
     except (KeyError, TypeError, ValueError):
         return None
+    formatted = metadata("POST", root + "/apply-template", stop, payload)
+    prompt = formatted.get("prompt") if isinstance(formatted, dict) else None
+    if not isinstance(prompt, str):
+        return PromptBudget(None, limit)
+    response = metadata("POST", root + "/tokenize", stop,
+                        {"model": model, "content": prompt, "add_special": False, "parse_special": True})
+    tokens = response.get("tokens") if isinstance(response, dict) else None
+    return PromptBudget(len(tokens) if isinstance(tokens, list) else None, limit)

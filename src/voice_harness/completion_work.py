@@ -10,6 +10,7 @@ from .contracts import VoiceError
 from .llm import MAX_REPLY
 from .node_adapters import run_job
 from .node_protocol import Offer
+from .placement import AUTO
 
 
 LABEL = "Text completion"
@@ -18,6 +19,7 @@ LABEL = "Text completion"
 class CompletionConversation:
     def __init__(self):
         self.target = None
+        self.revision = 0
         self.history = deque(maxlen=8)
 
     def prepare(self, target, request, include_history):
@@ -26,10 +28,14 @@ class CompletionConversation:
             self.clear()
         return replace(request, history=tuple(self.history)) if include_history else request
 
-    def remember(self, prompt, result):
+    def remember(self, target, revision, prompt, result):
+        if (target, revision) != (self.target, self.revision):
+            return False
         self.history.append((prompt, result.text))
+        return True
 
     def clear(self):
+        self.revision += 1
         self.history.clear()
 
 
@@ -82,6 +88,8 @@ class CompletionOperation:
     offer: Offer
     request: object
     result: CompletionResult | None = None
+    scope: object = None
+    history_revision: int | None = None
 
     def __call__(self, context, stop):
         node = self.placement.choose(self.target, self.offer, stop)
@@ -94,7 +102,13 @@ class CompletionOperation:
                 context.report("completion_" + kind, value)
 
         if node.client is None:
-            self.result = self.runtime.generate(self.offer, self.request, stop, report)
+            if self.target == AUTO:
+                ram, _ = self.runtime.resources(self.offer)
+                with context.harness.completion_memory(context.job, ram, stop, lambda text: report("stage", text)) as admitted:
+                    if admitted:
+                        self.result = self.runtime.generate(self.offer, self.request, stop, report)
+            else:
+                self.result = self.runtime.generate(self.offer, self.request, stop, report)
         else:
             previous = {}
 
@@ -117,7 +131,7 @@ class CompletionOperation:
                         report(key, current)
                     previous[key] = current
 
-            values = run_job(node.client, self.offer, {}, context.job.work.scope, self.request.encode(), stop,
+            values = run_job(node.client, self.offer, {}, self.scope or context.job.work.scope, self.request.encode(), stop,
                              stage=lambda message: report("stage", message), progress=update)
             if values is not None:
                 try:

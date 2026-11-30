@@ -9,10 +9,10 @@ reviewed: 2026-11-30
 
 # Voice Harness
 
-Voice Harness runs desktop and phone voice calls on Windows. It can place
+Voice Harness runs saved text and voice sessions on Windows. It can place
 speech recognition, synthesis, Jevos scoring, and text completion on the host
-or an approved Tailnet worker. Kindroid and named compatible reply profiles share
-the call workflow. Office Pi review handles selected committed files separately.
+or an approved Tailnet worker. Local models, Kindroid, and compatible APIs share
+the session workflow. Office Pi review handles selected committed files separately.
 
 ## Get started
 
@@ -22,7 +22,7 @@ the call workflow. Office Pi review handles selected committed files separately.
 - [Adjust voice interruption](operations.md#during-a-call) or recover an uncertain delivery.
 - [Inspect runtime activity or configure Jevos](operations.md#monitoring-and-jevos).
 - [Use a phone over Tailscale](operations.md#phone-calls).
-- [Choose a reply provider](operations.md#reply-profiles) or [place models on another node](operations.md#model-routing).
+- [Create sessions and model profiles](operations.md#reply-profiles) or [place models on another node](operations.md#model-routing).
 - [Run text completion](operations.md#text-completion) on this machine or an approved Tailnet worker.
 - [Review committed code and documentation on Office PC](operations.md#office-pi-review).
 

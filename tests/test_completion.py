@@ -8,24 +8,25 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import requests
 
 from voice_harness.application import Application
-from voice_harness.completion import CompletionRequest, GenerationSettings, completion_job_seconds, generate
+from voice_harness.completion import CompletionRequest, CompletionResult, GenerationSettings, completion_job_seconds, generate
+from voice_harness.completion_http import CompletionHttpError, packets
 from voice_harness.completion_runtime import CompletionRuntime
 from voice_harness.completion_work import CompletionPreferences
 from voice_harness.contracts import VoiceError
 from voice_harness.harness import Harness
 from voice_harness.lfm3_prompt import context_budget
-from voice_harness.local_llama import gpu_slot, open_loopback
+from voice_harness.local_llama import LlamaProfile, gpu_slot, open_loopback
 from voice_harness.model_discovery import BONSAI_COMPLETION_ID, ModelDiscovery
 from voice_harness.node_inventory import NodeIdentity
 from voice_harness.node_protocol import NodeClient, NodeStatus, Offer
 from voice_harness.node_worker import Handler, NativeModels, Worker
-from voice_harness.placement import AUTO, LOCAL
+from voice_harness.placement import AUTO, LOCAL, Candidate
 from voice_harness.review_contract import MODEL_FILE
 from voice_harness.settings import Settings
 from voice_harness.state import State
@@ -102,6 +103,136 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(self.posts[0]["messages"][0], {"role": "system", "content": "Fixture system"})
         with self.assertRaises(VoiceError):
             generate("http://example.test/v1/chat/completions", OFFER.model, request, Event())
+
+    def test_malformed_metadata_keeps_context_from_the_selected_mount(self):
+        props = {"default_generation_settings": {"n_ctx": 4096}}
+        root = "http://127.0.0.1:18770/alpha"
+        for token_data, expected in (({}, None), ({"tokens": [1, 2, 3]}, 3)):
+            with patch("voice_harness.lfm3_prompt.metadata", side_effect=[props, {"prompt": "fixture"}, token_data]) as meta:
+                budget = context_budget(root + "/v1/chat/completions", {"model": "fixture"}, Event())
+                self.assertEqual((budget.prompt, budget.context), (expected, 4096))
+                self.assertEqual([call.args[1] for call in meta.call_args_list],
+                                 [root + "/props?model=fixture", root + "/apply-template", root + "/tokenize"])
+        with patch("voice_harness.lfm3_prompt.metadata", side_effect=[props, {"unsupported": True}]):
+            self.assertEqual(context_budget(root + "/v1/chat/completions", {"model": "fixture"}, Event()).context, 4096)
+
+    def test_http_checks_cancellation_after_connection_and_preserves_port_defaults(self):
+        from http.client import HTTPConnection, HTTPSConnection
+
+        self.assertEqual((HTTPConnection("localhost", None).port, HTTPSConnection("localhost", None).port), (80, 443))
+        self.assertEqual(HTTPSConnection("localhost", 5555).port, 5555)
+        stop = Event()
+        connection = Mock()
+        connection.connect.side_effect = stop.set
+        with patch("voice_harness.completion_http.HTTPConnection", return_value=connection):
+            self.assertEqual(list(packets("POST", self.endpoint, {}, stop, monotonic() + 2)), [])
+        connection.request.assert_not_called()
+        with patch("voice_harness.completion_http.HTTPConnection", return_value=Mock()) as create:
+            with self.assertRaisesRegex(CompletionHttpError, "deadline"):
+                list(packets("POST", self.endpoint, {}, Event(), monotonic() - 1))
+            create.return_value.request.assert_not_called()
+
+    def test_completion_result_rejects_elapsed_integer_overflow(self):
+        self.assertEqual(CompletionResult("Fixture", 0, 0).elapsed, 0)
+        with self.assertRaisesRegex(VoiceError, "invalid completion result"):
+            CompletionResult("Fixture", 10 ** 400)
+
+    def test_clear_after_harness_release_discards_the_late_completion(self):
+        settings = Settings(self.root / "caller", self.root)
+        self.configure(settings.local)
+        app = Application(settings, Harness(State(settings.local)))
+        self.addCleanup(app.close)
+        completed = Event()
+        app.notify = lambda kind, *_: completed.set() if kind == "finished" else None
+        execute = app.harness.execute
+        with patch.object(app, "completion_models", return_value=((OFFER,), "")):
+            def clear_before_finalize(*args, **kwargs):
+                result = execute(*args, **kwargs)
+                app.clear_completion()
+                return result
+
+            with patch.object(app.harness, "execute", side_effect=clear_before_finalize):
+                app.start_completion(LOCAL, OFFER, CompletionRequest("First"))
+                self.assertTrue(completed.wait(3))
+            self.assertFalse(app.completion_conversation.history)
+            completed.clear()
+            app.start_completion(LOCAL, OFFER, CompletionRequest("Second"), include_history=True)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(len(self.posts[-1]["messages"]), 2)
+            self.assertEqual(app.completion_conversation.history[-1][0], "Second")
+
+            with patch("voice_harness.application.Thread") as thread:
+                thread.return_value.start.side_effect = RuntimeError("Synthetic start failure")
+                with self.assertRaisesRegex(VoiceError, "Could not start text completion"):
+                    app.start_completion(LOCAL, OFFER, CompletionRequest("Third"))
+            self.assertIsNone(app.active)
+
+    def test_automatic_local_completion_reserves_expected_host_ram(self):
+        from voice_harness.admission import Admission
+
+        settings = Settings(self.root / "caller", self.root)
+        self.configure(settings.local)
+        app = Application(settings, Harness(State(settings.local), admission=Admission(lambda: 8 * 1024 ** 3)))
+        self.addCleanup(app.close)
+        done = Event()
+        app.notify = lambda kind, *_: done.set() if kind == "finished" else None
+        reserved = []
+
+        def complete(_offer, _request, _stop, _report):
+            reserved.append(app.harness._reservations[app.active.job.id].memory)
+            return CompletionResult("Fixture", 0)
+
+        with (patch.object(app, "completion_models", return_value=((OFFER,), "")),
+              patch.object(app.placement, "choose", return_value=Candidate("Fixture host")),
+              patch.object(app.completion, "generate", side_effect=complete)):
+            app.start_completion(AUTO, OFFER, CompletionRequest("Test"))
+            self.assertTrue(done.wait(3))
+        self.assertEqual(reserved, [16 * 1024 ** 2])
+
+    def test_profile_checks_the_configured_gpu_reading(self):
+        from subprocess import CompletedProcess
+        from dataclasses import replace
+
+        profile = LlamaProfile(self.root / "fixture.gguf", self.root / "fixture.exe", "fixture", "vulkan",
+                               4096, 16, 2048, ("--device", "Vulkan1"), gpu_reserve_mib=0)
+        device_list = b"  Vulkan0: NVIDIA fixture A (8192 MiB, 4096 MiB free)\r\n  Vulkan1: fixture B (8192 MiB, 1024 MiB free)\r\n"
+        probe = CompletedProcess([], 0, device_list, b"")
+        with (patch("voice_harness.local_llama.subprocess.run", return_value=probe),
+              patch("voice_harness.local_llama.available_memory", return_value=4096 * 1024 ** 2)):
+            with self.assertRaisesRegex(VoiceError, "Vulkan1 needs"):
+                profile.require_capacity()
+            self.assertEqual(replace(profile, flags=("--device", "Vulkan0")).require_capacity(), "Vulkan0")
+            with self.assertRaisesRegex(VoiceError, "Could not match vulkan"):
+                replace(profile, flags=()).require_capacity()
+            self.assertIsNone(replace(profile, flags=(), allow_unknown_vram=True).require_capacity())
+
+    def test_managed_worker_keeps_the_target_that_was_reserved(self):
+        from voice_harness.model_discovery import Catalogue, Target
+        from voice_harness.work_types import Lineage
+
+        settings = Settings(self.root / "worker", self.root)
+        runtime = CompletionRuntime(settings.local)
+        offer = Offer("completion", "fixture", "vulkan")
+        profile = LlamaProfile(self.root / "model.gguf", self.root / "runner.exe", offer.model, offer.backend,
+                               4096, 16, 32, ("--device", "Vulkan1"))
+        selected = Target(profile.ram_mib, profile.vram_mib, profile=profile)
+        runtime.catalogue = Catalogue({offer: selected}, ())
+        worker = Worker(NodeIdentity(str(uuid4()), "Fixture worker"), (),
+                        NativeModels(settings, self.root, completion=runtime),
+                        read_ram=lambda: 4096 * 1024 ** 2, read_vram=lambda: None)
+        self.addCleanup(worker.close)
+        worker._sample()
+        scope = Lineage("fixture", uuid4().hex, "turn")
+        receipt = worker.reserve({"offer": asdict(offer), "options": {}, "scope": asdict(scope)})
+        self.assertEqual(worker.claims[receipt["id"]].reserved_vram, 32 * 1024 ** 2)
+        worker.catalogue = runtime.catalogue = Catalogue({offer: Target(1024, 2048, "http://127.0.0.1:9")}, ())
+        with patch.object(runtime, "generate", return_value=CompletionResult("Fixture", 0)) as run:
+            worker.submit(receipt["id"], CompletionRequest("Test").encode())
+            end = monotonic() + 2
+            while worker.inspect(receipt["id"])["state"] == "running" and monotonic() < end:
+                Event().wait(0.01)
+        self.assertEqual(worker.inspect(receipt["id"])["state"], "completed")
+        self.assertIs(run.call_args.kwargs["target"], selected)
 
     def test_extended_prompt_and_deadline_are_version_compatible(self):
         text = "sample " * 5000

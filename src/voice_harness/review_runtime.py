@@ -54,15 +54,15 @@ class PiRuntime:
                 progress("loading_model")
                 base = resources.enter_context(open_model(self.profile, stop))
                 check_running(stop, deadline)
-                own, _ = resources.enter_context(process_group())
+                launch, _ = resources.enter_context(process_group())
                 progress("reviewing")
-                report = self.review(request, directory, base, own, stop, deadline)
+                report = self.review(request, directory, base, launch, stop, deadline)
         except VoiceError as exc:
             raise ReviewFailure(str(exc)) from None
         return {"revision": request["revision"], "report": report, "model": MODEL_FILE,
                 "runtime": RUNTIME_VERSION, "pi": PI_VERSION, "context": CONTEXT}
 
-    def review(self, request, directory, base, own, stop, deadline):
+    def review(self, request, directory, base, launch, stop, deadline):
         settings = directory / "agent"
         settings.mkdir()
         files = directory / "snapshot.json"
@@ -85,7 +85,7 @@ class PiRuntime:
         with TemporaryFile() as prompt, TemporaryFile() as output:
             prompt.write(encode({"task": request["task"], "paths": list(request["files"])}))
             prompt.seek(0)
-            with child_process(command, own, cwd=directory, env=env, stdin=prompt,
+            with child_process(command, launch, cwd=directory, env=env, stdin=prompt,
                                stdout=output, stderr=subprocess.DEVNULL) as pi:
                 while pi.poll() is None:
                     check_running(stop, deadline)

@@ -92,7 +92,8 @@ def main():
             except ImportError:
                 raise VoiceError("Install the optional phone runtime with scripts/setup-phone.ps1.") from None
             address = str(args.phone_ice_address) if args.phone_ice_address else None
-            phone = PhoneServer(args.phone_port, origin, address, application.start_call, application.stop)
+            phone = PhoneServer(args.phone_port, origin, address, application.start_call, application.stop,
+                                sessions=application.phone_sessions)
             application.attach_phone(phone.gateway)
             phone.start()
         if args.headless:
@@ -115,7 +116,6 @@ def main():
         )
         window.navigation.add_page("Network", "Nodes", nodes, first=True)
         window.show()
-        application.start_history()
         return app.exec()
     except (OSError, StateError, VoiceError) as exc:
         error = str(exc) if isinstance(exc, VoiceError) else "Could not open the local voice state or bundle."

@@ -15,6 +15,10 @@ class VoiceError(Exception):
 class ModelCleanupError(VoiceError):
     """A native model's resource release could not be confirmed."""
 
+    def __init__(self, message, *, key=None):
+        super().__init__(message)
+        self.key = key
+
 
 class MicrophoneDropout(VoiceError):
     """The current utterance lost audio while the capture device stayed open."""
@@ -95,6 +99,7 @@ class TurnRequest:
     read_context: Callable[[ArtifactRef], bytes] | None = None
     on_submit: Callable[[float], None] | None = field(default=None, compare=False, repr=False)
     on_first_text: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+    turn_id: str | None = None
 
 
 @dataclass(frozen=True)

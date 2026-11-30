@@ -180,11 +180,11 @@ class ChatClient:
         self.history = deque(maxlen=8)
         self.history_chars = history_chars
 
-    def send(self, request, stop, *, on_reasoning=None):
+    def send(self, request, stop, *, on_reasoning=None, history_pairs=None):
         profile = self.profile
         history = []
         budget = self.history_chars
-        for user, assistant in reversed(self.history):
+        for user, assistant in reversed(self.history if history_pairs is None else history_pairs):
             budget -= len(user) + len(assistant)
             if budget < 0:
                 break
@@ -214,7 +214,8 @@ class ChatClient:
                 return
             if not parts:
                 raise VoiceError("The LLM returned no reply text.")
-            self.history.append((request.text, "".join(parts)))
+            if history_pairs is None:
+                self.history.append((request.text, "".join(parts)))
             yield ReplyCompleted()
         except PostRejected as exc:
             yield ReplyFailed(str(exc), "confirmed" if parts else "not_sent" if exc.not_sent else "uncertain")

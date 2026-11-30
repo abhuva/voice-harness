@@ -349,6 +349,9 @@ class Decisions:
         offer = decision_offer(backend)
         if self.placement is not None:
             target = self.placement.routes["decision"]
+            if target == "office":
+                self._report(sample, "Jevos · enroll the Office worker and select it in Network → Routing.")
+                return
             while not sample.invalidated.is_set():
                 try:
                     destination, choice = self.placement.choose_model(target, ModelChoice(offer),
@@ -363,6 +366,8 @@ class Decisions:
                         if sample.invalidated.is_set() or self._pending is not None:
                             return
                         self._changed.wait(timeout=0.5)
+                        if sample.invalidated.is_set() or self._pending is not None:
+                            return
             if destination is None:
                 return
         remote = destination is not None and destination.client is not None
@@ -494,7 +499,7 @@ class Decisions:
         try:
             with self.harness.telemetry.online("Jevos scorer"), self.harness.models.borrow(
                 key, create, stop, lambda stage: self._report(sample, "Jevos · " + stage, True),
-                work.scope,
+                work.scope, expires_at=lambda: monotonic() + 30,
             ) as model:
                 if model is None:
                     return

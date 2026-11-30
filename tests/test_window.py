@@ -102,7 +102,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual([nav.groups.tabText(i) for i in range(nav.groups.count())],
                          ["Chat", "Voice", "Decision", "Network"])
         for index, names, page in (
-            (0, ["Chat", "LLM", "Text completion"], window.chat_page),
+            (0, ["Sessions", "Local Model", "Cloud Model"], window.chat_page),
             (1, ["SST", "TTS", "Voice cloning"], window.sst_page),
             (2, ["JevOS"], window.decision_controls),
             (3, ["Nodes", "Routing", "Phone"], nodes),
@@ -314,20 +314,27 @@ class WindowTests(unittest.TestCase):
             self.assertTrue(self.window.dictation.model.isVisible())
             self.assertEqual(self.window.dictation.model.currentData(), "multilingual")
 
-    def test_llm_tab_saves_profile_and_next_call_uses_chat_selection(self):
-        controls = self.window.llm
+    def test_cloud_tab_saves_profile_and_next_call_uses_session_selection(self):
+        from voice_harness.session_view import ConfigureSession
+
+        controls = self.window.cloud
         controls.name.setText("Fixture reply")
         controls.stream.setChecked(False)
-        controls.save_profile()
-        self.assertEqual(self.window.reply_profile.currentText(), "Kindroid")
-        self.window.reply_profile.setCurrentText("Fixture reply")
-        saved, active = self.settings.load_llm()
-        self.assertEqual(active, "Fixture reply")
-        self.assertFalse(saved[active].stream)
+        controls.save()
+        application = self.window.application
+        model_id = controls.saved.currentData()
+        self.assertFalse(application.sessions.models()[model_id].api().stream)
+        controls.test.click()
+        self.assertIs(self.window.navigation.current_page, self.window.chat_page)
+        self.assertEqual(self.window.sessions.current.title, "Cloud model test")
+        dialog = ConfigureSession(application, self.window.sessions.current, self.window)
+        self.assertEqual(dialog.choice.currentData(), (model_id, None))
         with patch("voice_harness.application.CallOperation", return_value=lambda *_: "Call ended.") as factory:
             self.window.start.click()
             self.wait_for(lambda: self.window.operation is None)
-        self.assertEqual(factory.call_args.kwargs["reply_profile"], saved[active])
+        session = factory.call_args.kwargs["session"].session
+        self.assertEqual(session.config.model.name, "Fixture reply")
+        self.assertFalse(session.config.model.api().stream)
 
     def test_completion_tab_uses_the_selected_model_and_remembers_settings(self):
         from voice_harness.completion import CompletionResult

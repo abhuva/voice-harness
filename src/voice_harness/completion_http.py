@@ -52,6 +52,10 @@ def packets(method, endpoint, payload, stop, deadline):
         watcher.start()
         path = url.path + ("?" + url.query if url.query else "")
         body = json.dumps(payload).encode() if payload is not None else None
+        if stop.is_set():
+            return
+        if monotonic() >= deadline:
+            raise CompletionHttpError("Text completion exceeded its deadline.")
         connection.request(method, path, body, {"Content-Type": "application/json", "Accept-Encoding": "identity"})
         with connection.getresponse() as response:
             if response.status != 200:

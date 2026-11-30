@@ -21,7 +21,10 @@ function Receive-PinnedFile($url, $target, $sha256) {
     & curl.exe --fail --location --silent --show-error --connect-timeout 30 --speed-time 60 --speed-limit 1024 `
         --continue-at - --output $partial $url
     if ($LASTEXITCODE) { throw "Download failed for $(Split-Path -Leaf $target)." }
-    if ((Get-FileHash -LiteralPath $partial).Hash -ne $sha256) { throw "SHA-256 mismatch for $partial." }
+    if ((Get-FileHash -LiteralPath $partial).Hash -ne $sha256) {
+        Remove-Item -LiteralPath $partial -Force
+        throw "SHA-256 mismatch for $partial."
+    }
     Move-Item -LiteralPath $partial -Destination $target -Force
 }
 

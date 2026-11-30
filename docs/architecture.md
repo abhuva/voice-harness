@@ -28,15 +28,17 @@ audio. Desktop and phone calls share that slot and the turn sequence.
 | `placement.py`, `node_inventory.py` | Identify the installed node, discover approved worker offers, and select a compatible location for a capability. |
 | `node_protocol.py`, `node_adapters.py`, `node_worker.py` | Carry bounded model jobs over a private authenticated connection. The execution node reserves resources, loads models, returns scoped results, and isolates a capability whose native cleanup failed. |
 | `completion.py`, `completion_http.py`, `lfm3_prompt.py` | Validate text requests, check context, run cancellable loopback HTTP, and decode streamed text and thinking. This path runs without a Qt event loop. |
-| `completion_work.py`, `completion_runtime.py` | Route a completion job, keep caller settings and session history, and run a selected model offer. Both the application and the node worker use the same inference contract. |
+| `completion_work.py`, `completion_runtime.py` | Route a completion job, keep playground defaults and test context, and run a selected model offer. Both the application and the node worker use the same inference contract. |
+| `session_profiles.py`, `session_store.py` | Validate reusable model and prompt profiles and store session snapshots, text, and turn outcomes in the host’s session database. |
+| `session_runtime.py`, `exchange.py` | Prepare a provider from the session snapshot, select bounded context, and use the same delivery and reply contract for typed and voice turns. |
 | `model_discovery.py`, `local_llama.py`, `strata_runtime.py` | Discover configured models and loopback endpoints. Supervise managed llama.cpp and Strata processes and share an account-scoped GPU lock with Pi review. |
 | `review.py`, `review_server.py`, `review_runtime.py` | Submit a read-only review from a committed snapshot, supervise Pi on the Office node, and return an artifact with the job and revision. The Office review service keeps its own durable receipts. |
 | `catalog.py` | Record versioned snapshots or external source revisions. Resolve the inputs granted to an active job. |
-| `call.py` | Prepare the workers, advance the turn, claim one delivery, and keep operator and Kin messages separate. Depends on the capabilities in `contracts.py`. |
+| `call.py` | Advance capture, reply, interruption, and playback through the shared exchange and audio contracts. |
 | `microphone.py`, `render_device.py` | Capture and play timestamped 10 ms frames on the Windows audio devices. Bound both queues. Report missing capture blocks from queue sequence and flagged driver overflow. |
 | `echo.py`, `speech_input.py` | Align the actual post-EQ and post-speed render frames with capture time, enhance the microphone signal, confirm incoming speech with a separate interruption threshold, and retain a two-second mic pre-roll. |
 | `recognizer.py`, `dictation.py` | Group enhanced 16 kHz mono audio into pause-delimited chunks and decode with one local recognizer. |
-| `provider.py`, `llm.py` | Translate the selected provider's one-shot request into explicit delivery, text, and terminal events. Kindroid also reads one guarded history page. The compatible connector handles streaming or complete JSON and retains bounded per-call context. |
+| `provider.py`, `llm.py` | Translate provider requests into explicit delivery, text, and terminal events. Kindroid uses provider-side persona history. Compatible APIs receive bounded context from the session. |
 | `reply.py`, `segments.py` | Coordinate typed reply events and bounded synthesis segments. |
 | `synthesis.py`, `engine.py` | Prepare Pocket TTS or Silencio-2, manage the resident child and return sample-rate-tagged PCM. The Pocket CPU path uses the native engine. CUDA Pocket and CPU or CUDA Silencio use the Python worker. |
 | `speaker.py`, `playback.py` | Connect synthesis and output with one segment rendering ahead. The playback adapter owns tuning, levels, drain, and device teardown for local audio. |
@@ -44,7 +46,7 @@ audio. Desktop and phone calls share that slot and the turn sequence.
 | `tailnet.py`, `nodes.py` | Read Tailscale presence without widgets. The Nodes view displays connected phones, playback endpoints, and approved worker capabilities. |
 | `voice_controls.py`, `voice_jobs.py` | Collect local TTS selections and recipes. Submit import, clone and preview operations through the foreground gate and deliver their progress and saved preset IDs. |
 | `recordings.py`, `cloning.py`, `encoder.py`, `presets.py` | Prepare bounded local references, export with the native Pocket TTS process, and publish and resolve model-compatible voice profiles. |
-| `state.py`, `settings.py` | Store versioned local state, per-turn delivery claims with provider labels, and explicitly saved preferences. Resolve provider credentials at call startup. |
+| `state.py`, `settings.py` | Store versioned local runtime state, per-turn delivery claims with provider labels, and operator preferences. Resolve named credential references from the host environment file. |
 
 ## Events, streams and results
 
@@ -84,22 +86,28 @@ definite rejection releases its own claim as not sent. At most one claim can be
 in the sending state. Uncertain claims retain their turn ID and provider label
 across restart. They gate new desktop calls until the operator reviews them.
 Phone calls surface an earlier uncertain claim as an issue and can still start.
-Transcripts and PCM stay in memory by default. Kindroid history uses a per-bundle
-spacing and cooldown timestamp with the original frontend's bundle lock. The
-console phone host skips the startup history request.
+The separate SQLite session database stores session creation and last activity,
+profile IDs, typed text, submitted transcripts, completed replies, and the
+profile snapshot for each turn. The user turn is
+committed before dispatch. The model reply and terminal text outcome commit
+together. Recovery reconciles pending session turns with the runtime delivery
+ledger by turn ID. Opening the desktop or phone host reads history from the
+session database. PCM is held in bounded live streams and in the handset’s
+active-call replay cache.
 
 A turn publishes its workflow, turn, and job IDs to the bounded event dispatcher.
 A subscriber can submit a distinct follow-up job. The harness grants that job to
 one eligible worker and attaches exact input versions. A completed result remains
 in the local catalog. The headless fixture exercises an opted-in connector
 that uses earlier results from its own call and consumes them on confirmation.
-Current desktop and phone connectors receive the dictated turn without those
-catalog grants. Compatible connectors manage their own per-call history.
+Session connectors receive the operator’s turn and any bounded conversation
+context the selected backend supports. Local completion workers receive the
+request through the existing authenticated node boundary.
 
-The controller forwards explicit history messages for seeding and confirmed
-user turns or completed replies for scoring. Draft and display updates carry
-no scoring authority. Jevos submits session-scoped work with the originating
-call and message IDs. Its RAM-only input can expire while waiting for resources
+The controller forwards confirmed user turns and completed replies for scoring.
+Its scoring context resets when the active session changes or its profile is
+explicitly switched. Jevos submits scoped work with the originating operation
+and message IDs. Its RAM-only input can expire while waiting for resources
 or on shutdown.
 Local scoring owns a resident process and checks local resources. A remote
 score runs after a worker accepts the claim and makes no local model
@@ -146,7 +154,8 @@ own admission checks, and the managed runtimes check free memory before launch.
 See [Office Pi review](operations.md#office-pi-review) and the
 [resource findings](harness/review.md#2-separate-reserved-memory-from-observed-use).
 
-The foreground slot covers the call, history, local import, preview, encoding, and text completion.
+The foreground slot covers the call, typed session replies, local import, preview,
+encoding, and playground completion.
 A background capability can claim work when the declared memory and CPU demand
 fit the budget. An awaiting foreground claim blocks additional background work.
 The default reserve is 1 GiB or the observed call peak with headroom, whichever

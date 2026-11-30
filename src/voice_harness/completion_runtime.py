@@ -41,13 +41,14 @@ class CompletionRuntime:
             raise VoiceError("The selected model is no longer available on this node.")
         return target.ram_mib * MIB, target.vram_mib * MIB
 
-    def generate(self, offer, request, stop, report, *, resident=None):
+    def generate(self, offer, request, stop, report, *, resident=None, target=None, extra_vram=0):
         with self.lock:
             if stop.is_set():
                 return None
             if self.stale:
                 raise VoiceError("The completion inventory could not be refreshed. Try again shortly.")
-            target = self.inventory().targets.get(offer)
+            if target is None:
+                target = self.inventory().targets.get(offer)
             if target is None:
                 raise VoiceError("The selected model is no longer available on this node.")
             with gpu_slot() if target.vram_mib else nullcontext():
@@ -55,7 +56,7 @@ class CompletionRuntime:
                     report("stage", "Loading the local model")
                     try:
                         open_runner = open_strata if isinstance(target.profile, StrataProfile) else open_model
-                        with open_runner(target.profile, stop, resident=resident) as base:
+                        with open_runner(target.profile, stop, resident=resident, extra_vram=extra_vram) as base:
                             if base is not None:
                                 report("stage", "Checking model and prompt")
                                 return generate(base + "/v1/chat/completions", offer.model, request, stop, report,

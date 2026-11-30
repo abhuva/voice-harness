@@ -1,15 +1,17 @@
 """Bounded requests between approved Voice Harness nodes."""
 
 import ipaddress
+from http.client import HTTPConnection, HTTPException, HTTPResponse
+from io import BufferedReader, RawIOBase
 import json
 import re
+from select import select
+from socket import SHUT_RDWR
 from dataclasses import dataclass, asdict, field
-from threading import Event
+from threading import Event, Thread
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID
-
-import requests
 
 from .contracts import VoiceError
 from .presets import SynthesisSettings
@@ -39,6 +41,32 @@ class WorkerBusy(WorkerUnavailable):
     pass
 
 
+class WorkerResponseStream(RawIOBase):
+    def __init__(self, wire, check):
+        super().__init__()
+        self.wire = wire.dup()
+        self.check = check
+
+    def makefile(self, _mode):
+        return BufferedReader(self)
+
+    def readable(self):
+        return True
+
+    def readinto(self, data):
+        while True:
+            self.check()
+            ready, _, _ = select((self.wire,), (), (), 0.05)
+            if ready:
+                self.check()
+                return self.wire.recv_into(data)
+
+    def close(self):
+        if not self.closed:
+            self.wire.close()
+        super().close()
+
+
 def retry_worker(action, stop, *, deadline=None, retry=(WorkerTransportError,), on_retry=None):
     """Give an idempotent exchange time to recover, or stop when its job is cancelled."""
     expires = monotonic() + 12
@@ -47,9 +75,13 @@ def retry_worker(action, stop, *, deadline=None, retry=(WorkerTransportError,), 
     interval, delay = Event(), 0.15
     reported = False
     while not stop.is_set():
+        if monotonic() >= expires:
+            raise WorkerTransportError("The worker exchange exceeded its deadline.")
         try:
-            return action()
+            return action(stop=stop, deadline=expires)
         except retry:
+            if stop.is_set():
+                return None
             remaining = expires - monotonic()
             if remaining <= 0:
                 raise
@@ -269,53 +301,100 @@ class NodeStatus:
 class NodeClient:
     def __init__(self, url, token, ident, *, name="approved worker"):
         self.url, self.ident = worker_origin(url), node_id(ident)
+        origin = urlsplit(self.url)
+        self._address = origin.hostname, origin.port
         self.name = name
         if not valid_token(token):
             raise ValueError("Invalid worker key.")
         self._token = token
 
-    def request(self, method, path, payload=None, *, timeout=2):
-        with requests.Session() as session:
-            session.trust_env = False
-            try:
-                with session.request(method, self.url + API + path, json=payload,
-                                     headers={"Authorization": "Bearer " + self._token, COMPLETION_HEADER: "1"},
-                                     timeout=(min(timeout, 1), timeout), allow_redirects=False, stream=True) as reply:
-                    if reply.status_code == 409:
-                        if path.endswith("-defaults"):
-                            raise VoiceError("Worker defaults changed. Reload them before saving.")
-                        raise WorkerBusy("Worker is busy or has insufficient capacity.")
-                    if reply.status_code == 403 and path.endswith("-defaults"):
-                        raise VoiceError("This client cannot edit the worker's defaults.")
-                    if reply.status_code == 404:
-                        raise WorkerUnavailable("Worker job expired or is unavailable.")
-                    if reply.status_code in (400, 422):
-                        raise VoiceError("The worker rejected the requested model or input.")
-                    if reply.status_code in (408, 429, 502, 503, 504):
-                        raise WorkerTransportError(f"Temporary worker response (HTTP {reply.status_code}).")
-                    if reply.status_code != 200:
-                        raise WorkerUnavailable(f"Worker request failed (HTTP {reply.status_code}).")
-                    body = bytearray()
-                    for chunk in reply.iter_content(32768):
-                        body.extend(chunk)
-                        if len(body) > MAX_REPLY:
-                            raise VoiceError("The worker reply exceeded its size limit.")
-                    result = json.loads(body)
-                    if not isinstance(result, dict):
-                        raise ValueError
-                    return result
-            except requests.ConnectTimeout:
-                raise WorkerTransportError("Connection to the worker timed out.") from None
-            except requests.Timeout:
-                raise WorkerTransportError("Timed out waiting for the worker response.") from None
-            except (requests.RequestException, OSError):
-                raise WorkerTransportError("The worker network connection was interrupted.") from None
-            except ValueError:
-                raise VoiceError("The worker returned an invalid response.") from None
+    def request(self, method, path, payload=None, *, timeout=2, stop=None, deadline=None):
+        end = monotonic() + timeout
+        if deadline is not None:
+            end = min(end, deadline)
 
-    def status(self):
+        def check():
+            if stop is not None and stop.is_set():
+                raise WorkerTransportError("The worker exchange was cancelled.")
+            if monotonic() >= end:
+                raise WorkerTransportError("The worker exchange exceeded its deadline.")
+
+        data = json.dumps(payload).encode() if payload is not None else None
+        check()
+        connection = HTTPConnection(*self._address, timeout=max(0.001, min(1, end - monotonic())))
+        connection.response_class = lambda wire, **options: HTTPResponse(WorkerResponseStream(wire, check), **options)
+        done = Event()
+        watcher = None
+        wire = None
         try:
-            result = NodeStatus.decode(self.request("GET", "/status"))
+            connection.connect()
+            connection.sock.settimeout(max(0.001, end - monotonic()))
+            # HTTPConnection relinquishes its socket on a connection-close response.
+            wire = connection.sock.dup()
+
+            def interrupt():
+                while not done.wait(max(0, min(0.05, end - monotonic()))):
+                    if (stop is not None and stop.is_set()) or monotonic() >= end:
+                        try:
+                            wire.shutdown(SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
+
+            watcher = Thread(target=interrupt, name="worker-exchange", daemon=True)
+            watcher.start()
+            check()
+            connection.request(method, API + path, data, {"Authorization": "Bearer " + self._token,
+                                                          COMPLETION_HEADER: "1", "Content-Type": "application/json"})
+            with connection.getresponse() as reply:
+                check()
+                self._check_status(reply.status, path)
+                body = bytearray()
+                while chunk := reply.read1(32768):
+                    check()
+                    body.extend(chunk)
+                    if len(body) > MAX_REPLY:
+                        raise VoiceError("The worker reply exceeded its size limit.")
+                check()
+                if reply.length:
+                    raise WorkerTransportError("The worker network connection was interrupted.")
+                result = json.loads(body)
+                if not isinstance(result, dict):
+                    raise ValueError
+                return result
+        except (HTTPException, OSError):
+            check()
+            raise WorkerTransportError("The worker network connection was interrupted.") from None
+        except ValueError:
+            raise VoiceError("The worker returned an invalid response.") from None
+        finally:
+            done.set()
+            if watcher is not None and watcher.ident is not None:
+                watcher.join()
+            if wire is not None:
+                wire.close()
+            connection.close()
+
+    @staticmethod
+    def _check_status(code, path):
+        if code == 409:
+            if path.endswith("-defaults"):
+                raise VoiceError("Worker defaults changed. Reload them before saving.")
+            raise WorkerBusy("Worker is busy or has insufficient capacity.")
+        if code == 403 and path.endswith("-defaults"):
+            raise VoiceError("This client cannot edit the worker's defaults.")
+        if code == 404:
+            raise WorkerUnavailable("Worker job expired or is unavailable.")
+        if code in (400, 422):
+            raise VoiceError("The worker rejected the requested model or input.")
+        if code in (408, 429, 502, 503, 504):
+            raise WorkerTransportError(f"Temporary worker response (HTTP {code}).")
+        if code != 200:
+            raise WorkerUnavailable(f"Worker request failed (HTTP {code}).")
+
+    def status(self, **limits):
+        try:
+            result = NodeStatus.decode(self.request("GET", "/status", **limits))
         except (KeyError, ValueError, TypeError, AttributeError):
             raise WorkerUnavailable("The worker returned incompatible capabilities.") from None
         if result.ident != self.ident:

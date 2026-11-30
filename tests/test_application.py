@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from voice_harness.application import Application
-from voice_harness.contracts import DeliveryConfirmed, Message, ReplyCompleted, ReplyText
+from voice_harness.contracts import DeliveryConfirmed, ReplyCompleted, ReplyText
 from voice_harness.harness import Harness
 from voice_harness.phone_audio import PhoneAudio
 from voice_harness.presets import OutputSettings
@@ -86,7 +86,7 @@ class ApplicationTests(unittest.TestCase):
         phone = PhoneAudio("ptt")
         with (patch("voice_harness.call.capture_turn", side_effect=capture),
               patch("voice_harness.call_runtime.SpeechInput", return_value=desktop),
-              patch("voice_harness.call_runtime.KindroidClient", return_value=provider),
+              patch("voice_harness.session_runtime.KindroidClient", return_value=provider),
               patch.object(self.settings, "credentials", return_value=("fixture", "fixture")),
               patch.object(app.decisions, "observe", side_effect=observe)):
             self.assertTrue(app.start_call())
@@ -128,25 +128,13 @@ class ApplicationTests(unittest.TestCase):
         app.acknowledge_delivery()
         self.assertTrue(app.controls().can_call)
 
-    def test_history_seeds_scoring_through_an_explicit_message_event(self):
+    def test_startup_loads_local_session_without_reading_provider_history(self):
         self.settings.env_file.touch()
-        app = self.application
-        app.decisions.configure(replace(app.decisions.settings, enabled=True))
-        history = Message("arbitrary-id", "Marc", "Synthetic history")
-        normal = Message("history-like-id", "Marc", "Synthetic display message")
-
-        def history_operation(_settings, context, _stop):
-            context.report("history_message", history)
-            context.report("message", normal)
-            return "Fixture history loaded."
-
-        with (patch("voice_harness.application.load_history", side_effect=history_operation),
-              patch.object(app.decisions, "seed") as seed):
-            app.start_history()
-            self.assertTrue(self.finished.wait(2))
-            seed.assert_called_once_with(history)
-        self.assertIn(("message", (history,)), self.events)
-        self.assertIn(("message", (normal,)), self.events)
+        with patch("voice_harness.session_runtime.KindroidClient") as provider:
+            app = Application(self.settings, Harness(State(self.settings.local)))
+            self.addCleanup(app.close)
+            self.assertEqual(app.sessions.get().config.model.name, "Kindroid")
+            provider.assert_not_called()
 
     def test_presentation_failure_does_not_interrupt_work(self):
         def notify(kind, *values):

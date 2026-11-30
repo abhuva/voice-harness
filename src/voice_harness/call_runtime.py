@@ -6,16 +6,13 @@ from threading import Lock
 from time import monotonic
 
 from .call import run_call
-from .contracts import Message
 from .echo import EchoProcessor, PlaybackReference
 from .fluid_vulkan import COLD_HOST_BYTES, FluidVulkan
-from .llm import ChatClient
 from .microphone import WindowsMicrophone
 from .node_adapters import RemoteRecognizer, RemoteSynthesis
 from .node_inventory import stt_offer
 from .node_protocol import ModelChoice
 from .placement import LOCAL
-from .provider import KindroidClient
 from .playback import AudioPlayback
 from .recognizer import DictateRecognizer, recognition_key
 from .speaker import SynthesizedSpeech
@@ -39,14 +36,13 @@ def call_profile(call_input, playback, synthesis, *, recognition_local=True, syn
 
 
 class CallOperation:
-    def __init__(self, settings, call_input, playback, *, reply_profile=None, phone=None,
+    def __init__(self, settings, call_input, playback, *, session, phone=None,
                  desktop_phone_output=False, receiver=None, placement=None, targets=None, tts_preference=None,
-                 sst_preference=None, kindroid_cooldown=None):
+                 sst_preference=None):
         self.settings = settings
         self.call_input = call_input
         self.playback = playback
-        self.reply_profile = reply_profile
-        self.kindroid_cooldown = kindroid_cooldown
+        self.session = session
         self.phone = phone
         self.desktop_phone_output = desktop_phone_output
         self.receiver = receiver
@@ -65,9 +61,7 @@ class CallOperation:
                 self.speaker.sink.settings = playback
 
     def __call__(self, context, stop):
-        profile = self.reply_profile
-        provider = (KindroidClient(*self.settings.credentials(), cooldown=self.kindroid_cooldown) if profile is None
-                    else ChatClient(profile, self.settings.reply_key(profile.credential)))
+        provider = self.session.provider(context)
 
         def mic_level(*values):
             context.report("mic_level", *values)
@@ -125,7 +119,8 @@ class CallOperation:
             return recognizer
 
         def recognition_startup(token, status):
-            return harness.recognition_startup(job, token, status, load_bytes=COLD_HOST_BYTES if vulkan else 0)
+            return harness.recognition_startup(job, token, status, load_bytes=COLD_HOST_BYTES if vulkan else 0,
+                                               reclaim_decision=vulkan)
 
         @contextmanager
         def recognize_on_demand(turn_id, turn_stop, status):
@@ -204,26 +199,11 @@ class CallOperation:
                           not (self.desktop_phone_output or self.receiver) else lambda _: nullcontext())
                 run_call(microphone, recognize, self.speaker, provider, harness.state,
                          self.call_input, stop, stage, lambda message: context.report("message", message), ready,
-                         work=harness.call_work(job, cloud=True),
+                         work=harness.call_work(job, cloud=self.session.cloud),
                          completed=lambda message: context.report("completed_message", message),
                          continue_after_failure=self.phone is not None, record_reply=replay,
-                         issue=lambda label, text: context.report("call_issue", label, text))
+                         issue=lambda label, text: context.report("call_issue", label, text), session=self.session)
         finally:
             with self._playback_lock:
                 self.speaker = None
         return "Call ended."
-
-
-def load_history(settings, context, stop):
-    provider = KindroidClient(*settings.credentials())
-    with context.harness.telemetry.online("Kindroid connector"):
-        rows, more = provider.history(settings.history_guard, stop)
-    if stop.is_set():
-        return "History stopped."
-    for index, (speaker, source, body) in enumerate(rows):
-        context.report("history_message", Message(f"history-{index}", speaker, body, origin=source))
-    if more:
-        return f"Recent history · {len(rows)} shown · newer messages outside this page."
-    if rows:
-        return f"Recent history · {len(rows)} shown."
-    return "No displayable messages in the last 24 hours."

@@ -9,6 +9,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from .contracts import VoiceError
+from .gpu_identity import cuda_uuid
+from .hardware import available_nvidia_vram
 from .local_llama import LlamaProfile, open_loopback
 
 
@@ -16,6 +18,10 @@ from .local_llama import LlamaProfile, open_loopback
 class StrataProfile(LlamaProfile):
     source: Path | None = None
     python: Path | None = None
+
+    def gpu_capacity(self):
+        uuid = cuda_uuid(0)  # Strata's server config pins CUDA device 0.
+        return "CUDA0", available_nvidia_vram(gpu_uuid=uuid) if uuid is not None else None
 
     @property
     def tokenizer(self):
@@ -41,13 +47,13 @@ class StrataProfile(LlamaProfile):
 
 
 @contextmanager
-def open_strata(profile, stop, *, resident=None):
+def open_strata(profile, stop, *, resident=None, extra_vram=0):
     if stop.is_set():
         yield None
         return
     if not profile.installed:
         raise VoiceError("The selected model or its Strata server is missing.")
-    profile.require_capacity()
+    profile.require_capacity(extra_vram=extra_vram)
     with TemporaryDirectory(prefix="voice-harness-strata-") as directory:
         settings = Path(directory) / "server.json"
         settings.write_text(json.dumps(profile.config(profile.tokenizer)), encoding="utf-8")

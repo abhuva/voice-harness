@@ -22,7 +22,7 @@ reviewed: 2026-11-26
 | [ADR-011 Selectable Vulkan backend for Jevos](011-jevos-vulkan.md) | Accepted |
 | [ADR-012 Phone audio over a private connection](012-phone-audio.md) | Accepted |
 | [ADR-013 Tailnet presence and routed reply playback](013-tailnet-routing.md) | Accepted |
-| [ADR-014 Named LLM reply profiles](014-llm-profiles.md) | Accepted |
+| [ADR-014 Named LLM reply profiles](014-llm-profiles.md) | Superseded by ADR-024 |
 | [ADR-015 Office-only Jevos scoring](015-office-jevos.md) | Accepted |
 | [ADR-016 Headless application commands](016-headless-application.md) | Accepted |
 | [ADR-017 Model placement on approved Tailnet workers](017-tailnet-model-placement.md) | Accepted |
@@ -32,3 +32,4 @@ reviewed: 2026-11-26
 | [ADR-021 Routed text completion](021-routed-text-completion.md) | Accepted |
 | [ADR-022 Node model discovery and shared GPU admission](022-node-model-discovery.md) | Accepted |
 | [ADR-023 Long-context completion with a managed Strata backend](023-context-and-strata.md) | Accepted |
+| [ADR-024 Host-owned SQLite chat sessions](024-sqlite-chat-sessions.md) | Accepted |

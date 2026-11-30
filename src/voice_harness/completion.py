@@ -123,8 +123,12 @@ class CompletionResult:
     first: float | None = None
 
     def __post_init__(self):
+        try:
+            valid_elapsed = type(self.elapsed) in (int, float) and isfinite(self.elapsed) and self.elapsed >= 0
+        except OverflowError:
+            valid_elapsed = False
         if (not isinstance(self.text, str) or not self.text.strip() or len(self.text.encode()) > MAX_REPLY
-                or type(self.elapsed) not in (int, float) or not isfinite(self.elapsed) or self.elapsed < 0
+                or not valid_elapsed
                 or (self.first is not None and (type(self.first) not in (int, float) or not 0 <= self.first <= self.elapsed))):
             raise VoiceError("The model returned an invalid completion result.")
 

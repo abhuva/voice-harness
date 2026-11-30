@@ -155,6 +155,29 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         socket = await self.connect("ptt", code="0971")
         await self.until(socket, "ready")
 
+    async def test_saved_sessions_require_pairing_and_select_the_voice_conversation(self):
+        ident = "4cf51edb27ff4ae9a72fc700105d947b"
+        rows = [{"id": ident, "title": "<b>Synthetic session</b>"}]
+        selected = []
+        self.gateway.sessions = lambda: rows
+
+        def start(phone, *, session_id=None):
+            selected.append(session_id)
+            phone.finish("Fixture ended.")
+
+        self.gateway.start_call = start
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
+            await socket.send_json({"type": "sessions", "code": "bad"})
+            self.assertEqual((await socket.receive_json(timeout=3))["type"], "ended")
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
+            await socket.send_json({"type": "sessions", "code": self.gateway.pairing.pin})
+            self.assertEqual(await socket.receive_json(timeout=3), {"type": "sessions", "items": rows})
+        call = await self.connect("ptt", session=ident)
+        async with asyncio.timeout(3):
+            while (await call.receive_json())["type"] != "ended":
+                pass
+        self.assertEqual(selected, [ident])
+
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
         ws = await self.connect("ptt")
         ready = await self.until(ws, "ready")

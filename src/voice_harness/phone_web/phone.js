@@ -30,6 +30,10 @@ function showIssue(label, text) {
 }
 
 function showPhase(call, text) {
+  if (/^microphone dropout\b/i.test(text)) {
+    showIssue("Microphone dropout", text);
+    return;
+  }
   call.phase = /^Hold|^Listening/i.test(text) ? "Listening"
     : /^(recording|dictating|speech detected)/i.test(text) ? "Recording"
     : /^(transcribing|finishing your transcript|audio buffered)/i.test(text) ? "Transcribing"
@@ -51,11 +55,12 @@ function stopReplay(call) {
   call.replayRequest?.abort();
   call.replayRequest = null;
   if (call.replayUrl) {
+    const url = call.replayUrl;
+    call.replayUrl = null;
     replayAudio.pause();
     replayAudio.removeAttribute("src");
     replayAudio.load();
-    URL.revokeObjectURL(call.replayUrl);
-    call.replayUrl = null;
+    URL.revokeObjectURL(url);
   }
   if (call.replayMutedMic) {
     call.stream.getAudioTracks().forEach((track) => { track.enabled = true; });
@@ -283,11 +288,54 @@ function wsConnect(call, offer) {
   const socket = new WebSocket(new URL("/session", location.origin.replace(/^http/, "ws")));
   call.socket = socket;
   socket.binaryType = "arraybuffer";
-  socket.onopen = () => signal(call, "call", { code: byId("code").value.trim(), mode: call.mode, offer });
+  socket.onopen = () => signal(call, "call", {
+    code: byId("code").value.trim(), mode: call.mode, offer, session: call.session,
+  });
   socket.onmessage = ({ data }) => receive(call, data).catch(() => end(call, "Phone audio could not be connected."));
   socket.onclose = () => end(call, "Disconnected from the laptop.");
   socket.onerror = () => end(call, "Could not reach Voice Harness. Check Tailscale and the laptop.");
 }
+
+const sessionPicker = byId("saved-session");
+const loadSessions = byId("load-sessions");
+const pin = byId("code");
+pin.addEventListener("input", () => {
+  sessionPicker.length = 1;
+  sessionPicker.value = "";
+});
+
+loadSessions.addEventListener("click", () => {
+  if (!pin.reportValidity()) return;
+  const code = pin.value.trim();
+  const socket = new WebSocket(new URL("/session", location.origin.replace(/^http/, "ws")));
+  loadSessions.disabled = true;
+  status.textContent = "Loading sessions";
+  const timer = setTimeout(() => {
+    status.textContent = "Loading sessions timed out.";
+    socket.close();
+  }, 8000);
+  socket.onopen = () => socket.send(JSON.stringify({ type: "sessions", code }));
+  socket.onmessage = ({ data }) => {
+    if (code !== pin.value.trim()) return;
+    const message = JSON.parse(data);
+    if (message.type === "sessions") {
+      const previous = sessionPicker.value;
+      sessionPicker.length = 1;
+      for (const row of message.items) sessionPicker.add(new Option(row.title, row.id));
+      if (Array.from(sessionPicker.options).some(option => option.value === previous)) {
+        sessionPicker.value = previous;
+      }
+      status.textContent = "Choose a session and start the call.";
+    } else if (message.type === "ended") {
+      status.textContent = message.text;
+    }
+  };
+  socket.onerror = () => { status.textContent = "Could not load sessions from the laptop."; };
+  socket.onclose = () => {
+    clearTimeout(timer);
+    loadSessions.disabled = false;
+  };
+});
 
 async function prepareRtc(call) {
   const peer = new RTCPeerConnection({ iceServers: [] });
@@ -331,7 +379,10 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (current) return;
   const mode = byId("mode").value;
-  const call = { mode, sources: new Set(), messages: new Map(), replayIds: new Set(), playAt: 0 };
+  const call = {
+    mode, session: sessionPicker.value || null, sources: new Set(), messages: new Map(),
+    replayIds: new Set(), playAt: 0,
+  };
   current = call;
   void keepScreenAwake(call);
   byId("chat").replaceChildren();
@@ -427,6 +478,11 @@ enableReplay.addEventListener("click", () => {
   else stopReplay(current);
 });
 replayAudio.addEventListener("ended", () => { if (current) stopReplay(current); });
+replayAudio.addEventListener("pause", () => {
+  if (current?.replayUrl && replayAudio.paused && replayAudio.currentSrc === current.replayUrl) {
+    stopReplay(current);
+  }
+});
 issue.addEventListener("click", () => {
   issueDetail.hidden = !issueDetail.hidden;
   issue.setAttribute("aria-expanded", String(!issueDetail.hidden));

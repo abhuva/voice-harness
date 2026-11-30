@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from threading import Event, Lock, Thread
+from time import sleep
 from uuid import UUID
 
 from .review_contract import CAPABILITY, JOB_ID, KEY, MAX_REQUEST, MODEL_FILE, PI_VERSION, PORT, ROUTE, encode, lineage, submission
@@ -37,6 +38,7 @@ class ReviewWorker:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = Lock()
         self.active = None
+        self.terminal = None
         for path in self.directory.glob("*.json"):
             receipt = json.loads(path.read_bytes())
             if receipt["state"] in ACTIVE:
@@ -85,7 +87,7 @@ class ReviewWorker:
                        "state": "running", "stage": "checking_capacity"}
             self.save(receipt)
             stop = Event()
-            thread = Thread(target=self.run, args=(receipt, request, stop), name="pi-review")
+            thread = Thread(target=self.run, args=(receipt, request, stop), name="pi-review", daemon=True)
             self.active = ident, stop, thread
             try:
                 thread.start()
@@ -112,11 +114,18 @@ class ReviewWorker:
             state, error = "failed", f"Office review runtime failed ({type(exc).__name__})."
         with self.lock:
             if stop.is_set():
-                state, error = "cancelled", None
+                state = "cancelled"
+            receipt.update(state=state, stage=state, error=error, result=result if state == "completed" else None)
+            self.terminal = receipt
+        while True:
             try:
-                self.save(receipt, state=state, stage=state, error=error, result=result if state == "completed" else None)
-            finally:
-                self.active = None
+                with self.lock:
+                    self.save(receipt)
+                    self.terminal = None
+                    self.active = None
+                return
+            except OSError:
+                sleep(0.25)
 
     def inspect(self, ident):
         with self.lock:
@@ -136,7 +145,8 @@ class ReviewWorker:
                 self.save(receipt, state="cancelled", stage="cancelled")
             elif receipt["scope"] != scope:
                 raise ValueError("Cancellation scope does not match the job.")
-            elif self.active is not None and self.active[0] == ident:
+            elif (receipt["state"] in ACTIVE and self.terminal is None
+                  and self.active is not None and self.active[0] == ident):
                 self.active[1].set()
                 self.save(receipt, state="cancelling", stage="cancelling")
             return self.public(receipt)
@@ -147,7 +157,9 @@ class ReviewWorker:
             if active is not None:
                 active[1].set()
         if active is not None:
-            active[2].join()
+            active[2].join(timeout=10)
+            if active[2].is_alive():
+                raise OSError("Could not confirm Office review shutdown and receipt persistence.")
 
 
 class ReviewHandler(BaseHTTPRequestHandler):

@@ -8,18 +8,18 @@ from PyQt6.QtWidgets import (
 )
 
 from .chat_view import ChatView
+from .cloud_model_view import CloudModelControls
 from .contracts import CallInput, VoiceError
 from .decision_view import DecisionControls, DecisionHeatmap
 from .level_meter import LevelMeter
 from .lfm3_playground import Playground
-from .llm import KINDROID
-from .llm_view import LlmControls
 from .monitor_window import MonitorWindow
 from .phone_view import PhoneControls
 from .playback_controls import PlaybackControls
 from .routed_model_view import RoutedModelControls
 from .routed_tts_view import RoutedTtsControls
 from .routing_view import RoutingControls
+from .session_view import SessionControls
 from .tab_navigation import TabNavigation
 from .voice_controls import CloningControls, TtsControls
 from .recognizer import STT_MODELS
@@ -138,14 +138,16 @@ class Window(QWidget):
         layout.addLayout(pages, 1)
         self.chat_page = QWidget()
         chat_layout = QVBoxLayout(self.chat_page)
-        reply_picker = QFormLayout()
-        self.reply_profile = QComboBox()
-        reply_picker.addRow("Reply &profile", self.reply_profile)
-        chat_layout.addLayout(reply_picker)
+        chat_layout.setContentsMargins(4, 4, 4, 4)
+        chat_layout.setSpacing(4)
+        self.chat_view = ChatView()
+        self.sessions = SessionControls(application, self.chat_view)
+        chat_layout.addWidget(self.sessions)
         self.route_status = QLabel()
         self.route_status.setTextFormat(Qt.TextFormat.PlainText)
         self.route_status.setAccessibleName("Current model placement")
         self.route_status.setWordWrap(True)
+        self.route_status.hide()
         chat_layout.addWidget(self.route_status)
         columns = QSplitter(Qt.Orientation.Horizontal)
         columns.setChildrenCollapsible(False)
@@ -155,7 +157,6 @@ class Window(QWidget):
         columns.addWidget(conversation)
         row = QHBoxLayout(conversation)
         row.setContentsMargins(0, 0, 0, 0)
-        self.chat_view = ChatView()
         row.addWidget(self.chat_view, 1)
         self.microphone = LevelMeter("Microphone")
         self.speaker = LevelMeter("Output")
@@ -164,6 +165,7 @@ class Window(QWidget):
         self.heatmap = DecisionHeatmap()
         columns.addWidget(self.heatmap)
         columns.setSizes([630, 400])
+        chat_layout.addWidget(self.sessions.composer)
         self.playback = PlaybackControls()
         self.playback.changed.connect(lambda: application.tune_output(self.playback.settings()))
         self.playback.save.clicked.connect(self.save_playback)
@@ -204,11 +206,8 @@ class Window(QWidget):
         self.tts_page = QStackedWidget()
         self.tts_page.addWidget(self.tts)
         self.tts_page.addWidget(self.routed_tts)
-        self.llm = LlmControls(application)
-        if application.profile_error:
-            self.llm.status.setText(application.profile_error + " Save an LLM profile to restore the reply settings.")
-        self.llm.saved.connect(self.refresh_reply_profiles)
-        self.reply_profile.currentTextChanged.connect(self.select_reply_profile)
+        self.cloud = CloudModelControls(application)
+        self.cloud.test_session.connect(self.show_test_session)
         self.completion = Playground(application=application)
         self.cloning = CloningControls(library, recipes)
         self.cloning.import_requested.connect(application.start_import)
@@ -227,8 +226,8 @@ class Window(QWidget):
         self.routing.saved.connect(self.refresh_model_settings)
         self.routing.saved.connect(self.completion.refresh_catalogue)
         for group, name, page in (
-            ("Chat", "Chat", self.chat_page), ("Chat", "LLM", self.llm),
-            ("Chat", "Text completion", self.completion), ("Voice", "SST", self.sst_page),
+            ("Chat", "Sessions", self.chat_page), ("Chat", "Local Model", self.completion),
+            ("Chat", "Cloud Model", self.cloud), ("Voice", "SST", self.sst_page),
             ("Voice", "TTS", self.tts_page), ("Voice", "Voice cloning", self.cloning),
             ("Decision", "JevOS", self.decision_controls), ("Network", "Routing", self.routing),
         ):
@@ -242,7 +241,7 @@ class Window(QWidget):
         controls = QHBoxLayout()
         layout.addLayout(controls)
         self.start = QPushButton("&Call")
-        self.start.clicked.connect(lambda: application.start_call())
+        self.start.clicked.connect(lambda: application.start_call(session_id=self.sessions.current.id))
         self.stop = QPushButton("&Stop")
         self.stop.clicked.connect(lambda: application.stop())
         self.review = QPushButton("I checked &delivery")
@@ -255,13 +254,7 @@ class Window(QWidget):
         self.monitor_button.clicked.connect(self.show_monitor)
         controls.addWidget(self.monitor_button)
 
-        self.previous = QLabel(application.previous_status())
-        self.previous.setAccessibleName("Previous operation")
-        self.previous.setTextFormat(Qt.TextFormat.PlainText)
-        self.previous.setWordWrap(True)
-        self.previous.hide()
-        layout.addWidget(self.previous)
-        self.status = QLabel(self.previous.text())
+        self.status = QLabel(application.previous_status())
         self.status.setAccessibleName("Operation status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -306,7 +299,7 @@ class Window(QWidget):
         application.notify = lambda kind, *values: self.notification.emit(kind, values)
         self.close_poll = QTimer(self, interval=75)
         self.close_poll.timeout.connect(self.close)
-        self.refresh_reply_profiles()
+        self.update_controls()
         self.content_scroll.setWidget(content)
 
     def showEvent(self, event):
@@ -340,7 +333,7 @@ class Window(QWidget):
         if state.error:
             self.status.setText(state.error)
         pending = bool(state.delivery_review)
-        self.start.setEnabled(state.can_call)
+        self.start.setEnabled(state.can_call and self.sessions.current is not None)
         self.stop.setEnabled(state.can_stop)
         self.review.setVisible(pending)
         self.review.setEnabled(not state.busy)
@@ -350,26 +343,15 @@ class Window(QWidget):
                         self.tts_page, self.cloning,
                         self.save, self.playback.mute, self.playback.save):
             control.setEnabled(not state.busy)
-        self.llm.setEnabled(not state.busy and not pending)
-        self.reply_profile.setEnabled(not state.busy and not pending)
+        self.cloud.setEnabled(not state.busy)
+        self.sessions.enable(state.busy)
         self.routing.save.setEnabled(not state.busy)
         self.completion.update_controls(state.busy)
 
-    def refresh_reply_profiles(self):
-        previous = self.reply_profile.blockSignals(True)
-        self.reply_profile.clear()
-        self.reply_profile.addItems([KINDROID, *self.application.profiles])
-        self.reply_profile.setCurrentText(self.application.reply_profile)
-        self.reply_profile.blockSignals(previous)
-        self.update_controls()
-
-    def select_reply_profile(self, name):
-        try:
-            self.application.select_reply_profile(name)
-        except (OSError, VoiceError):
-            self.status.setText("Could not save the reply profile selection.")
-        self.refresh_reply_profiles()
-        self.refresh_decisions()
+    def show_test_session(self):
+        self.sessions.refresh()
+        self.navigation.show_page(self.chat_page)
+        self.sessions.text.setFocus()
 
     def enable_phone(self, origin, pairing, *, show_receiver=True):
         page = PhoneControls(self.application, origin, pairing, show_receiver=show_receiver)
@@ -443,7 +425,14 @@ class Window(QWidget):
                     self.show_progress(*values)
             case "message":
                 message, = values
-                self.chat_view.put(message.id, message.speaker, message.origin, message.body, message.status)
+                self.sessions.put(message)
+            case "session_message":
+                ident, message = values
+                if self.sessions.current and ident == self.sessions.current.id and self.sessions.at_latest:
+                    self.sessions.put(message)
+            case "session_saved":
+                if self.sessions.current and values[0] == self.sessions.current.id:
+                    self.sessions.update_saved()
             case "imported":
                 self.cloning.refresh_clips(*values)
             case "cloned":
@@ -456,6 +445,7 @@ class Window(QWidget):
                 self.status.setToolTip(*values)
             case "route":
                 self.route_status.setText(*values)
+                self.route_status.show()
             case "worker_tts_settings":
                 self.routed_tts.show_worker_defaults(*values)
             case "worker_model_settings":
@@ -467,10 +457,10 @@ class Window(QWidget):
     def show_started(self, job, stage):
         self.operation = job
         self.stopping = False
-        self.previous.setVisible(job.label == "Recent history" and self.previous.text() != "Ready")
         self.status.setToolTip("")
         if job.label in ("Call", "Voice preview"):
             self.route_status.clear()
+            self.route_status.hide()
         self.show_stage(stage)
         self.progress.show()
         self.update_controls()

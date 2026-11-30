@@ -57,7 +57,9 @@ class NodesPanel(QWidget):
         self.notice.setText("Tailscale devices and connected Voice Harness capabilities." if available
                             else "Tailscale status unavailable. Connected Voice Harness capabilities are shown below.")
         receivers = self.gateway.receivers() if self.gateway else ()
-        workers = {address: (name, state, details) for address, name, state, details in self.workers()}
+        workers = {}
+        for address, name, state, details in self.workers():
+            workers.setdefault(address, []).append((name, state, details))
         phone = self.gateway.active if self.gateway else None
         if phone is not None and phone.closed.is_set():
             phone = None
@@ -79,9 +81,7 @@ class NodesPanel(QWidget):
             presence = ("Online" if node.get("Online") else "Offline") if available else "Unknown"
             name = node.get("HostName") or node.get("DNSName") or "Unknown device"
             for address in addresses:
-                worker = workers.pop(address, None)
-                if worker is not None:
-                    capabilities.append(worker[2])
+                capabilities.extend(f"{name}: {details}" for name, _, details in workers.pop(address, ()))
             rows.append((name + (" (this PC)" if local else ""), presence,
                          " · ".join(capabilities) or "No Voice Harness endpoint connected"))
             hostname = (node.get("DNSName") or "").rstrip(".")
@@ -103,9 +103,10 @@ class NodesPanel(QWidget):
             if receiver.ident not in matches:
                 rows.append((receiver.name, "Unmatched", "Playback ready"))
                 routes.append(("", None))
-        for worker in workers.values():
-            rows.append(worker)
-            routes.append(("", None))
+        for group in workers.values():
+            for worker in group:
+                rows.append(worker)
+                routes.append(("", None))
         snapshot = list(zip(rows, routes))
         if snapshot == self.rows:
             return

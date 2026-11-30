@@ -3,6 +3,7 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 from hmac import compare_digest
@@ -11,7 +12,8 @@ import json
 import os
 from pathlib import Path
 import re
-from threading import Event, Lock, Thread
+import sys
+from threading import Condition, Event, Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
@@ -23,10 +25,11 @@ from .completion_runtime import CompletionRuntime
 from .model_discovery import DEFAULT_RAM, DEFAULT_VRAM
 from .contracts import CallInput, Message, ModelCleanupError, VoiceError
 from .events import EventBus
-from .fluid_vulkan import DEVICE, FluidVulkan
+from .fluid_vulkan import COLD_VRAM_BYTES, DEVICE, FluidVulkan, fluid_adapter
 from .hardware import ProcessMemory, available_nvidia_vram
 from .jevos import Jevos
 from .jevos_vulkan import JevosVulkan, VULKAN_DIRECTORY
+from .local_llama import LlamaProfile
 from .node_inventory import decision_offer, identity, inventory, stt_offer, tts_catalogue
 from .node_protocol import (
     API, CAPABILITIES, COMPLETION_HEADER, MAX_COMPLETION_INPUT, MAX_INPUT, MAX_REPLY, MODEL_SETTINGS, PORT,
@@ -43,15 +46,16 @@ from .work_types import Lineage
 
 MIB = 1024 ** 2
 MEMORY = {"stt": 1200 * MIB, "tts": 1500 * MIB, "decision": 1152 * MIB, "completion": DEFAULT_RAM}
-ACCELERATOR = {"stt": 1250 * MIB, "tts": 1024 * MIB, "decision": 1280 * MIB, "completion": DEFAULT_VRAM}
+ACCELERATOR = {"stt": COLD_VRAM_BYTES, "tts": 1024 * MIB, "decision": 1280 * MIB, "completion": DEFAULT_VRAM}
 RELEASE_ERROR = "Model cleanup could not be confirmed. Restart the worker to use this capability."
 
 
 class NativeModels:
-    def __init__(self, settings, decision_directory, stt_device=DEVICE, *, completion=None):
+    def __init__(self, settings, decision_directory, stt_device=DEVICE, *, completion=None, stt_adapter=None):
         self.settings = settings
         self.decision_directory = decision_directory
         self.stt_device = stt_device
+        self.stt_adapter = stt_adapter
         self.models = ModelResidency(EventBus())
         self.completion = completion
 
@@ -68,21 +72,33 @@ class NativeModels:
             raise ValueError("Unexpected model options.")
         return None
 
-    def execute(self, offer, selection, payload, scope, stop, *, resident, progress=None):
+    def model_key(self, offer, selection):
+        if offer.kind == "stt":
+            return recognition_key(self.settings.dictate, selection, vulkan_directory=self.settings.fluid_vulkan)
+        if offer.kind == "tts":
+            return self.settings.synthesis.key(selection)
+        return self.decision_key(offer)
+
+    def model_ready(self, offer, selection):
+        key = self.model_key(offer, selection)
+        return any(row[0] == key and row[1] == "Warm" for row in self.models.snapshot())
+
+    def execute(self, offer, selection, payload, scope, stop, *, resident, progress=None, target=None, recheck=None,
+                extra_vram=0):
         settings = self.settings
         kind = offer.kind
         if kind == "completion":
             result = self.completion.generate(offer, CompletionRequest.decode(payload), stop, progress,
-                                              resident=resident)
+                                              resident=resident, target=target, extra_vram=extra_vram)
             return asdict(result) if result is not None else {}
+        key = self.model_key(offer, selection)
         warm = payload == {"warm": True} and kind in ("stt", "tts")
         if kind == "stt":
-            key = recognition_key(settings.dictate, selection, vulkan_directory=settings.fluid_vulkan)
 
             def create():
                 if offer.backend == "vulkan":
                     return FluidVulkan(settings.fluid_vulkan, selection.threads, lambda _pid: None,
-                                       device=self.stt_device)
+                                       device=self.stt_device, adapter=self.stt_adapter)
                 model = DictateRecognizer(settings.dictate)
                 model.select_model(offer.model, selection.threads)
                 return model
@@ -93,7 +109,6 @@ class NativeModels:
                     raise ValueError("Recognition audio exceeds its bound.")
                 run = lambda model: {"text": model.transcribe(np.frombuffer(pcm, dtype="<i2").reshape(-1, 1).copy())}
         elif kind == "tts":
-            key = settings.synthesis.key(selection)
             create = lambda: settings.synthesis.create(selection, process_started=lambda _pid: None)
             if not warm:
                 text = payload["text"]
@@ -108,7 +123,6 @@ class NativeModels:
                         raise VoiceError("Synthesized audio exceeded the worker reply limit.")
                     return {"rate": pcm.rate, "pcm": base64.b64encode(pcm.data).decode("ascii")}
         else:
-            key = self.decision_key(offer)
             directory = Path(key.configuration[1])
             engine = JevosVulkan if offer.backend == "vulkan" else Jevos
             create = lambda: engine(directory, lambda _pid: None, keep_warm_on_cancel=True)
@@ -126,7 +140,13 @@ class NativeModels:
                 messages.append(Message(str(index), speaker, body))
             run = lambda model: {"scores": model.score(messages, questions, stop)}
 
-        with self.models.borrow(key, create, stop, lambda _stage: None, scope) as model:
+        @contextmanager
+        def before_load():
+            if recheck is not None and not stop.is_set():
+                recheck()
+            yield not stop.is_set()
+
+        with self.models.borrow(key, create, stop, lambda _stage: None, scope, before_load=before_load) as model:
             if model is None or stop.is_set() or warm:
                 return {}
             pid = getattr(model, "process_id", None)
@@ -145,8 +165,7 @@ class NativeModels:
         return ModelKey("decision", (offer.model, str(directory), offer.backend))
 
     def decision_resident(self, offer):
-        key = self.decision_key(offer)
-        return any(row[0] == key and row[1] == "Warm" for row in self.models.snapshot())
+        return self.model_ready(offer, None)
 
 
 @dataclass
@@ -168,6 +187,7 @@ class Claim:
     processes: tuple[int, ...] = ()
     observed: tuple[int, int] = (0, 0)
     voice_vram_reserve: int = 0
+    target: object = None
 
 
 class Busy(Exception):
@@ -181,7 +201,7 @@ class WorkerConfiguration:
         self.defaults = None
         try:
             loaded = defaults_type.decode(json.loads(path.read_text("utf-8")))
-            if loaded.choice.offer.kind != initial.kind:
+            if loaded.choice.offer.kind != initial.kind or loaded.choice.offer not in self.offers:
                 raise ValueError
             self.defaults = loaded
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -215,9 +235,10 @@ class TtsConfiguration(WorkerConfiguration):
 
 class Worker:
     def __init__(self, identity, offers, models, *, read_ram=available_memory, read_vram=available_nvidia_vram,
-                 read_usage=None, tts=None, model_settings=None):
+                 read_stt_vram=None, read_usage=None, tts=None, model_settings=None):
         self.identity, self.models = identity, models
         self.read_ram, self.read_vram = read_ram, read_vram
+        self.read_stt_vram = read_stt_vram
         self.process_memory = ProcessMemory()
         self.read_usage = self.process_memory.read if read_usage is None else read_usage
         self.tts = tts
@@ -230,11 +251,13 @@ class Worker:
         self.claims = {}
         self.warm = {}
         self.failed = {}
-        self.evicting = set()
+        self.evicting = {}
         self.quarantined = {}
-        self.lock = Lock()
+        self.lock = Condition()
+        self.sampling = Lock()
         self.closing = Event()
         self.readings = (None, None)
+        self.stt_vram = None
         self.janitor = Thread(target=self._maintain, name="node-residency", daemon=True)
         if self.completion is not None:
             self._refresh_catalogue(initial=True)
@@ -270,6 +293,10 @@ class Worker:
             self.process_memory.close()
 
     def _sample(self):
+        with self.sampling:
+            self._sample_capacity()
+
+    def _sample_capacity(self):
         with self.lock:
             tracked = {claim.id: claim.processes for claim in self.claims.values() if claim.processes}
         owners = Counter(pid for processes in tracked.values() for pid in processes)
@@ -277,11 +304,13 @@ class Worker:
         # Credit only allocations observed on both sides of the free-capacity reading.
         before = self._observe(pids)
         readings = self.read_ram(), self.read_vram()
+        stt_vram = readings[1] if self.read_stt_vram is None else self.read_stt_vram()
         after = self._observe(pids)
         credits = {pid: tuple(int(min(left or 0, right or 0)) for left, right in zip(before[pid], after[pid]))
                    for pid in before.keys() & after.keys()}
         with self.lock:
             self.readings = readings
+            self.stt_vram = stt_vram
             for claim in self.claims.values():
                 if claim.processes and tracked.get(claim.id) == claim.processes:
                     claim.observed = tuple(sum(credits.get(pid, (0, 0))[index] for pid in claim.processes)
@@ -312,12 +341,16 @@ class Worker:
             for offer, deadline in tuple(self.failed.items()):
                 if now > deadline:
                     del self.failed[offer]
-        for kind, offer in expired.items():
-            try:
-                self._unload(offer)
-            finally:
-                with self.lock:
-                    self.evicting.discard(kind)
+        for offer in expired.values():
+            self._finish_eviction(offer)
+
+    def _finish_eviction(self, offer):
+        try:
+            self._unload(offer)
+        finally:
+            with self.lock:
+                del self.evicting[offer.kind]
+                self.lock.notify_all()
 
     def _busy(self):
         return (*self.evicting, *(claim.offer.kind for claim in self.claims.values()
@@ -330,14 +363,21 @@ class Worker:
         reserve = (target.profile.gpu_reserve_mib if target and target.profile is not None else 256) * MIB
         return host, gpu if offer.backend != "cpu" else 0, reserve
 
-    def _quarantine(self, offer):
+    def _quarantine(self, offer, *, key=None, reservation=None):
         with self.lock:
             self.warm.pop(offer.kind, None)
-            self.quarantined[offer.kind] = self._estimate(offer)[:2]
+            if key is not None:
+                cost = self.memory[key.kind], self.accelerator[key.kind] if key.configuration[-1] != "cpu" else 0
+            else:
+                cost = reservation if reservation is not None else self._estimate(offer)[:2]
+            self.quarantined[offer.kind] = cost
 
     def _unload(self, offer):
         try:
             self.models.unload(only=offer.kind)
+        except ModelCleanupError as exc:
+            self._quarantine(offer, key=exc.key)
+            return False
         except Exception:
             self._quarantine(offer)
             return False
@@ -384,13 +424,21 @@ class Worker:
         idle = options.get("idle_seconds", 45) if offer.kind == "stt" else 45 if offer.kind == "tts" else None
         if idle is not None and (type(idle) is not int or not 1 <= idle <= 3600):
             raise ValueError("Invalid worker idle limit.")
+        while True:
+            receipt, decision = self._reserve(offer, selection, scope, requested, idle)
+            if decision is None:
+                return receipt
+            self._finish_eviction(decision)
+            self._sample()
+
+    def _reserve(self, offer, selection, scope, requested, idle):
         with self.lock:
             existing = self.claims.get(requested)
             if existing is not None:
                 if (existing.scope, existing.offer, existing.selection, existing.idle_seconds) != (
                         scope, offer, selection, idle):
                     raise ValueError("Reservation settings do not match.")
-                return self._receipt(existing)
+                return self._receipt(existing), None
             if offer not in self.offers:
                 raise ValueError("The selected model is unavailable.")
             if offer.kind in self.quarantined:
@@ -401,24 +449,71 @@ class Worker:
             if (self.closing.is_set() or offer.kind in busy or len(self.claims) >= 32
                     or any(existing.scope == scope for existing in self.claims.values())):
                 raise Busy
-            ram, vram = self.readings
-            reused = self.warm.get(offer.kind, (None, 0))[0] == offer
-            host, required_gpu, gpu_reserve = self._estimate(offer, reused=reused)
-            active = [claim for claim in self.claims.values() if claim.state in ("reserved", "running")]
-            if offer.kind not in ("stt", "tts"):
-                gpu_reserve = max(gpu_reserve, max((claim.voice_vram_reserve for claim in active), default=0))
-            host_reserved = (sum(max(0, claim.reserved_ram - claim.observed[0]) for claim in active)
-                             + sum(self.memory[kind] for kind in self.evicting)
-                             + sum(cost[0] for cost in self.quarantined.values()))
-            gpu_reserved = (sum(max(0, claim.reserved_vram - claim.observed[1]) for claim in active)
-                            + sum(cost[1] for cost in self.quarantined.values()))
-            if ((ram is not None and ram < host + host_reserved + 512 * MIB)
-                    or required_gpu and (vram is None or vram < required_gpu + gpu_reserved + gpu_reserve)):
-                raise Busy
+            reused = (self.warm.get(offer.kind, (None, 0))[0] == offer
+                      and self.models.model_ready(offer, selection))
+            target = self.catalogue.targets.get(offer) if self.catalogue is not None else None
+            try:
+                host, required_gpu, gpu_reserve = self._capacity(offer, reused=reused, target=target)
+            except Busy:
+                if offer.kind not in ("stt", "tts"):
+                    raise
+                decision = self._take_idle_decision()
+                if decision is None:
+                    raise
+                return None, decision
             ident = requested or uuid4().hex
             self.claims[ident] = Claim(ident, scope, offer, selection, monotonic() + 30, idle, host, required_gpu,
-                                       reused=reused, voice_vram_reserve=gpu_reserve if required_gpu else 0)
-            return self._receipt(self.claims[ident])
+                                       reused=reused, voice_vram_reserve=gpu_reserve if required_gpu else 0, target=target)
+            return self._receipt(self.claims[ident]), None
+
+    def _take_idle_decision(self):
+        if "decision" not in self._busy() and not self.closing.is_set() and "decision" in self.warm:
+            decision, _ = self.warm.pop("decision")
+            self.evicting["decision"] = decision
+            return decision
+        return None
+
+    def _commitments(self, active):
+        locked = (*self.quarantined.values(), *(self._estimate(item)[:2] for item in self.evicting.values()))
+        host = sum(max(0, claim.reserved_ram - claim.observed[0]) for claim in active) + sum(cost[0] for cost in locked)
+        gpu = sum(max(0, claim.reserved_vram - claim.observed[1]) for claim in active) + sum(cost[1] for cost in locked)
+        return host, gpu
+
+    def _active_claims(self, exclude):
+        return [claim for claim in self.claims.values()
+                if claim is not exclude and claim.state in ("reserved", "running")]
+
+    def _capacity(self, offer, *, reused=False, exclude=None, target=None):
+        ram, vram = self.readings
+        if offer.kind == "stt" and self.read_stt_vram is not None:
+            vram = self.stt_vram
+        host, required_gpu, gpu_reserve = self._estimate(offer, reused=reused)
+        active = self._active_claims(exclude)
+        if offer.kind not in ("stt", "tts"):
+            gpu_reserve = max(gpu_reserve, max((claim.voice_vram_reserve for claim in active), default=0))
+        host_reserved, gpu_reserved = self._commitments(active)
+        # Managed runners check the selected physical adapter immediately before loading.
+        managed = target is not None and isinstance(target.profile, LlamaProfile)
+        if ((ram is not None and ram < host + host_reserved + 512 * MIB)
+                or required_gpu and not managed and (vram is None or vram < required_gpu + gpu_reserved + gpu_reserve)):
+            raise Busy
+        return host, required_gpu, gpu_reserve
+
+    def _recheck_cold(self, claim):
+        while not claim.stop.is_set():
+            self._sample()
+            with self.lock:
+                try:
+                    claim.reserved_ram, claim.reserved_vram, reserve = self._capacity(claim.offer, exclude=claim)
+                except Busy:
+                    decision = self._take_idle_decision() if claim.offer.kind in ("stt", "tts") else None
+                    if decision is None:
+                        raise VoiceError("Insufficient capacity to reload the selected model after its warm process stopped.") from None
+                else:
+                    claim.voice_vram_reserve = reserve if claim.reserved_vram else 0
+                    claim.reused = False
+                    return
+            self._finish_eviction(decision)
 
     def submit(self, ident, payload):
         digest = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).digest()
@@ -446,14 +541,21 @@ class Worker:
                 options = {"resident": lambda pids: self._resident(claim, pids)}
                 if claim.offer.kind == "completion":
                     options["progress"] = lambda kind, value: self.report(claim, kind, value)
+                    options["target"] = claim.target
+                    if claim.target is not None and isinstance(claim.target.profile, LlamaProfile):
+                        with self.lock:
+                            _, options["extra_vram"] = self._commitments(self._active_claims(claim))
+                if claim.reused:
+                    options["recheck"] = lambda: self._recheck_cold(claim)
                 result = self.models.execute(claim.offer, claim.selection, payload, claim.scope, claim.stop, **options)
                 if not claim.stop.is_set() and len(json.dumps(result).encode()) <= MAX_REPLY // 2:
                     state = "completed"
                 else:
                     result = {}
-        except ModelCleanupError:
+        except ModelCleanupError as exc:
             release_failed = True
-            self._quarantine(claim.offer)
+            costs = (claim.reserved_ram, claim.reserved_vram) if claim.offer.kind == "completion" else None
+            self._quarantine(claim.offer, key=exc.key, reservation=costs)
         except VoiceError as exc:
             detail = str(exc)
             if detail.isprintable() and len(detail) <= 240:
@@ -530,10 +632,13 @@ class Worker:
         with self.lock:
             for claim in self.claims.values():
                 claim.stop.set()
-        try:
-            self.models.unload()
-        except Exception:
-            pass
+        if self.janitor.ident is not None:
+            self.janitor.join(timeout=10)
+        with self.lock:
+            finished = self.lock.wait_for(lambda: not self.evicting, timeout=5)
+        self.models.unload()
+        if not finished or self.janitor.is_alive():
+            raise ModelCleanupError("Could not confirm worker model cleanup during shutdown.")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -638,7 +743,7 @@ def main():
         parser.error("Settings editors must also be approved clients.")
     if not 1024 <= args.port <= 65535:
         parser.error("Use a worker port between 1024 and 65535.")
-    if not re.fullmatch(r"Vulkan\d+", args.stt_vulkan_device):
+    if not re.fullmatch(r"Vulkan[0-9]+", args.stt_vulkan_device):
         parser.error("Choose an installed SST Vulkan device such as Vulkan0.")
     if args.bind != "127.0.0.1":
         binary = tailscale_binary()
@@ -658,6 +763,14 @@ def main():
     directory = settings.assets / "archive-models/jevos-v5-openvino-int8-v1"
     completion = CompletionRuntime(settings.local) if "completion" in args.capability else None
     offers = tuple(item for item in inventory(settings, directory) if item.kind in args.capability)
+    stt_adapter = None
+    vulkan_stt = tuple(offer for offer in offers if offer.kind == "stt" and offer.backend == "vulkan")
+    if vulkan_stt:
+        try:
+            stt_adapter = fluid_adapter(args.stt_vulkan_device)
+        except VoiceError as exc:
+            print(str(exc), file=sys.stderr)
+            offers = tuple(offer for offer in offers if offer not in vulkan_stt)
     ident = identity(settings.local)
     voices = tts_catalogue(offers, VoiceLibrary(settings.pocket))
     tts = TtsConfiguration(settings.local / "worker-tts.json", voices)
@@ -668,8 +781,9 @@ def main():
                                         for offer in offers if offer.kind == kind), preferred, ModelDefaults)
         for kind, preferred in initial.items() if kind in args.capability
     }
-    worker = Worker(ident, offers, NativeModels(settings, directory, args.stt_vulkan_device, completion=completion),
-                    tts=tts, model_settings=model_settings)
+    models = NativeModels(settings, directory, args.stt_vulkan_device, completion=completion, stt_adapter=stt_adapter)
+    read_stt_vram = (lambda: available_nvidia_vram(gpu_uuid=stt_adapter[1])) if stt_adapter is not None else None
+    worker = Worker(ident, offers, models, read_stt_vram=read_stt_vram, tts=tts, model_settings=model_settings)
     serve(args.bind, args.port, args.client, token, worker, settings_clients=grants)
 
 

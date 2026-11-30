@@ -17,6 +17,9 @@ from .completion import (
 )
 from .completion_work import CompletionConversation
 from .contracts import VoiceError
+from .session_profiles import ModelProfile
+from .session_view import report_error
+from sqlite3 import Error as DatabaseError
 from .lfm3_prompt import read_system_file
 from .placement import LOCAL
 
@@ -31,8 +34,27 @@ def integer(minimum, maximum, value):
     return field
 
 
+class SamplingField(QDoubleSpinBox):
+    def __init__(self):
+        super().__init__()
+        self.saved_value = None
+        self.setDecimals(4)
+        self.valueChanged.connect(self.edited)
+        self.lineEdit().textEdited.connect(self.edited)
+
+    def edited(self, _):
+        self.saved_value = None
+
+    def load(self, value):
+        self.setValue(value)
+        self.saved_value = value
+
+    def sampling_value(self):
+        return self.value() if self.saved_value is None else self.saved_value
+
+
 def decimal(minimum, maximum, value):
-    field = QDoubleSpinBox()
+    field = SamplingField()
     field.setRange(minimum, maximum)
     field.setSingleStep(0.05)
     field.setValue(value)
@@ -94,6 +116,12 @@ class Playground(QWidget):
             self.endpoint = QLineEdit(DEFAULT_ENDPOINT)
             server.addRow("&Local endpoint", self.endpoint)
         else:
+            self.saved_profiles = QComboBox()
+            self.saved_profiles.setAccessibleName("Saved local model profiles")
+            self.saved_profiles.currentIndexChanged.connect(self.load_profile)
+            server.addRow("Saved profile", self.saved_profiles)
+            self.profile_name = QLineEdit()
+            server.addRow("Profile name", self.profile_name)
             self.route_label = QLabel()
             self.route_label.setTextFormat(Qt.TextFormat.PlainText)
             self.route_label.setAccessibleName("Saved completion destination")
@@ -150,6 +178,9 @@ class Playground(QWidget):
             self.save_generation = QPushButton("Save settings")
             self.save_generation.clicked.connect(self.save_settings)
             switches.addWidget(self.save_generation)
+            self.save_model = QPushButton("Save model profile")
+            self.save_model.clicked.connect(self.save_profile)
+            switches.addWidget(self.save_model)
 
         workspace = QSplitter(Qt.Orientation.Horizontal)
         workspace.setChildrenCollapsible(False)
@@ -243,6 +274,7 @@ class Playground(QWidget):
             self.model.currentIndexChanged.connect(self.load_settings)
             self.discovery = QTimer(self, interval=1000)
             self.discovery.timeout.connect(self.refresh_catalogue)
+            self.refresh_profiles()
             self.refresh_catalogue()
         self.user.setFocus()
 
@@ -309,12 +341,15 @@ class Playground(QWidget):
         if self.model.currentData() != previous:
             self.load_settings()
         self.status.setText(notice or self.application.completion_preferences.error or "Ready")
+        selected = self.saved_profiles.currentData()
+        if selected is not None and self.local_profiles[selected].local()[0] != self.model.currentData():
+            self.load_profile()
         self.update_controls(self.busy)
 
     def generation_settings(self):
-        return GenerationSettings(temperature=self.temperature.value(), max_tokens=self.tokens.value(),
-                                  top_p=self.top_p.value(), top_k=self.top_k.value(),
-                                  repeat_penalty=self.repeat.value(), seed=self.seed.value(),
+        return GenerationSettings(temperature=self.temperature.sampling_value(), max_tokens=self.tokens.value(),
+                                  top_p=self.top_p.sampling_value(), top_k=self.top_k.value(),
+                                  repeat_penalty=self.repeat.sampling_value(), seed=self.seed.value(),
                                   thinking=self.thinking_mode.currentData(), thinking_limit=self.thinking_limit.value(),
                                   stream=self.stream.isChecked(), prompt_limit=self.prompt_limit.value(),
                                   timeout_seconds=self.timeout_seconds.value())
@@ -324,14 +359,56 @@ class Playground(QWidget):
         if offer is None:
             return
         values = self.application.completion_preferences.for_model(self.route_target, offer)
+        self.set_generation(values)
+
+    def set_generation(self, values):
         for field, value in ((self.temperature, values.temperature), (self.tokens, values.max_tokens),
                              (self.top_p, values.top_p), (self.top_k, values.top_k),
                              (self.repeat, values.repeat_penalty), (self.seed, values.seed),
                              (self.thinking_limit, values.thinking_limit), (self.prompt_limit, values.prompt_limit),
                              (self.timeout_seconds, values.timeout_seconds)):
-            field.setValue(value)
+            if isinstance(field, SamplingField):
+                field.load(value)
+            else:
+                field.setValue(value)
         self.thinking_mode.setCurrentIndex(self.thinking_mode.findData(values.thinking))
         self.stream.setChecked(values.stream)
+
+    def refresh_profiles(self, selected=None):
+        self.local_profiles = {ident: row for ident, row in self.application.sessions.models().items()
+                               if row.provider == "local"}
+        with QSignalBlocker(self.saved_profiles):
+            self.saved_profiles.clear()
+            self.saved_profiles.addItem("New local model profile", None)
+            for ident, row in self.local_profiles.items():
+                self.saved_profiles.addItem(row.name, ident)
+            self.saved_profiles.setCurrentIndex(max(0, self.saved_profiles.findData(selected)))
+
+    def load_profile(self, *_):
+        profile = self.local_profiles.get(self.saved_profiles.currentData())
+        self.profile_name.setText(profile.name if profile else "")
+        if profile is None:
+            if self.model.currentIndex() == -1 and self.model.count():
+                self.model.setCurrentIndex(0)
+            self.load_settings()
+        else:
+            offer, generation = profile.local()
+            index = self.model.findData(offer)
+            self.model.setCurrentIndex(index)
+            self.set_generation(generation)
+            if index == -1:
+                self.status.setText("This profile’s model is unavailable on the selected route.")
+        self.update_controls(self.busy)
+
+    def save_profile(self):
+        try:
+            profile = ModelProfile.with_local(self.profile_name.text().strip(), self.model.currentData(),
+                                              self.generation_settings())
+            ident = self.application.save_model_profile(profile, self.saved_profiles.currentData())
+            self.refresh_profiles(ident)
+            self.status.setText(f"Saved {profile.name}.")
+        except (VoiceError, DatabaseError) as exc:
+            report_error(self.status, exc)
 
     def save_settings(self):
         try:
@@ -349,6 +426,7 @@ class Playground(QWidget):
         self.settings_fields.setEnabled(not busy and self.job is None)
         if self.application is not None:
             self.save_generation.setEnabled(available and not busy)
+            self.save_model.setEnabled(available and not busy)
 
     def notification(self, kind, values):
         if self.job is None:
@@ -375,6 +453,7 @@ class Playground(QWidget):
                 model = self.model.currentText().strip()
                 request = self.conversation.prepare((endpoint, model), request, self.context.isChecked())
                 self.job = Generation(endpoint, model, request, self)
+                self.history_key = (endpoint, model), self.conversation.revision
                 self.job.update.connect(self.show_update)
                 self.job.finished.connect(self.finish)
             else:
@@ -478,7 +557,7 @@ class Playground(QWidget):
         job, self.job = self.job, None
         result = None if job.stop.is_set() else job.result
         if result is not None and not self.clearing:
-            self.conversation.remember(job.request.prompt, result)
+            self.conversation.remember(*self.history_key, job.request.prompt, result)
         self.finish_display("Stopped." if job.stop.is_set() else job.note, result)
         job.deleteLater()
         if self.closing:

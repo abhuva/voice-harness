@@ -42,6 +42,7 @@ nav = [
         { "021 · Routed text completion" = "adr/021-routed-text-completion.md" },
         { "022 · Node model discovery and shared GPU admission" = "adr/022-node-model-discovery.md" },
         { "023 · Long-context completion and Strata" = "adr/023-context-and-strata.md" },
+        { "024 · Host-owned SQLite chat sessions" = "adr/024-sqlite-chat-sessions.md" },
     ] },
 ]
 

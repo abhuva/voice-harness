@@ -67,13 +67,14 @@ class Harness:
         self._recognition_loading = False
         self._call_phases = set()
 
-    def submit(self, label, *, profile=None, models=(), strict_memory=False, recognition_on_demand=False):
+    def submit(self, label, *, profile=None, models=(), strict_memory=False, recognition_on_demand=False,
+               workflow_id=None, turn_id=None):
         request = WorkRequest("desktop." + label)
         profile = self.queue.calibrated(request.capability, profile or ResourceProfile())
         with self._lock:
             if self._active is not None:
                 raise VoiceError("Another operation already owns the interactive slot.")
-            work = self.queue.enqueue(request, foreground=True)
+            work = self.queue.enqueue(request, foreground=True, workflow_id=workflow_id, turn_id=turn_id)
             job = Job(work, label, profile, tuple(models), strict_memory, recognition_on_demand)
             self.state.begin(job.id, job.label)
             self._active = job
@@ -89,7 +90,7 @@ class Harness:
                 stop.set()
 
     @contextmanager
-    def recognition_startup(self, job, stop, waiting, *, load_bytes=0):
+    def recognition_startup(self, job, stop, waiting, *, load_bytes=0, reclaim_decision=False):
         """Reserve the cold recognizer load inside an already admitted call."""
         with self._changed:
             active_call = self._active is job and self._admitted and not stop.is_set()
@@ -108,6 +109,8 @@ class Harness:
         notified = None
         try:
             while not stop.is_set():
+                if reclaim_decision:
+                    self.models.evict_idle(only="decision", scope=job.work.scope)
                 with self._changed:
                     active = tuple(self._reservations[ident] for ident in self._background)
                     yielding = any(work.request.yield_to_interactive for work, _ in self._background.values())
@@ -130,6 +133,37 @@ class Harness:
             with self._changed:
                 self._recognition_loading = False
                 self._changed.notify_all()
+
+    @contextmanager
+    def completion_memory(self, job, ram, stop, waiting):
+        """Reserve host RAM once Automatic placement has selected this machine."""
+        admitted = False
+        notified = False
+        while not stop.is_set():
+            with self._changed:
+                held = self._reservations[job.id]
+                profile = replace(held, resident_bytes=held.resident_bytes or 0,
+                                  extra_bytes=(held.extra_bytes or 0) + ram)
+                active = tuple(reservation for ident, reservation in self._reservations.items() if ident != job.id)
+                if self.admission.allows(profile, active, interactive=True, strict_memory=job.strict_memory):
+                    self._reservations[job.id] = profile
+                    admitted = True
+                    break
+            if self.models.evict_idle(only="decision", scope=job.work.scope):
+                continue
+            if not notified:
+                waiting(self._memory_wait_status(profile, active, job.strict_memory))
+                notified = True
+            with self._changed:
+                if not stop.is_set():
+                    self._changed.wait(timeout=0.25)
+        try:
+            yield admitted and not stop.is_set()
+        finally:
+            if admitted:
+                with self._changed:
+                    self._reservations[job.id] = held
+                    self._changed.notify_all()
 
     def cancel(self, job):
         with self._lock:
@@ -393,10 +427,11 @@ class CallWork:
         with harness._lock:
             if self.job is not harness._active or not harness._admitted or self.job.stop.is_set():
                 raise VoiceError("Call stopped before reply submission.")
-        harness.events.publish(Event("turn.ready", Lineage(self.job.id, self.job.id, turn_id)))
-        refs = harness.queue.context(self.job.id, turn_id) if self.use_context and not self.cloud else ()
+        workflow_id = self.job.work.scope.workflow_id
+        harness.events.publish(Event("turn.ready", Lineage(workflow_id, self.job.id, turn_id)))
+        refs = harness.queue.context(workflow_id, turn_id) if self.use_context and not self.cloud else ()
         request = WorkRequest("reply.generate", grants=tuple(DataGrant(ref) for ref in refs), cloud=self.cloud)
-        job = harness.queue.enqueue(request, workflow_id=self.job.id, turn_id=turn_id, foreground=True)
+        job = harness.queue.enqueue(request, workflow_id=workflow_id, turn_id=turn_id, foreground=True)
         harness.events.publish(Event("job.queued", job.scope))
         if not harness.queue.claim(job, owner, ResourceProfile(
                 resident_bytes=0, extra_bytes=0, basis="Covered by the parent call reservation")):
@@ -413,4 +448,4 @@ class CallWork:
             harness.events.publish(Event("job." + terminal, job.scope))
 
     def consumed(self, refs):
-        self.harness.queue.consume_context(self.job.id, refs)
+        self.harness.queue.consume_context(self.job.work.scope.workflow_id, refs)

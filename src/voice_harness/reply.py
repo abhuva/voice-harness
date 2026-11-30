@@ -12,7 +12,7 @@ from .telemetry import online
 
 def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                   delivery=lambda _status: None, complete_text=lambda _text: None, timing=None,
-                  telemetry=None, reply_label="Kindroid"):
+                  telemetry=None, reply_label="Kindroid", interrupt_before_confirmation=False):
     speech = Queue(maxsize=8)
     failed = Event()
     input_done = Event()
@@ -22,7 +22,8 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
 
     class ProviderStop:
         def is_set(self):
-            return stop.is_set() or failed.is_set() or (interrupt.is_set() and confirmed.is_set())
+            return (stop.is_set() or failed.is_set()
+                    or (interrupt.is_set() and (interrupt_before_confirmation or confirmed.is_set())))
 
     class PlaybackStop:
         def is_set(self):

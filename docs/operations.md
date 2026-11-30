@@ -25,8 +25,8 @@ paths above or install the Python package into a compatible local environment an
 run `voice-harness --root <settings-directory> --assets <bundle-directory>`.
 The package contains the app but the portable interpreter, native executable,
 models and voice recordings are installed separately under their own terms.
-The launcher reuses the bundle in place. The voice process lock, history
-spacing/cooldown timestamp, imported recordings and saved clone presets are shared
+The launcher reuses the bundle in place. The voice process lock, imported
+recordings and saved clone presets are shared
 with the original voice frontend. Close that frontend before starting the new one.
 Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` and
 `KINDROID_API_KEY` in the local `.env` for Kindroid calls. See
@@ -42,14 +42,14 @@ while the window is open.
 
 | Group | Pages |
 |---|---|
-| Chat | Chat, LLM, Text completion |
+| Chat | Sessions, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Decision | JevOS |
 | Network | Nodes, Routing, Phone when the desktop gateway is enabled |
 
-The **Chat → Chat** page uses a compact panel for the conversation, the two
-level meters, and the Jevos heatmap. Long histories scroll inside the conversation
-panel.
+**Chat → Sessions** uses a compact, independently scrollable conversation panel,
+two level meters, and the Jevos heatmap. Use **Older messages** to page farther
+back and **Latest messages** to return to the current turns.
 
 ## During a call
 
@@ -91,11 +91,8 @@ the handset's recovery and replay behavior.
   affect playback as it runs. Mute applies to the next call. Click **Save playback
   settings** to persist those controls. Click **Save SST settings** in **SST**
   to apply recognizer and dictation changes to the next call.
-- With Kindroid selected at startup and a local `.env` file present, the app
-  attempts one guarded recent history request. It shows
-  up to ten displayable messages from a page of up to 100 records within the
-  forward 24-hour range and flags when newer records are outside that page. There is
-  no automatic pagination.
+- Opening a session shows its locally saved transcript. Opening the app or a
+  session uses the session database for history.
 - **Stop** cancels capture, remote waiting and queued playback. Recognition follows
   the selected residency mode after the call ends. A different recognition model
   or thread count takes effect when the next call loads the recognizer. A different TTS
@@ -144,6 +141,9 @@ The baseline speech bundle still supplies the Windows app runtime.
 In **SST**, select **Fluid Speech Pro** as the recognizer and **GPU (Vulkan)**
 under **Recognition device**. Choose **CPU** to use the existing Sherpa-ONNX
 model. Click **Save SST settings** to apply the selection to the next call.
+Fluid checks for 1,250 MiB of free VRAM on its selected NVIDIA adapter before
+loading. A worker’s `-SttVulkanDevice` selects its Vulkan adapter, with `Vulkan0`
+as the default.
 With **Load recognizer on demand and unload after silence** cleared, the GPU
 worker warms up before **Listening** and stays resident between matching calls.
 In dynamic mode, the first utterance can wait while the worker warms up.
@@ -157,35 +157,85 @@ and input. A GPU startup or decode failure appears in the call status. Select
 
 ## Reply profiles
 
-The **Chat → Chat** page’s **Reply profile** selector saves the provider for the next
-desktop or phone call. **Kindroid** is the default. Open **Chat → LLM** to edit the
-example **Gemini Fast** profile or click **New profile** to create another.
-**Save LLM profile** saves the form. Choose the profile separately in **Chat**.
+### Sessions and prompts
 
-The OpenRouter example uses the full URL
-`https://openrouter.ai/api/v1/chat/completions` and the model ID
-`google/gemini-2.5-flash-lite`. Add `OPENROUTER_API_KEY` to the local `.env`
-file before starting a call. The profile stores the credential name.
-Streaming lets TTS begin while text arrives. The temperature, reply token limit,
-and optional system prompt apply to that profile. Compatible connectors start
-each call with fresh context. Later requests include up to eight completed
-exchanges from the same call, with a 24,576-character history limit. Kindroid
-history uses the Kindroid adapter. [OpenRouter chat API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
+1. In **Chat → Sessions**, click **New session** and name the conversation.
+   Choose a saved model profile directly, or choose a prompt profile.
+   Use **Prompt profiles** to save a named system prompt with a local or cloud model.
+2. Open the conversation from the session picker. Click **Send** for a typed
+   turn, or **Call** for dictated turns and spoken replies. **Stop** ends the
+   current generation, call, or playback. End the call to resume typing in the
+   same session. **Play last reply** speaks the
+   newest completed response again using the current TTS route and voice.
+3. Use **Change profile** to apply different settings or the latest edits to a
+   saved profile. Each session pins the effective model and prompt at creation
+   or explicit change. Subsequent edits to reusable profiles apply when you
+   choose them again. The first turn with different settings is labeled in history.
 
-A compatible endpoint can use a different HTTPS URL and its own credential
-variable. Leave the credential field empty for a loopback HTTP endpoint. An
-uncertain send blocks the next call until the operator reviews delivery. The
-guard survives restart and the UI displays the currently selected profile name.
+Local and compatible API requests include up to eight recent completed exchanges.
+Compatible API requests use a 24,576-character history budget. Local requests
+also apply the selected generation settings and the backend’s token window.
+The transcript retains earlier and interrupted turns. When you select a compatible
+cloud model, **Send** or **Call** authorizes use of the relevant recent conversation
+at its configured endpoint.
+
+### Cloud Model
+
+**Kindroid** uses the host’s `KINDROID_API_KEY` and `KINDROID_AI_ID` by default.
+Use **Chat → Cloud Model** to save profiles that reference other environment
+variable names. Kindroid uses the configured persona and its provider-side
+conversation. Two local sessions using the same AI ID continue that same
+provider conversation. For a prompt profile referencing Kindroid, leave the
+system prompt empty. The session pins the configured AI identity on first use.
+
+The supplied **Gemini Fast** profile uses the OpenRouter chat completions URL
+`https://openrouter.ai/api/v1/chat/completions` and model ID
+`google/gemini-2.5-flash-lite`. Add `OPENROUTER_API_KEY` to the host’s local
+`.env`. The form saves the variable name, model, temperature, reply token limit,
+and streaming preference. Custom HTTPS endpoints use their own credential
+variable. An HTTP loopback endpoint can use an empty credential field.
+**Test in a new session** opens a test conversation. **Send** submits the prompt
+to the configured provider. [OpenRouter chat API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
+
+If a cloud delivery is uncertain, check the configured provider conversation
+and use **I checked delivery** on the desktop. The turn and its recovery record
+survive restart. Paired phone calls can continue with a fresh turn after an issue.
+
+### Session storage and backup
+
+The harness stores model profiles, prompt profiles, and text transcripts in
+`var/sessions.sqlite3` under its settings root. The first launch imports saved
+legacy API reply profiles and turns their nonempty system prompts into prompt
+profiles. The previously selected reply profile seeds the initial **Conversation**.
+Earlier provider-side history remains with the provider. Raw audio stays
+in the live audio path, with bounded handset replay during an active call.
+
+Treat the session database and its WAL sidecar as private conversation data.
+For a simple backup, close the app cleanly and copy `sessions.sqlite3` to private
+storage. For a live backup use SQLite’s backup API. The existing
+`var/state.sqlite3` holds runtime and delivery recovery records. Preserve it
+alongside the session backup if you need recovery state. Restore while the host
+is stopped. Keep credentials in the host’s `.env`.
+
+The desktop and the paired phone use the one harness host’s database. Identical
+Git checkouts on two machines have independent session databases. The host
+must be running for the handset to resume a session. Approved Tailnet workers
+receive bounded model requests through the existing routing contract.
 
 ## Text completion
 
 Open **Network → Routing** and set **Text completion** to **This machine**, **Automatic**,
-or a named approved worker, then click **Save routing**. Open **Chat → Text
-completion** to see the saved destination and choose one of its advertised
+or a named approved worker, then click **Save routing**. Open **Chat → Local
+Model** to see the saved destination and choose one of its advertised
 models. **Automatic** looks for an available node with the selected model and
 backend. The tab reports which node ran the prompt. **Save settings** stores
 generation settings on the caller for this destination and model. You can also
-edit the form and send a one-off request. The tab uses the shared interactive
+edit the form and send a one-off request. Enter a profile name and click
+**Save model profile** to reuse the selected model and settings in **Sessions**.
+Select **New local model profile** in the picker to save another. The test
+prompt, system prompt, and output in this tab are for the playground. Save a
+system prompt for conversations through **Sessions → Prompt profiles**.
+The tab uses the shared interactive
 job slot, so finish the current call, preview, or generation before starting one.
 
 The bundled setup advertises `lfm3-local` and `lfm3-abliterated` wherever their
@@ -265,6 +315,8 @@ RAM and VRAM estimates for loading the model and handling a request.
 An on-demand CUDA or Vulkan profile needs supported VRAM telemetry. CPU profiles
 omit `vram_mib`. Use stable model IDs, distinct for each model on a backend.
 Accelerated GGUF profiles can pin a `device` such as `Vulkan1` or `CUDA0`.
+Use an explicit device when the runner lists multiple GPUs for that backend.
+Managed runners check free VRAM on the selected adapter before loading.
 `cpu_moe_layers` keeps the first N layers' expert weights in system RAM.
 `ubatch_size` caps the physical batch size to control temporary GPU memory.
 Set `auto_fit` to `false` to keep a manually measured split and `warmup` to
@@ -723,7 +775,10 @@ during an approved disposable conversation.
    address and enter the six-digit **Pairing PIN** shown there. To choose your
    own, enter 4 to 8 digits in the laptop’s **Phone** tab and click **Set pairing PIN**.
    The pairing link updates immediately. Restarting Voice Harness generates a new PIN.
-5. Choose a mode, tap **Start call**, and grant microphone access. In
+5. Tap **Load saved sessions** to choose from the host’s 100 most recently
+   active sessions, or leave **Laptop’s selected session** selected. The phone
+   shows a bounded page of recent messages after the call starts. Choose a
+   mode, tap **Start call**, and grant microphone access. In
    **Push to talk**, hold the talk button and release to submit. In
    **Hands-free · WebRTC**, speak and pause as you would at the laptop.
    Use **End call** when finished.
@@ -766,7 +821,7 @@ the **Phone** tab.
 
 ### Host phone calls without opening the desktop
 
-Save the reply profile, speech settings, and phone output in the desktop first.
+Create a session and save the speech settings and phone output in the desktop first.
 Close the desktop instance. With the optional phone runtime installed and
 Tailscale Serve running, start the same application in a console.
 
@@ -775,8 +830,7 @@ Tailscale Serve running, start the same application in a console.
 ```
 
 Open the printed address on the phone and enter the pairing PIN shown in the
-console. Phone-only startup opens the gateway without requesting provider
-history. Both launch modes use the same call slot, local state, and speech
+console. Both launch modes use the same session database, call slot, local state, and speech
 bundle locks. Press **Ctrl+C** in the host console to stop the service and wait
 for active work to settle. Use the desktop to reconcile unconfirmed turns
 after checking the provider.
@@ -797,8 +851,9 @@ after checking the provider.
    from an earlier recipe and create another version.
 4. In **TTS**, choose a model and voice. English 18M REFL supports Alba, the
    original clone if present, and saved clones. English 7M REFL supports its
-   own Alba voice. **Speak preview** plays locally with the chat speed and EQ
-   settings. Unmute playback in **Kindroid chat** to hear it. **Save TTS settings**
+   own Alba voice. **Speak preview** synthesizes on the selected TTS route and
+   plays on the host with the chat speed and EQ settings. Unmute playback in
+   **Chat → Sessions** to hear it. **Save TTS settings**
    saves the model, voice, temperature, and device for future calls. The tab shows
    which choice is saved and flags unsaved changes.
 
@@ -908,16 +963,25 @@ expected heading from a separate synthetic one-file snapshot.
 After phone runtime setup, run `.\scripts\test.ps1 -Pattern test_phone.py`.
 The fixture checks pairing, a single phone session, push-to-talk release, and
 bidirectional WebRTC audio through a synthetic recognizer, connector, and
-synthesizer. It also checks that disconnect releases the call.
+synthesizer. It also checks that disconnect releases the call and that listing
+saved sessions requires the pairing PIN.
 
 Run `.\scripts\test.ps1 -Pattern test_application.py` to exercise desktop
 and phone calls through the shared controller without creating a window. The
 fixture checks the shared slot, the selected receiver's disconnect, delivery
 recovery, and explicit scoring inputs.
 
+Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
+settings snapshots, transcript paging, and delivery recovery. A synthetic
+local model answers a typed turn, then resumes through phone dictation after
+the app restarts. The provider fixture tests Kindroid credential references and
+uncertain sends. For operator acceptance, save a local model and prompt profile,
+send a test message, restart, and continue the same session by voice. Use
+**Play last reply** and check that the saved transcript includes both input modes.
+
 Physical acceptance requires a normal Windows desktop with the intended microphone
-and output device. With explicit approval and a disposable Kin, launch with that
-Kin configured and permit one recent history read. Use two planned utterances
+and output device. With explicit approval and a disposable Kin, choose a session
+with that Kin configured. Use two planned utterances
 to test interruption of an in-flight reply. Check that the second starts with
 its first words, playback fades promptly, and both utterances are delivered at
 most once. Compare headphones and speakers and check that speaker-only playback

@@ -5,21 +5,24 @@ from functools import partial
 from sqlite3 import Error as StateError
 from threading import RLock, Thread
 from typing import Callable
+from uuid import uuid4
 
-from .call_runtime import CallOperation, call_profile, load_history
+from .call_runtime import CallOperation, call_profile
 from .completion import CompletionRequest
 from .completion_runtime import CompletionRuntime
 from .completion_work import LABEL as COMPLETION_LABEL, CompletionConversation, CompletionOperation, CompletionPreferences
 from .contracts import CallInput, VoiceError
 from .decisions import Decisions, read_settings, save_settings, validate_settings
 from .harness import Harness, Job, Outcome
-from .llm import KINDROID, parse_profiles
+from .llm import MAX_REPLY, parse_profiles
 from .monitor import Monitor
 from .node_inventory import decision_offer, stt_offer
 from .node_protocol import LABELS, MODEL_SETTINGS, ModelChoice, ModelDefaults, Offer, TtsChoice, TtsDefaults
 from .placement import AUTO, LOCAL, Placement
 from .presets import OutputSettings, SynthesisSettings, VoiceLibrary
 from .recognizer import recognition_key
+from .session_runtime import SessionConversation, TypedTurn
+from .session_store import SessionStore
 from .settings import WORKER_DEFAULT
 from .tailnet import TailnetPresence
 from .voice_jobs import build_preset, import_clips, preview_voice
@@ -89,6 +92,7 @@ class RunningOperation:
     phone: object = None
     receiver: object = None
     muted: bool = False
+    session_id: str | None = None
 
 
 class Application:
@@ -101,7 +105,6 @@ class Application:
         self._lock = RLock()
         self.active = None
         self.closing = False
-        self.history_requested = False
         self.kindroid_cooldown = {}
         self.gateway = None
         self.library = VoiceLibrary(settings.pocket)
@@ -129,13 +132,10 @@ class Application:
         self.routed_sst = load(settings.load_routed_sst, {})
         self.voice = load(settings.load_tts, SynthesisSettings())
         self.output = load(settings.load_output, OutputSettings())
+        self.sessions = SessionStore(settings.local, lambda: load(settings.load_llm, parse_profiles(None)),
+                                     unresolved=harness.state.unresolved_deliveries())
         self.startup_error = " ".join(dict.fromkeys(errors))
-        try:
-            self.profiles, self.reply_profile = settings.load_llm()
-            self.profile_error = ""
-        except VoiceError as exc:
-            self.profiles, self.reply_profile = parse_profiles(None)
-            self.profile_error = str(exc)
+        self.decision_session = None
         try:
             self.phone_output = settings.load_phone_output()
             self.phone_output_error = ""
@@ -158,19 +158,11 @@ class Application:
             except StateError:
                 return Controls(busy, False, can_stop, error="Could not read the local delivery state.")
             review = f"Review the unresolved {pending[1] or 'reply provider'} delivery." if pending else ""
-            return Controls(busy, not (busy or (pending and not phone) or self.closing or self.profile_error),
+            return Controls(busy, not (busy or (pending and not phone) or self.closing),
                             can_stop, review)
 
     def previous_status(self):
         return self.harness.state.last_status()
-
-    def start_history(self):
-        with self._lock:
-            if self.closing or self.active is not None or self.history_requested or self.profile_error:
-                return
-            if self.reply_profile == KINDROID and self.settings.env_file.is_file():
-                self.history_requested = self._start("Recent history", partial(load_history, self.settings),
-                                                     "Loading recent Kindroid history")
 
     def attach_phone(self, gateway):
         with self._lock:
@@ -182,7 +174,14 @@ class Application:
         receivers = gateway.receivers() if gateway is not None else ()
         return tuple(sorted(receivers, key=lambda node: (node.name.casefold(), node.ident)))
 
-    def start_call(self, phone=None):
+    def phone_sessions(self):
+        try:
+            sessions = self.sessions.list(limit=100)
+            return [{"id": row.id, "title": row.title} for row in sessions]
+        except StateError:
+            raise VoiceError("Could not read sessions from the laptop.") from None
+
+    def start_call(self, phone=None, *, session_id=None):
         with self._lock:
             if phone is not None and phone.closed.is_set():
                 return False
@@ -190,8 +189,6 @@ class Application:
             if not controls.can_call:
                 if self.closing:
                     message = "Voice Harness is closing."
-                elif self.profile_error:
-                    message = "Review the reply profiles in the laptop’s LLM tab."
                 elif controls.busy:
                     message = "The laptop is busy. Wait for the current operation to end."
                 else:
@@ -203,11 +200,13 @@ class Application:
 
             targets = self.placement.routes.copy()
             try:
+                session = self.sessions.get(session_id)
                 preference = (self.settings.load_routed_tts(targets["tts"])
                               if targets["tts"] not in (LOCAL, self.placement.identity.ident)
                               and not self.output.muted else None)
-            except VoiceError as exc:
-                return self._refuse(str(exc), phone)
+            except (VoiceError, StateError) as exc:
+                return self._refuse(str(exc) if isinstance(exc, VoiceError) else
+                                    "Could not read the local session database.", phone)
             voice = preference.synthesis if isinstance(preference, TtsChoice) else self.voice
             call_input, playback = self.call_input, self.output.apply_to(voice)
             sst_preference = self.routed_sst.get(targets["stt"])
@@ -227,10 +226,9 @@ class Application:
             recognition_local = targets["stt"] in (LOCAL, AUTO, self.placement.identity.ident)
             synthesis_local = targets["tts"] in (LOCAL, AUTO, self.placement.identity.ident)
             operation = CallOperation(self.settings, call_input, playback, placement=self.placement, targets=targets,
-                                      reply_profile=self.profiles.get(self.reply_profile), phone=phone,
+                                      phone=phone, session=self._session_conversation(session),
                                       desktop_phone_output=desktop_output, receiver=receiver,
-                                      tts_preference=preference, sst_preference=sst_preference,
-                                      kindroid_cooldown=self.kindroid_cooldown)
+                                      tts_preference=preference, sst_preference=sst_preference)
             keys = []
             if recognition_local:
                 keys.append(recognition_key(self.settings.dictate, call_input, vulkan_directory=self.settings.fluid_vulkan))
@@ -239,11 +237,100 @@ class Application:
             stage = "Preparing phone call" if phone is not None else "Preparing call"
             if phone is not None and controls.delivery_review:
                 phone.event("issue", label="Earlier delivery unconfirmed", text=controls.delivery_review)
+            if phone is not None:
+                # Keep the initial paired WebSocket payload bounded independently of the transcript.
+                try:
+                    messages, _ = self.sessions.transcript(session.id, limit=25)
+                except StateError:
+                    return self._refuse("Could not read the local session transcript.", phone)
+                remaining = 128 * 1024
+                initial = []
+                for message in reversed(messages):
+                    size = len(message.body.encode("utf-8"))
+                    if size > remaining:
+                        break
+                    remaining -= size
+                    initial.append(message)
+                for message in reversed(initial):
+                    phone.message(message)
+            self._scope_decisions(session.id)
             return self._start("Call", operation, stage, models=keys, phone=phone, receiver=receiver,
                                profile=call_profile(call_input, playback, self.settings.synthesis,
                                                     recognition_local=recognition_local, synthesis_local=synthesis_local),
                                recognition_on_demand=recognition_local and call_input.stt_on_demand,
-                               muted=self.output.muted)
+                               muted=self.output.muted, session_id=session.id)
+
+    def _session_conversation(self, session):
+        return SessionConversation(self.sessions, session, self.settings, self.placement, self.completion,
+                                   self.placement.routes["completion"], self.kindroid_cooldown)
+
+    def _scope_decisions(self, ident):
+        if self.decision_session != ident:
+            self.decisions.clear_context()
+            self.decision_session = ident
+
+    def save_model_profile(self, profile, editing=None):
+        with self._lock:
+            self._require_session_idle()
+            ident = self.sessions.save_model(profile, editing)
+            self._publish("profiles")
+            return ident
+
+    def save_prompt_profile(self, profile, editing=None):
+        with self._lock:
+            self._require_session_idle()
+            ident = self.sessions.save_prompt(profile, editing)
+            self._publish("profiles")
+            return ident
+
+    def select_session(self, ident):
+        with self._lock:
+            self._require_session_idle()
+            return self.sessions.select(ident)
+
+    def configure_session(self, *, title=None, ident=None, model_id=None, prompt_id=None):
+        with self._lock:
+            self._require_session_idle()
+            if ident is None:
+                return self.sessions.create(title, model_id=model_id, prompt_id=prompt_id)
+            result = self.sessions.switch(ident, model_id=model_id, prompt_id=prompt_id)
+            self.decisions.clear_context()
+            return result
+
+    def _require_session_idle(self):
+        if not self._idle():
+            raise VoiceError("Finish the current operation before changing session settings.")
+
+    def send_session_text(self, ident, text):
+        with self._lock:
+            self._require_session_idle()
+            conversation = self._session_conversation(self.sessions.get(ident))
+            model = conversation.session.config.model
+            limit = model.local()[1].prompt_limit if model.provider == "local" else 32768
+            if not isinstance(text, str) or not (1 <= len(text.strip()) <= limit):
+                raise VoiceError(f"Enter a message of 1 to {limit:,} characters.")
+            if conversation.cloud and self.harness.state.pending_delivery():
+                raise VoiceError("Review the unresolved delivery before sending another cloud message.")
+            turn = uuid4().hex
+            text = text.strip()
+            operation = TypedTurn(conversation, text, turn)
+            profile = None if conversation.cloud else self._completion_profile(conversation.target, model.local()[0])
+            self._scope_decisions(ident)
+            conversation.begin(turn, text, "typed")
+            if not self._start("Session reply", operation, "Preparing session reply", session_id=ident, turn_id=turn,
+                               profile=profile):
+                conversation.settle(turn, "not_sent")
+                raise VoiceError("Could not start the session reply.")
+
+    def play_session_reply(self, ident):
+        with self._lock:
+            text = self.sessions.latest_reply(self.sessions.get(ident).id)
+            if not text:
+                return self._refuse("This session has no completed reply to play.")
+            target = self.placement.routes["tts"]
+            preference = (self.settings.load_routed_tts(target)
+                          if target not in (LOCAL, self.placement.identity.ident) else None)
+            return self.start_preview(preference or self.voice, text, limit=MAX_REPLY)
 
     def start_import(self, paths):
         with self._lock:
@@ -264,7 +351,7 @@ class Application:
             return self._start("Voice cloning", partial(build_preset, self.library, recipe),
                                "Preparing reference clips")
 
-    def start_preview(self, voice, text):
+    def start_preview(self, voice, text, *, limit=4000):
         with self._lock:
             if not self._idle():
                 return False
@@ -272,10 +359,10 @@ class Application:
             voice = voice.synthesis if isinstance(voice, TtsChoice) else self.voice if preference else voice
             playback = self.output.apply_to(voice)
             if not playback.speed:
-                return self._refuse("Expand Playback in Chat and unmute to hear the preview.")
+                return self._refuse("Expand Playback in Sessions and unmute to hear the reply.")
             text = text.strip()
-            if not 1 <= len(text) <= 4000:
-                return self._refuse("Enter 1 to 4,000 characters to preview.")
+            if not 1 <= len(text) <= limit:
+                return self._refuse(f"Enter 1 to {limit:,} characters to play.")
             factory = self.settings.synthesis
             target = self.placement.routes["tts"]
             local = target in (LOCAL, self.placement.identity.ident)
@@ -331,13 +418,17 @@ class Application:
             if not isinstance(request, CompletionRequest) or offer not in self.completion_models(target)[0]:
                 raise VoiceError("Choose an available completion model and enter a prompt.")
             request = self.completion_conversation.prepare((target, offer), request, include_history)
-            ram = self.completion.resources(offer)[0] if target in (LOCAL, self.placement.identity.ident) else 0
-            profile = ResourceProfile(resident_bytes=0, extra_bytes=ram, cpu_threads=1, advisory_memory=True,
-                                      basis="Estimated local completion RAM" if ram else "Routed completion dispatch")
-            operation = CompletionOperation(self.placement, self.completion, target, offer, request)
+            profile = self._completion_profile(target, offer)
+            operation = CompletionOperation(self.placement, self.completion, target, offer, request,
+                                            history_revision=self.completion_conversation.revision)
             if not self._start(COMPLETION_LABEL, operation, "Resolving completion route", profile=profile):
                 raise VoiceError("Could not start text completion.")
             return self.active.job
+
+    def _completion_profile(self, target, offer):
+        ram = self.completion.resources(offer)[0] if target in (LOCAL, self.placement.identity.ident) else 0
+        return ResourceProfile(resident_bytes=0, extra_bytes=ram, cpu_threads=1, advisory_memory=True,
+                               basis="Estimated local completion RAM" if ram else "Routed completion dispatch")
 
     def stop_completion(self):
         with self._lock:
@@ -356,15 +447,16 @@ class Application:
         return False
 
     def _start(self, label, operation, stage, *, models=(), profile=None, recognition_on_demand=False,
-               phone=None, receiver=None, muted=False):
+               phone=None, receiver=None, muted=False, session_id=None, turn_id=None):
         try:
             job = self.harness.submit(label, profile=profile, models=models, strict_memory=self.strict_memory,
-                                      recognition_on_demand=recognition_on_demand)
+                                      recognition_on_demand=recognition_on_demand, workflow_id=session_id,
+                                      turn_id=turn_id)
         except VoiceError as exc:
             return self._refuse(str(exc), phone)
         except (OSError, StateError):
             return self._refuse("Could not start the operation. Check the local state folder.", phone)
-        run = RunningOperation(job, operation, phone, receiver, muted)
+        run = RunningOperation(job, operation, phone, receiver, muted, session_id)
         self.active = run
         if receiver is not None:
             receiver.bind_call(job.stop)
@@ -377,6 +469,7 @@ class Application:
         except RuntimeError:
             self.harness.cancel(job)
             self._execute(run)
+            return False
         return True
 
     def _execute(self, run):
@@ -390,6 +483,11 @@ class Application:
         except Exception:
             text = "Could not record the operation result. Check the local state folder."
         with self._lock:
+            if isinstance(run.operation, TypedTurn):
+                try:
+                    run.operation.conversation.settle(run.operation.ident, "interrupted")
+                except StateError:
+                    text = "Could not record the turn outcome. Check the local session database."
             if run.receiver is not None:
                 run.receiver.release_call()
                 if text == "Call stopped." and run.receiver.closed.is_set():
@@ -399,11 +497,17 @@ class Application:
             if isinstance(run.operation, CompletionOperation):
                 completion = run.operation.result
                 if completion is not None and not run.job.stop.is_set() and text == completion.status():
-                    self.completion_conversation.remember(run.operation.request.prompt, completion)
+                    operation = run.operation
+                    if not self.completion_conversation.remember((operation.target, operation.offer),
+                                                                 operation.history_revision,
+                                                                 operation.request.prompt, completion):
+                        completion = None
                 else:
                     completion = None
                 self._publish("completion_finished", run.job.id, text, completion)
             self.active = None
+            if run.session_id is not None:
+                self._publish("session_saved", run.session_id)
             self._publish("finished", text)
 
     def _report(self, run, kind, *values):
@@ -415,10 +519,6 @@ class Application:
                     self.decisions.observe(run.job.id, values[0])
                     self._publish("decision")
                 return
-            if kind == "history_message":
-                if self.decisions.settings.enabled:
-                    self.decisions.seed(values[0])
-                kind = "message"
             if (kind in ("stage", "progress") or kind.startswith("completion_")) and run.job.stop.is_set():
                 return
             if run.phone is not None:
@@ -429,6 +529,9 @@ class Application:
                 elif kind == "call_issue":
                     run.phone.event("issue", label=values[0], text=values[1])
             if kind == "call_issue":
+                return
+            if kind == "message" and run.session_id is not None:
+                self._publish("session_message", run.session_id, *values)
                 return
             self._publish(kind, *values)
 
@@ -623,36 +726,6 @@ class Application:
             if before != routes["decision"]:
                 self.decisions.clear_context()
 
-    def save_llm_profile(self, profile, editing):
-        with self._lock:
-            self._require_reply_settings()
-            profile.validate()
-            profiles = {name: item for name, item in self.profiles.items() if name != editing}
-            if any(name.casefold() == profile.name.casefold() for name in profiles):
-                raise VoiceError("That profile name is already in use.")
-            profiles[profile.name] = profile
-            active = profile.name if editing == self.reply_profile else self.reply_profile
-            self.settings.save_llm(profiles, active)
-            self.profiles, self.reply_profile, self.profile_error = profiles, active, ""
-            if active == profile.name:
-                self.decisions.clear_context()
-
-    def select_reply_profile(self, name):
-        with self._lock:
-            if self.profile_error or name == self.reply_profile:
-                return
-            self._require_reply_settings()
-            if name != KINDROID and name not in self.profiles:
-                raise VoiceError("Choose a saved reply profile.")
-            self.settings.save_llm(self.profiles, name)
-            self.reply_profile = name
-            self.decisions.clear_context()
-
-    def _require_reply_settings(self):
-        controls = self.controls()
-        if not self._idle() or controls.delivery_review or controls.error:
-            raise VoiceError("Finish the current operation or delivery review before changing reply profiles.")
-
     def acknowledge_delivery(self):
         with self._lock:
             if self._idle():
@@ -660,6 +733,8 @@ class Application:
                     turn = self.harness.state.pending_delivery()
                     if turn:
                         self.harness.state.clear_delivery(turn)
+                        self.sessions.resolve_delivery(turn)
+                        self._publish("session_saved", self.sessions.get().id)
                         self._publish("status", "Delivery check recorded." if self.harness.state.pending_delivery()
                                       else "Delivery check recorded. A new call can be started.")
                 except StateError:

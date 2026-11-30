@@ -21,7 +21,7 @@ from voice_harness.model_discovery import Catalogue, Target
 from voice_harness.node_adapters import RemoteRecognizer, RemoteSynthesis, remote_scores, run_job
 from voice_harness.node_inventory import NodeIdentity
 from voice_harness.node_protocol import (
-    API, ModelChoice, ModelDefaults, Offer, NodeClient, NodeStatus, TtsChoice, TtsVoice, WorkerTransportError,
+    API, ModelChoice, ModelDefaults, Offer, NodeClient, NodeStatus, TtsChoice, TtsVoice, WorkerTransportError, retry_worker,
     WorkerUnavailable,
 )
 from voice_harness.node_worker import Busy, Handler, TtsConfiguration, Worker, WorkerConfiguration
@@ -55,7 +55,7 @@ class Models:
     def selection(self, offer, options):
         return options
 
-    def execute(self, offer, options, payload, scope, stop, *, resident):
+    def execute(self, offer, options, payload, scope, stop, *, resident, recheck=None):
         self.calls.append((offer, options, scope, payload))
         if offer.kind == "stt":
             return {"text": "Synthetic transcript"}
@@ -68,6 +68,9 @@ class Models:
 
     def decision_resident(self, offer):
         return any(call[0] == offer for call in self.calls) and "decision" not in self.unloaded
+
+    def model_ready(self, offer, options):
+        return any(call[:2] == (offer, options) for call in self.calls) and offer.kind not in self.unloaded
 
 
 class NodeTests(unittest.TestCase):
@@ -120,10 +123,55 @@ class NodeTests(unittest.TestCase):
             NodeClient(self.url, "0" * 64, self.identity.ident).status()
         with self.assertRaises(WorkerUnavailable):
             NodeClient(self.url, self.key, str(uuid4())).status()
-        response = requests.get(self.url + API + "/status",
-                                headers={"Authorization": "Bearer " + self.key, "Origin": "http://localhost"},
-                                timeout=2)
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.get(self.url + API + "/status",
+                                   headers={"Authorization": "Bearer " + self.key, "Origin": "http://localhost"},
+                                   timeout=2)
         self.assertEqual(response.status_code, 403)
+
+    def test_deadline_and_cancellation_interrupt_a_blocked_response(self):
+        from http.server import BaseHTTPRequestHandler
+
+        reading, release = Event(), Event()
+
+        class SlowResponse(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{")
+                self.wfile.flush()
+                reading.set()
+                release.wait(2.5)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), SlowResponse) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                client = NodeClient(f"http://127.0.0.1:{server.server_port}", self.key, self.identity.ident)
+                def read(**limits):
+                    return client.request("GET", "/status", **limits)
+
+                start = monotonic()
+                with self.assertRaisesRegex(WorkerTransportError, "deadline"):
+                    retry_worker(read, Event(), deadline=start + 0.25)
+                self.assertTrue(reading.is_set())
+                self.assertLess(monotonic() - start, 1.5)
+                reading.clear()
+                stop = Event()
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(retry_worker, read, stop)
+                    self.assertTrue(reading.wait(1))
+                    stop.set()
+                    self.assertIsNone(future.result(timeout=1))
+            finally:
+                release.set()
+                server.shutdown()
+                thread.join(2)
 
     def test_lost_reservation_submission_and_result_responses_reuse_one_job(self):
         request = self.client.request
@@ -194,7 +242,7 @@ class NodeTests(unittest.TestCase):
 
         running, stopped = Event(), Event()
 
-        def score(_offer, _options, _payload, _scope, stop, *, resident):
+        def score(_offer, _options, _payload, _scope, stop, *, resident, recheck=None):
             running.set()
             self.assertTrue(stop.wait(3))
             stopped.set()
@@ -266,19 +314,23 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(speaker.render("Synthetic reply", Event()).rate, 24000)
 
     def test_idle_cleanup_failure_does_not_skip_other_evictions(self):
-        self.worker.warm.update(stt=(SST_GPU, 0), tts=(TTS, 0))
-        native_unload = self.models.unload
+        models = Models()
+        worker = Worker(self.identity, self.offers, models)
+        self.addCleanup(worker.close)
+        worker.warm.update(stt=(SST_GPU, 0), tts=(TTS, 0))
+        native_unload = models.unload
 
         def unload(*, only=None):
             if only == "stt":
                 raise OSError("Synthetic close failure")
             native_unload(only=only)
 
-        with patch.object(self.models, "unload", side_effect=unload):
-            self.worker._expire(monotonic())
-        self.assertEqual(self.models.unloaded, ["tts"])
-        self.assertEqual(self.client.status().busy, ())
-        self.assertIn(SST_GPU, self.client.status().failed)
+        with patch.object(models, "unload", side_effect=unload):
+            worker._expire(monotonic())
+        self.assertEqual(models.unloaded, ["tts"])
+        status = NodeStatus.decode(worker.status())
+        self.assertEqual(status.busy, ())
+        self.assertIn(SST_GPU, status.failed)
 
     def test_admission_credits_only_ready_owned_process_memory(self):
         models = Models()

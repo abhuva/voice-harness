@@ -12,7 +12,9 @@ reviewed: 2026-11-30
 This review covers the changes after `6807bb0`, including the headless
 controller, routed model settings and discovery, phone recovery and replay,
 Office Pi review, managed completion runtimes, and the grouped desktop tabs.
-The desktop and phone share call commands and a foreground slot. The Qt tabs
+The desktop and phone share call commands, a foreground slot, and a host-owned
+SQLite session store. Typed and dictated turns use the same exchange and
+delivery recovery code. The Qt tabs
 only change the visible desktop page. The standalone playground and the
 routed worker share a generation engine that runs without Qt. Office review
 uses a separate background contract and saves a scoped report.
@@ -29,7 +31,7 @@ The [voice runtime](../architecture.md) describes the current wiring. The
 | Reliability | Failure paths covered by fixtures | Route retries reuse scoped receipts. Failed cleanup ends the claim and quarantines the affected capability. Discovery retries after a failed scan. | Watch for cleanup failures in Routing and restart the affected worker to restore its capability. |
 | Resource admission | Verified within one worker | Admission applies the remaining estimate against free memory. Pi and completion share an account-scoped lock. Separate speech and Pi services still admit independently. | Verify concurrent speech and inference on each installed execution node before promising its capacity. |
 | Operability | Adequate for the current setup | Operators can inspect routes, recent failures, and live model readiness. Installed profiles and native acceptance still depend on the node. | Report the selected runner's startup outcome and keep portable fixtures separate from installed-model checks. |
-| Data scope and provenance | Good for one trusted deployment | Pi receives a bounded Git snapshot granted to a job and saves report provenance. Phone replay is scoped to one active call. Provider recovery records a turn and display label. | Strengthen durable provider identity and review the access model before accepting independent tenants. |
+| Data scope and provenance | Good for one trusted deployment | Session turns retain effective profile snapshots and provider claims link by turn ID. Model workers receive bounded requests. Pi receives a bounded Git snapshot and saves report provenance. Phone replay is scoped to one active call. | Keep session backups private and review the access model before accepting independent tenants. |
 
 ## Fixed worker findings
 
@@ -121,7 +123,7 @@ the remaining boundaries.
   scoped reports, delayed results, routing, cancellation, and headless generation.
 - The application fixture uses the same controller for headless desktop and
   phone calls. It checks shared-slot admission, receiver disconnect, explicit
-  history and completed-message handoff, and the delivery guard.
+  session transcript and completed-message handoff, and the delivery guard.
 - `test_state.py`, `test_provider.py`, `test_llm.py`, `test_office.py`,
   `test_decisions.py`, and `test_window.py` cover adjacent boundaries in the
   Windows fixture suite. Add focused connector and office regressions to CI

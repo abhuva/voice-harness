@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from http.server import ThreadingHTTPServer
@@ -15,6 +16,7 @@ from voice_harness.harness import Harness
 from voice_harness.review import RemoteReview, submit_review
 from voice_harness.review_cli import committed_snapshot
 from voice_harness.review_contract import encode, snapshot
+from voice_harness.review_runtime import ReviewFailure
 from voice_harness.review_server import PREFIX, ReviewHandler, ReviewWorker
 from voice_harness.state import State
 
@@ -124,6 +126,39 @@ class ReviewTests(unittest.TestCase):
         restarted = ReviewWorker(self.root / "jobs", self.node, self.runtime)
         self.assertEqual(restarted.submit(payload)["state"], "interrupted")
         self.assertEqual(len(self.runtime.calls), 1)
+
+    def test_cancelled_cleanup_error_is_retried_until_the_receipt_is_durable(self):
+        scope = {"job_id": uuid4().hex, "workflow_id": "fixture", "turn_id": None}
+        started, failed_save, allow_save = Event(), Event(), Event()
+        self.addCleanup(allow_save.set)
+        save = self.worker.save
+
+        def cleanup_error(_request, stop, _progress):
+            started.set()
+            self.assertTrue(stop.wait(2))
+            raise ReviewFailure("Synthetic cleanup failure.")
+
+        def save_with_failure(receipt, **changes):
+            if receipt["state"] == "cancelled" and not allow_save.is_set():
+                failed_save.set()
+                raise OSError("Synthetic receipt write failure.")
+            save(receipt, **changes)
+
+        with (patch.object(self.runtime, "run", side_effect=cleanup_error),
+              patch.object(self.worker, "save", side_effect=save_with_failure)):
+            self.worker.submit({"scope": scope, "input": REQUEST})
+            self.assertTrue(started.wait(2))
+            self.worker.cancel(scope["job_id"], scope)
+            self.assertTrue(failed_save.wait(2))
+            self.assertTrue(self.worker.status()["busy"])
+            self.assertEqual(self.worker.inspect(scope["job_id"])["state"], "cancelling")
+            allow_save.set()
+            end = monotonic() + 2
+            while self.worker.status()["busy"] and monotonic() < end:
+                sleep(0.02)
+        self.assertFalse(self.worker.status()["busy"])
+        persisted = ReviewWorker(self.root / "jobs", self.node, self.runtime).inspect(scope["job_id"])
+        self.assertEqual((persisted["state"], persisted["error"]), ("cancelled", "Synthetic cleanup failure."))
 
     def test_invalid_snapshot_paths_and_content(self):
         for path in ("../main.py", "C:/../a", "/absolute", "a\\b"):

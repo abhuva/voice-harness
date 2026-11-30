@@ -47,7 +47,7 @@ def run_job(client, offer, options, scope, payload, stop, stage=None, *, progres
 
     try:
         envelope = {"offer": asdict(offer), "options": options, "scope": asdict(scope), "request_id": ticket}
-        receipt = retry_worker(lambda: client.request("POST", "/jobs", envelope), stop,
+        receipt = retry_worker(lambda **limits: client.request("POST", "/jobs", envelope, **limits), stop,
                                retry=(WorkerTransportError, WorkerBusy), on_retry=recovering)
         if receipt is None or stop.is_set():
             return None
@@ -61,12 +61,12 @@ def run_job(client, offer, options, scope, payload, stop, stage=None, *, progres
         if state == "reserved":
             phase = "submitting input"
 
-            def submit():
+            def submit(**limits):
                 try:
-                    return client.request("POST", path, payload)
+                    return client.request("POST", path, payload, **limits)
                 except (WorkerTransportError, WorkerBusy):
                     # Recover the same ticket after an ambiguous response. The worker can only start it once.
-                    existing = client.request("GET", path)
+                    existing = client.request("GET", path, **limits)
                     if check(existing) == "reserved":
                         raise
                     return existing
@@ -80,7 +80,7 @@ def run_job(client, offer, options, scope, payload, stop, stage=None, *, progres
         interval = Event()
         while state == "running" and not stop.is_set() and monotonic() < deadline:
             interval.wait(0.15)
-            receipt = retry_worker(lambda: client.request("GET", path), stop, deadline=deadline,
+            receipt = retry_worker(lambda **limits: client.request("GET", path, **limits), stop, deadline=deadline,
                                    on_retry=recovering)
             if receipt is None:
                 return None

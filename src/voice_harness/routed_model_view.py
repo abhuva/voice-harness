@@ -182,6 +182,8 @@ class RoutedModelControls(QWidget):
 
     def accept_defaults(self, target, defaults):
         if self.view is not None and self.view.target == target:
+            if self.view.defaults is not None and defaults.revision < self.view.defaults.revision:
+                return
             self.view = replace(self.view, defaults=defaults)
             self.confirmed_defaults = defaults
             self.revision = defaults.revision

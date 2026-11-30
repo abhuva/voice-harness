@@ -7,6 +7,7 @@ from ipaddress import ip_address
 import json
 from pathlib import Path
 from queue import Empty
+import re
 import struct
 from threading import Lock, Thread
 
@@ -47,10 +48,11 @@ def client_address(request):
 
 
 class PhoneGateway:
-    def __init__(self, origin, ice_address, start_call, stop_call):
+    def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None):
         self.origin = origin
         self.ice_address = ice_address
         self.start_call, self.stop_call = start_call, stop_call
+        self.sessions = sessions
         self.pairing = PhonePairing()
         self.active = None
         self.sockets = set()
@@ -118,9 +120,17 @@ class PhoneGateway:
                 self.pairing.verify(connect.get("code"))
                 await self.listen(socket, connect, client_address(request))
                 return socket
+            if connect.get("type") == "sessions" and self.sessions is not None:
+                self.pairing.verify(connect.get("code"))
+                await socket.send_json({"type": "sessions", "items": self.sessions()})
+                return socket
             if connect.get("type") != "call":
                 return socket
             self.pairing.verify(connect.get("code"))
+            session_id = connect.get("session")
+            if session_id is not None and (self.sessions is None or not isinstance(session_id, str)
+                                           or not re.fullmatch("[a-f0-9]{32}", session_id)):
+                raise VoiceError("Choose one of the laptop’s saved sessions.")
             mode = connect.get("mode")
             if mode not in ("ptt", "rtc"):
                 raise VoiceError("Choose push-to-talk or WebRTC.")
@@ -138,7 +148,10 @@ class PhoneGateway:
                 if audio.closed.is_set() or socket.closed:
                     raise VoiceError("The WebRTC audio connection closed.")
             updates = asyncio.create_task(self.send_updates(socket, audio, stream_pcm=mode == "ptt"))
-            self.start_call(audio)
+            if session_id is None:
+                self.start_call(audio)
+            else:
+                self.start_call(audio, session_id=session_id)
             started = True
             async for message in socket:
                 if mode == "ptt" and message.type == WSMsgType.BINARY:
@@ -233,8 +246,8 @@ class PhoneGateway:
 
 
 class PhoneServer:
-    def __init__(self, port, origin, ice_address, start_call, stop_call):
-        self.gateway = PhoneGateway(origin, ice_address, start_call, stop_call)
+    def __init__(self, port, origin, ice_address, start_call, stop_call, *, sessions=None):
+        self.gateway = PhoneGateway(origin, ice_address, start_call, stop_call, sessions=sessions)
         self.port = port
         self.ready = Future()
         self.thread = Thread(target=self._run, name="phone-server", daemon=True)

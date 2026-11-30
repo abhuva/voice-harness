@@ -1,6 +1,6 @@
 """Discover approved workers and select a location for each capability."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 import json
 import os
@@ -74,7 +74,7 @@ def apply_capability_grants(path, peers):
             raise ValueError
         updated = peers.copy()
         for ident, allowed in grants.items():
-            node_id(ident)
+            ident = node_id(ident)
             if not isinstance(allowed, list) or any(kind not in CAPABILITIES for kind in allowed):
                 raise ValueError
             if ident in peers:
@@ -101,7 +101,8 @@ class Placement:
         self.routes = {kind: LOCAL for kind in CAPABILITIES}
         if legacy_office:
             self.routes["decision"] = next(
-                (ident for ident, peer in self.peers.items() if peer.name.casefold() == "office pc"), LEGACY_OFFICE)
+                (ident for ident, peer in self.peers.items()
+                 if peer.name.casefold() == "office pc" and "decision" in peer.capabilities), LEGACY_OFFICE)
         try:
             values = json.loads(self.path.read_text("utf-8-sig"))
             if isinstance(values, dict) and set(values) == set(CAPABILITIES) - {"completion"}:
@@ -116,6 +117,7 @@ class Placement:
             self.routes = {kind: "" for kind in CAPABILITIES}
         self._lock = Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="worker-discovery")
+        self._probes = ThreadPoolExecutor(max_workers=8, thread_name_prefix="worker-probe")
         self._pending = None
         self._current = None
         self.discovery_error = ""
@@ -233,8 +235,15 @@ class Placement:
             if nodes is not None:
                 peers_on_tailnet = {address for is_local, entry in nodes if not is_local
                                     for address in entry.get("TailscaleIPs") or ()}
-        for ident, peer in self.peers.items():
-            rows[ident] = self._probe(peer, last.get(ident), peers_on_tailnet)
+        probes = {ident: self._probes.submit(self._probe, peer, last.get(ident), peers_on_tailnet)
+                  for ident, peer in self.peers.items()}
+        done, _ = wait(probes.values(), timeout=3)
+        for ident, probe in probes.items():
+            if probe in done:
+                rows[ident] = probe.result()
+            else:
+                probe.cancel()
+                rows[ident] = self._probe_failure(self.peers[ident], last.get(ident), "Worker status timed out.")
         return monotonic(), rows
 
     @staticmethod
@@ -249,14 +258,18 @@ class Placement:
                     raise WorkerUnavailable("Worker address is absent from this tailnet.")
             status = peer.client.status()
         except WorkerTransportError as exc:
-            if (previous is not None and previous.status is not None and previous.missed_probes < 2
-                    and monotonic() - previous.verified_at < 15):
-                return Candidate(peer.name, previous.status, peer.client, previous.latency, previous.verified_at,
-                                 previous.missed_probes + 1, str(exc))
-            return Candidate(peer.name, client=peer.client, probe_error=str(exc))
+            return Placement._probe_failure(peer, previous, str(exc))
         except VoiceError as exc:
             return Candidate(peer.name, client=peer.client, probe_error=str(exc))
         return Candidate(peer.name, status, peer.client, monotonic() - started, monotonic())
+
+    @staticmethod
+    def _probe_failure(peer, previous, error):
+        if (previous is not None and previous.status is not None and previous.missed_probes < 2
+                and monotonic() - previous.verified_at < 15):
+            return Candidate(peer.name, previous.status, peer.client, previous.latency, previous.verified_at,
+                             previous.missed_probes + 1, error)
+        return Candidate(peer.name, client=peer.client, probe_error=error)
 
     @staticmethod
     def _worker_status(row, kind, stop):
@@ -413,9 +426,12 @@ class Placement:
                     minimum = profile.vram_mib + profile.gpu_reserve_mib if offer.backend != "cpu" else profile.ram_mib
                     if profile.busy or (info.ram is not None and info.ram < (profile.ram_mib + 512) * mib):
                         continue
-            if headroom is not None and headroom < minimum * mib:
-                continue
-            if offer.backend != "cpu" and headroom is None:
+                    if profile.source == "file" and offer.backend != "cpu":
+                        # The runner validates its own adapter before loading.
+                        headroom = None
+                        minimum = 0
+            if minimum and ((headroom is not None and headroom < minimum * mib)
+                            or (offer.backend != "cpu" and headroom is None)):
                 continue
             # A warm model avoids startup. Among comparable nodes prefer capacity and a low measured RTT.
             score = (warm, min((headroom or 0) / (1024 * mib), 16) - 30 * row.latency, key == LOCAL, key)
@@ -428,3 +444,4 @@ class Placement:
         with self._lock:
             self._closed = True
             self._executor.shutdown(wait=False, cancel_futures=True)
+            self._probes.shutdown(wait=False, cancel_futures=True)

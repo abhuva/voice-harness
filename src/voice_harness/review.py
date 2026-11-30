@@ -33,7 +33,7 @@ class RemoteReview:
         self.progress, self.completed = progress, completed
 
     def status(self):
-        status = retry_worker(lambda: self.client.request("GET", ROUTE + "/status"), Event())
+        status = retry_worker(lambda **limits: self.client.request("GET", ROUTE + "/status", **limits), Event())
         if status.get("node") != self.client.ident or status.get("capability") != CAPABILITY:
             raise VoiceError("Review worker identity or capability does not match enrollment.")
         return status
@@ -58,7 +58,8 @@ class RemoteReview:
         try:
             self.progress("Submitting review to Office PC.")
             accepted = not stop.is_set()
-            receipt = retry_worker(lambda: self.client.request("POST", jobs, {"scope": scope, "input": request}),
+            receipt = retry_worker(lambda **limits: self.client.request(
+                                       "POST", jobs, {"scope": scope, "input": request}, **limits),
                                    stop, deadline=deadline, retry=(WorkerTransportError, WorkerBusy),
                                    on_retry=lambda: self.progress("Waiting for the Office review worker."))
             while not stop.is_set() and receipt is not None:
@@ -86,7 +87,7 @@ class RemoteReview:
                 if monotonic() >= deadline:
                     raise VoiceError("Timed out waiting for the Office review.")
                 stop.wait(0.65)
-                receipt = retry_worker(lambda: self.client.request("GET", path), stop, deadline=deadline,
+                receipt = retry_worker(lambda **limits: self.client.request("GET", path, **limits), stop, deadline=deadline,
                                        on_retry=lambda: self.progress("Reconnecting to the Office review worker."))
         except VoiceError as exc:
             self.progress(str(exc))
@@ -95,6 +96,7 @@ class RemoteReview:
             if accepted and not terminal:
                 self.progress("Requesting cancellation on Office PC.")
                 try:
-                    retry_worker(lambda: self.client.request("DELETE", path, scope), Event(), deadline=monotonic() + 3)
+                    retry_worker(lambda **limits: self.client.request("DELETE", path, scope, **limits),
+                                 Event(), deadline=monotonic() + 3)
                 except VoiceError:
                     self.progress("Office cancellation could not be confirmed. The worker enforces the job deadline.")

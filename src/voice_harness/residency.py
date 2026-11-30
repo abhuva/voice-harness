@@ -91,7 +91,7 @@ class ModelResidency:
         try:
             entry.model.close()
         except Exception as exc:
-            raise ModelCleanupError("Could not close the local model.") from exc
+            raise ModelCleanupError("Could not close the local model.", key=entry.key) from exc
         if measure_release:
             after = 0 if pid else self.measure(None)
             with self._lock:
