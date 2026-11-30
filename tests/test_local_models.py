@@ -150,7 +150,7 @@ class LocalModelTests(unittest.TestCase):
                     self.assertEqual(loaded.model.id, reused.model.id)
             finally:
                 harness.models.evict_idle()
-        worker.progress.emit.assert_called_with(1, 1, "preview segments queued for playback")
+        worker.report.assert_any_call("progress", 1, 1, "preview segments queued for playback")
         device.stop.assert_called_once()
         device.close.assert_called_once()
         pcm = b"".join(call.args[0] for call in device.write.call_args_list)

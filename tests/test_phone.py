@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyText
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
 from voice_harness.speaker import SynthesizedSpeech
 from voice_harness.state import State
@@ -20,16 +20,18 @@ from voice_harness.synthesis import PCM
 
 PHONE_MODULES = all(find_spec(name) for name in ("aiohttp", "aiortc"))
 if PHONE_MODULES:
-    from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType
+    from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType, web
     from aiohttp.test_utils import TestServer
     from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from aiortc.sdp import SessionDescription
 
     from voice_harness.phone_rtc import ReplyTrack, local_ipv4
-    from voice_harness.phone_server import PhoneGateway
+    from voice_harness.phone_server import PhoneGateway, authenticated_login
 
 
 ORIGIN = "http://127.0.0.1:8768"
+TAILNET_ORIGIN = "https://host.fixture.ts.net"
+IDENTITY = {"Tailscale-User-Login": "operator@example.invalid"}
 
 
 @unittest.skipUnless(PHONE_MODULES, "requires scripts/setup-phone.ps1")
@@ -65,7 +67,9 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         def call():
             try:
                 run_call(mic, lambda *_: nullcontext(recognizer), speaker, provider, self.state,
-                         CallInput(finish=0.25), stop, phone.say, phone.message, lambda: None)
+                         CallInput(finish=0.25), stop, phone.say, phone.message, lambda: None,
+                         continue_after_failure=True, record_reply=phone.record_reply,
+                         issue=lambda label, text: phone.event("issue", label=label, text=text))
             except Exception as exc:
                 self.errors.append(exc)
             finally:
@@ -89,9 +93,8 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         yield ReplyCompleted()
 
     async def connect(self, mode, **data):
-        headers = {"Tailscale-User-Login": "fixture@example.invalid"} if self.gateway.origin.startswith("https://") else {}
-        ws = await self.client.ws_connect(self.server.make_url("/session"), origin=self.gateway.origin,
-                                          headers=headers)
+        headers = IDENTITY if self.gateway.origin == TAILNET_ORIGIN else {}
+        ws = await self.client.ws_connect(self.server.make_url("/session"), origin=self.gateway.origin, headers=headers)
         self.addAsyncCleanup(ws.close)
         await ws.send_json({"type": "call", "mode": mode, **data})
         return ws
@@ -106,7 +109,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
                     self.fail(body["text"])
         self.fail(message)
 
-    async def test_origin_and_one_session_are_enforced(self):
+    async def test_loopback_requires_direct_access_and_the_configured_origin(self):
         async with self.client.get(self.server.make_url("/")) as page:
             self.assertEqual(page.status, 200)
             self.assertIn("Hands-free", await page.text())
@@ -114,10 +117,10 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WSServerHandshakeError) as exc:
             await self.client.ws_connect(self.server.make_url("/session"), origin="https://example.invalid")
         self.assertEqual(exc.exception.status, 403)
-        with self.assertRaises(WSServerHandshakeError) as exc:
-            await self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN,
-                                         headers={"X-Forwarded-For": "100.64.1.9"})
-        self.assertEqual(exc.exception.status, 403)
+        for headers in (IDENTITY, {"X-Forwarded-For": "100.64.1.9"}, {"Forwarded": "for=100.64.1.9"}):
+            with self.assertRaises(WSServerHandshakeError) as exc:
+                await self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN, headers=headers)
+            self.assertEqual(exc.exception.status, 403)
         self.assertEqual(self.calls, [])
         first = await self.connect("ptt")
         await self.until(first, "ready")
@@ -126,17 +129,46 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("already active", refused["text"])
         self.assertEqual(len(self.calls), 1)
 
-    async def test_https_requires_serve_identity(self):
-        self.gateway.origin = "https://host.fixture.ts.net"
-        with self.assertRaises(WSServerHandshakeError) as exc:
-            await self.client.ws_connect(self.server.make_url("/session"), origin=self.gateway.origin)
-        self.assertEqual(exc.exception.status, 403)
+    async def test_https_requires_one_identity_from_the_local_proxy(self):
+        self.gateway.origin = TAILNET_ORIGIN
+        with self.assertRaises(web.HTTPForbidden):
+            authenticated_login(SimpleNamespace(remote="100.64.1.9", headers=IDENTITY), TAILNET_ORIGIN)
+        for headers in ({}, {"Tailscale-User-Login": " "}, [*IDENTITY.items(), *IDENTITY.items()]):
+            with self.assertRaises(WSServerHandshakeError) as exc:
+                await self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN, headers=headers)
+            self.assertEqual(exc.exception.status, 403)
         socket = await self.connect("ptt")
         await self.until(socket, "ready")
 
+    async def test_saved_sessions_require_identity_and_select_the_voice_conversation(self):
+        self.gateway.origin = TAILNET_ORIGIN
+        ident = "4cf51edb27ff4ae9a72fc700105d947b"
+        rows = [{"id": ident, "title": "<b>Synthetic session</b>"}]
+        selected = []
+        self.gateway.sessions = lambda: rows
+
+        def start(phone, *, session_id=None):
+            selected.append(session_id)
+            phone.finish("Fixture ended.")
+
+        self.gateway.start_call = start
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN)
+        self.assertEqual(exc.exception.status, 403)
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN,
+                                          headers=IDENTITY) as socket:
+            await socket.send_json({"type": "sessions"})
+            self.assertEqual(await socket.receive_json(timeout=3), {"type": "sessions", "items": rows})
+        call = await self.connect("ptt", session=ident)
+        async with asyncio.timeout(3):
+            while (await call.receive_json())["type"] != "ended":
+                pass
+        self.assertEqual(selected, [ident])
+
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
+        self.gateway.origin = TAILNET_ORIGIN
         ws = await self.connect("ptt")
-        await self.until(ws, "ready")
+        ready = await self.until(ws, "ready")
         await ws.send_json({"type": "press"})
         frame = (tone(16_000, 1) * 32767).astype("<i2").tobytes()
         for _ in range(20):
@@ -151,9 +183,68 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(packet.data), 960)
         self.assertTrue(any(packet.data))
         self.assertEqual(self.sent, ["Fixture words"])
+        async with asyncio.timeout(5):
+            while True:
+                event = await ws.receive()
+                if event.type == WSMsgType.TEXT and event.json()["type"] == "replay_available":
+                    replay_url = self.server.make_url("/replay/" + event.json()["id"])
+                    break
+        token = {"Authorization": "Bearer " + ready["replay_key"]}
+        for denied in (IDENTITY, token, {**token, "Tailscale-User-Login": "other@example.invalid"}):
+            async with self.client.get(replay_url, headers=denied) as response:
+                self.assertEqual(response.status, 403)
+        headers = {**token, **IDENTITY}
+        async with self.client.get(replay_url, headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, "audio/wav")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            replay = await response.read()
+            self.assertEqual(replay[:4], b"RIFF")
+            self.assertEqual(replay[44:1004], packet.data)
+        self.assertEqual(self.sent, ["Fixture words"])
         await ws.close()
         await self.join_call(*self.calls[0])
         self.assertIsNone(self.state.pending_delivery())
+        async with self.client.get(replay_url, headers=headers) as response:
+            self.assertEqual(response.status, 403)
+
+    async def test_failed_turns_leave_phone_connected_and_do_not_resend(self):
+        successful = self.send
+
+        def reply(request, stop):
+            if len(self.sent) < 2:
+                delivery = "not_sent" if not self.sent else "uncertain"
+                self.sent.append(request.text)
+                yield ReplyFailed("Fixture delivery failure.", delivery)
+            else:
+                yield from successful(request, stop)
+
+        self.send = reply
+        ws = await self.connect("ptt")
+        await self.until(ws, "ready")
+
+        async def speak():
+            await ws.send_json({"type": "press"})
+            frame = (tone(16_000, 1) * 32767).astype("<i2").tobytes()
+            for _ in range(20):
+                await ws.send_bytes(frame)
+            await ws.send_json({"type": "release"})
+
+        await speak()
+        self.assertEqual((await self.until(ws, "issue"))["label"], "Not sent")
+        self.assertIsNone(self.state.pending_delivery())
+        await speak()
+        self.assertEqual((await self.until(ws, "issue"))["label"], "Delivery unconfirmed")
+        pending = self.state.pending_delivery()
+        self.assertIsNotNone(pending)
+        await speak()
+        async with asyncio.timeout(5):
+            while (packet := await ws.receive()).type == WSMsgType.TEXT:
+                self.assertNotEqual(packet.json()["type"], "ended")
+        self.assertEqual(packet.type, WSMsgType.BINARY)
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.state.pending_delivery(), pending)
 
     async def test_laptop_can_end_the_phone_session(self):
         socket = await self.connect("ptt")
@@ -165,14 +256,18 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((await socket.receive(timeout=3)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
         await self.join_call(phone, thread)
 
-    async def test_tailnet_receiver_gets_reply_pcm_and_stops_call_on_disconnect(self):
+    async def test_authenticated_receiver_gets_reply_pcm_and_stops_call_on_disconnect(self):
+        self.gateway.origin = TAILNET_ORIGIN
         ident = str(uuid4())
         url = self.server.make_url("/session")
         request = {"type": "receiver", "id": ident, "name": "Laptop"}
-        self.gateway.origin = "https://host.fixture.ts.net"
-        headers = {"Tailscale-User-Login": "fixture@example.invalid",
-                   "X-Forwarded-For": "192.0.2.8, 100.64.1.9"}
-        async with self.client.ws_connect(url, origin=self.gateway.origin, headers=headers) as receiver:
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(url, origin=TAILNET_ORIGIN)
+        self.assertEqual(exc.exception.status, 403)
+        self.assertEqual(self.gateway.receivers(), ())
+
+        async with self.client.ws_connect(url, origin=TAILNET_ORIGIN,
+                                          headers={**IDENTITY, "X-Forwarded-For": "192.0.2.8, 100.64.1.9"}) as receiver:
             await receiver.send_json(request)
             await self.until(receiver, "ready")
             self.receiver = self.gateway.receiver(ident)

@@ -1,31 +1,28 @@
 """Desktop controls and presentation. Work advances outside the UI thread."""
 
-from dataclasses import replace
-from functools import partial
-from socket import gethostname
-from sqlite3 import Error as StateError
-
-from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
-    QPushButton, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLayout,
+    QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from .chat_view import ChatView
+from .cloud_model_view import CloudModelControls
 from .contracts import CallInput, VoiceError
-from .decisions import Decisions, read_settings
 from .decision_view import DecisionControls, DecisionHeatmap
 from .level_meter import LevelMeter
-from .llm import KINDROID, parse_profiles
-from .llm_view import LlmControls
+from .lfm3_playground import Playground
 from .monitor_window import MonitorWindow
+from .phone_view import PhoneControls
 from .playback_controls import PlaybackControls
-from .presets import OutputSettings, SynthesisSettings, VoiceLibrary
+from .routed_model_view import RoutedModelControls
+from .routed_tts_view import RoutedTtsControls
+from .routing_view import RoutingControls
+from .session_view import SessionControls
+from .tab_navigation import TabNavigation
 from .voice_controls import CloningControls, TtsControls
-from .voice_jobs import build_preset, import_clips, preview_voice
-from .recognizer import STT_MODELS, recognition_key
-from .worker import CallOperation, Worker, call_profile, load_history
+from .recognizer import STT_MODELS
 
 
 class DictationControls(QWidget):
@@ -33,7 +30,7 @@ class DictationControls(QWidget):
 
     def __init__(self):
         super().__init__()
-        form = QFormLayout(self)
+        form = self.form = QFormLayout(self)
         self.model = QComboBox()
         for ident, label in STT_MODELS.items():
             self.model.addItem(label, ident)
@@ -103,51 +100,63 @@ class DictationControls(QWidget):
         if not fluid:
             self.stt_backend.setCurrentIndex(self.stt_backend.findData("cpu"))
 
+    def show_local_model(self, visible):
+        for field in (self.model, self.stt_backend, self.threads):
+            self.form.setRowVisible(field, visible)
+
 
 class Window(QWidget):
-    phone_requested = pyqtSignal(object)
-    phone_disconnected = pyqtSignal(object)
+    notification = pyqtSignal(str, tuple)
 
-    def __init__(self, settings, harness):
+    def __init__(self, application):
         super().__init__()
         self.setWindowTitle("Voice Harness")
         self.resize(1060, 630)
-        self.settings = settings
-        self.harness = harness
-        self.worker = None
-        self.call = None
-        self.closing = False
-        self.history_requested = False
-        self.kindroid_cooldown = {}
-        decision_path = settings.local / "jevos.json"
-        decision_settings = read_settings(decision_path, settings.assets)
-        self.decisions = Decisions(harness, decision_settings)
-        self.monitor = MonitorWindow(harness, self)
+        self._display = None
+        self.application = application
+        self.operation = None
+        self.stopping = False
+        self.monitor = MonitorWindow(application.monitor, self)
         self.decision_tick = None
         self.decision_rows = []
         self.decision_questions = ()
 
-        layout = QVBoxLayout(self)
-        tabs = self.tabs = QTabWidget()
-        self.phone_call = None
-        self.phone_output = "phone"
-        self.phone_gateway = None
-        layout.addWidget(tabs)
-        chat_page = QWidget()
-        tabs.addTab(chat_page, "Chat")
-        chat_layout = QVBoxLayout(chat_page)
-        reply_picker = QFormLayout()
-        self.reply_profile = QComboBox()
-        reply_picker.addRow("Reply &profile", self.reply_profile)
-        chat_layout.addLayout(reply_picker)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        pages = QVBoxLayout()
+        self.navigation = TabNavigation(("Chat", "Voice", "Decision", "Network"), pages)
+        outer.addWidget(self.navigation)
+        self.content_scroll = QScrollArea()
+        self.content_scroll.setAccessibleName("Voice Harness content")
+        self.content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.content_scroll.setWidgetResizable(True)
+        outer.addWidget(self.content_scroll, 1)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        layout.addLayout(pages, 1)
+        self.chat_page = QWidget()
+        chat_layout = QVBoxLayout(self.chat_page)
+        chat_layout.setContentsMargins(4, 4, 4, 4)
+        chat_layout.setSpacing(4)
+        self.chat_view = ChatView()
+        self.sessions = SessionControls(application, self.chat_view)
+        chat_layout.addWidget(self.sessions)
+        self.route_status = QLabel()
+        self.route_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.route_status.setAccessibleName("Current model placement")
+        self.route_status.setWordWrap(True)
+        self.route_status.hide()
+        chat_layout.addWidget(self.route_status)
         columns = QSplitter(Qt.Orientation.Horizontal)
         columns.setChildrenCollapsible(False)
+        columns.setMaximumHeight(232)
         chat_layout.addWidget(columns, 1)
         conversation = QWidget()
         columns.addWidget(conversation)
         row = QHBoxLayout(conversation)
         row.setContentsMargins(0, 0, 0, 0)
-        self.chat_view = ChatView()
         row.addWidget(self.chat_view, 1)
         self.microphone = LevelMeter("Microphone")
         self.speaker = LevelMeter("Output")
@@ -156,13 +165,18 @@ class Window(QWidget):
         self.heatmap = DecisionHeatmap()
         columns.addWidget(self.heatmap)
         columns.setSizes([630, 400])
+        chat_layout.addWidget(self.sessions.composer)
         self.playback = PlaybackControls()
-        self.playback.changed.connect(self.tune)
+        self.playback.changed.connect(lambda: application.tune_output(self.playback.settings()))
         self.playback.save.clicked.connect(self.save_playback)
         chat_layout.addWidget(self.playback)
+        chat_layout.addStretch()
 
         settings_page = QWidget()
+        self.sst_page = settings_page
         settings_layout = QVBoxLayout(settings_page)
+        self.routed_sst = RoutedModelControls("stt")
+        settings_layout.addWidget(self.routed_sst)
         self.dictation = DictationControls()
         settings_layout.addWidget(self.dictation)
         self.strict_memory = QCheckBox("Wait for estimated RAM before starting speech work")
@@ -179,34 +193,45 @@ class Window(QWidget):
         self.save.clicked.connect(self.save_sst)
         settings_layout.addWidget(self.save)
         settings_layout.addStretch()
-        tabs.addTab(settings_page, "SST")
-        self.library = VoiceLibrary(settings.pocket)
-        recipes = self.library.recipes()
-        self.tts = TtsControls(self.library, recipes)
+        library = application.library
+        recipes = library.recipes()
+        self.tts = TtsControls(library, recipes)
         self.tts.preview_requested.connect(self.start_preview)
         self.tts.save_requested.connect(self.save_tts)
-        tabs.addTab(self.tts, "TTS")
-        llm_error = ""
-        try:
-            profiles, active = settings.load_llm()
-        except VoiceError as exc:
-            llm_error = str(exc)
-            profiles, active = parse_profiles(None)
-        self.llm_ready = not llm_error
-        self.llm = LlmControls(settings, profiles, active)
-        if llm_error:
-            self.llm.status.setText(llm_error + " Save an LLM profile to restore the reply settings.")
-        self.llm.saved.connect(self.saved_llm_profiles)
-        self.refresh_reply_profiles()
-        self.reply_profile.currentTextChanged.connect(self.select_reply_profile)
-        tabs.addTab(self.llm, "LLM")
-        self.cloning = CloningControls(self.library, recipes)
-        self.cloning.import_requested.connect(self.start_import)
-        self.cloning.clone_requested.connect(self.start_clone)
-        tabs.addTab(self.cloning, "Voice cloning")
-        self.decision_controls = DecisionControls(decision_settings, decision_path, vulkan_directory=self.decisions.vulkan_directory)
-        self.decision_controls.saved.connect(self.configure_decisions)
-        tabs.addTab(self.decision_controls, "Jevos")
+        self.routed_tts = RoutedTtsControls()
+        self.routed_tts.preview_requested.connect(self.start_preview)
+        self.routed_tts.save_requested.connect(self.save_tts)
+        self.routed_tts.worker_save_requested.connect(application.save_worker_tts)
+        self.routed_tts.worker_reload_requested.connect(application.reload_worker_tts)
+        self.tts_page = QStackedWidget()
+        self.tts_page.addWidget(self.tts)
+        self.tts_page.addWidget(self.routed_tts)
+        self.cloud = CloudModelControls(application)
+        self.cloud.test_session.connect(self.show_test_session)
+        self.completion = Playground(application=application)
+        self.cloning = CloningControls(library, recipes)
+        self.cloning.import_requested.connect(application.start_import)
+        self.cloning.clone_requested.connect(application.start_clone)
+        self.decision_controls = DecisionControls(application.decisions.settings, application.save_decisions)
+        self.routed_jevos = self.decision_controls.routed_model
+        self.model_editors = {"stt": self.routed_sst, "decision": self.routed_jevos}
+        for kind, editor in self.model_editors.items():
+            editor.worker_save.connect(lambda target, revision, choice, kind=kind:
+                                       application.worker_model_settings(kind, target, revision, choice))
+            editor.worker_reload.connect(lambda target, kind=kind: application.worker_model_settings(kind, target))
+        self.decision_controls.saved.connect(self.refresh_decisions)
+        self.decision_controls.saved.connect(self.refresh_model_settings)
+        self.routing = RoutingControls(application)
+        self.routing.saved.connect(self.refresh_tts)
+        self.routing.saved.connect(self.refresh_model_settings)
+        self.routing.saved.connect(self.completion.refresh_catalogue)
+        for group, name, page in (
+            ("Chat", "Sessions", self.chat_page), ("Chat", "Local Model", self.completion),
+            ("Chat", "Cloud Model", self.cloud), ("Voice", "SST", self.sst_page),
+            ("Voice", "TTS", self.tts_page), ("Voice", "Voice cloning", self.cloning),
+            ("Decision", "JevOS", self.decision_controls), ("Network", "Routing", self.routing),
+        ):
+            self.navigation.add_page(group, name, page)
 
         self.delivery = QLabel()
         self.delivery.setWordWrap(True)
@@ -216,11 +241,11 @@ class Window(QWidget):
         controls = QHBoxLayout()
         layout.addLayout(controls)
         self.start = QPushButton("&Call")
-        self.start.clicked.connect(self.start_call)
+        self.start.clicked.connect(lambda: application.start_call(session_id=self.sessions.current.id))
         self.stop = QPushButton("&Stop")
-        self.stop.clicked.connect(self.stop_work)
+        self.stop.clicked.connect(lambda: application.stop())
         self.review = QPushButton("I checked &delivery")
-        self.review.clicked.connect(self.acknowledge_delivery)
+        self.review.clicked.connect(application.acknowledge_delivery)
         controls.addWidget(self.start)
         controls.addWidget(self.stop)
         controls.addWidget(self.review)
@@ -229,13 +254,7 @@ class Window(QWidget):
         self.monitor_button.clicked.connect(self.show_monitor)
         controls.addWidget(self.monitor_button)
 
-        self.previous = QLabel(self.harness.state.last_status())
-        self.previous.setAccessibleName("Previous operation")
-        self.previous.setTextFormat(Qt.TextFormat.PlainText)
-        self.previous.setWordWrap(True)
-        self.previous.hide()
-        layout.addWidget(self.previous)
-        self.status = QLabel(self.previous.text())
+        self.status = QLabel(application.previous_status())
         self.status.setAccessibleName("Operation status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -259,373 +278,213 @@ class Window(QWidget):
         self.decision_poll.timeout.connect(self.refresh_decisions)
         self.refresh_decisions()
 
-        errors = []
-
-        def load_section(load, default):
-            try:
-                return load()
-            except VoiceError as exc:
-                errors.append(str(exc))
-                return default
-
-        self.saved_call_input, self.saved_strict_memory = load_section(settings.load_sst, (CallInput(), False))
-        self.voice = load_section(settings.load_tts, SynthesisSettings())
-        output = load_section(settings.load_output, OutputSettings())
-        self.tts.load(self.voice)
-        self.tts.show_saved(self.voice)
-        self.dictation.load(self.saved_call_input)
-        self.strict_memory.setChecked(self.saved_strict_memory)
+        self.tts.load(application.voice)
+        self.tts.show_saved(application.voice)
+        self.tts_poll = QTimer(self, interval=1000)
+        self.tts_poll.timeout.connect(self.refresh_visible_tts)
+        self.tts_poll.timeout.connect(self.refresh_visible_model_settings)
+        self.tts_poll.start()
+        self.navigation.page_changed.connect(self.on_page_changed)
+        self.refresh_tts()
+        self.dictation.load(application.call_input)
+        self.strict_memory.setChecked(application.strict_memory)
         self.dictation.changed.connect(self.show_saved_sst)
         self.strict_memory.toggled.connect(self.show_saved_sst)
         self.show_saved_sst()
-        self.playback.load(output)
-        if errors:
-            self.status.setText(" ".join(dict.fromkeys(errors)))
+        self.refresh_model_settings()
+        self.playback.load(application.output)
+        if application.startup_error:
+            self.status.setText(application.startup_error)
+        self.notification.connect(self.show_notification)
+        application.notify = lambda kind, *values: self.notification.emit(kind, values)
+        self.close_poll = QTimer(self, interval=75)
+        self.close_poll.timeout.connect(self.close)
         self.update_controls()
+        self.content_scroll.setWidget(content)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._display is None:
+            handle = self.windowHandle()
+            handle.screenChanged.connect(self.update_display)
+            self.update_display(handle.screen())
+
+    def update_display(self, display):
+        if self._display is not None:
+            self._display.availableGeometryChanged.disconnect(self.fit_work_area)
+        self._display = display
+        if display is not None:
+            display.availableGeometryChanged.connect(self.fit_work_area)
+            self.fit_work_area(display.availableGeometry())
+
+    def fit_work_area(self, work_area):
+        frame_margins = self.windowHandle().frameMargins()
+        self.setMaximumSize(work_area.marginsRemoved(frame_margins).size())
+        if self.isMinimized() or self.isMaximized() or self.isFullScreen():
+            return
+        frame = self.frameGeometry()
+        left = max(work_area.left(), min(frame.left(), work_area.right() - frame.width() + 1))
+        top = max(work_area.top(), min(frame.top(), work_area.bottom() - frame.height() + 1))
+        if (left, top) != (frame.x(), frame.y()):
+            self.move(left, top)
 
     def update_controls(self):
-        active = self.worker is not None
-        state_ok = True
-        try:
-            delivery_record = self.harness.state.delivery_record()
-            pending = delivery_record is not None
-        except StateError:
-            state_ok = pending = False
-            self.status.setText("Could not read the local delivery state.")
-        self.start.setEnabled(state_ok and not active and not pending and not self.closing and self.llm_ready)
-        self.stop.setEnabled(active and not self.worker.job.stop.is_set())
+        state = self.application.controls()
+        if state.error:
+            self.status.setText(state.error)
+        pending = bool(state.delivery_review)
+        self.start.setEnabled(state.can_call and self.sessions.current is not None)
+        self.stop.setEnabled(state.can_stop)
         self.review.setVisible(pending)
-        self.review.setEnabled(not active)
+        self.review.setEnabled(not state.busy)
         self.delivery.setVisible(pending)
-        if pending:
-            self.delivery.setText(f"Review the unresolved {delivery_record[1] or 'reply provider'} delivery.")
-        self.dictation.setEnabled(not active)
-        self.strict_memory.setEnabled(not active)
-        self.tts.setEnabled(not active)
-        self.llm.setEnabled(not active and not pending)
-        self.reply_profile.setEnabled(not active and not pending)
-        self.cloning.setEnabled(not active)
-        self.save.setEnabled(not active)
-        self.playback.mute.setEnabled(not active)
-        self.playback.save.setEnabled(not active)
+        self.delivery.setText(state.delivery_review)
+        for control in (self.dictation, self.routed_sst, self.routed_jevos.worker_panel, self.strict_memory,
+                        self.tts_page, self.cloning,
+                        self.save, self.playback.mute, self.playback.save):
+            control.setEnabled(not state.busy)
+        self.cloud.setEnabled(not state.busy)
+        self.sessions.enable(state.busy)
+        self.routing.save.setEnabled(not state.busy)
+        self.completion.update_controls(state.busy)
 
-    def start_history(self):
-        if (not self.llm_ready or self.llm.active != KINDROID or self.history_requested
-                or not self.settings.env_file.is_file()):
-            return
-        self.history_requested = True
-        if self.previous.text() != "Ready":
-            self.previous.show()
-        self.begin("Recent history", partial(load_history, self.settings), "Loading recent Kindroid history")
+    def show_test_session(self):
+        self.sessions.refresh()
+        self.navigation.show_page(self.chat_page)
+        self.sessions.text.setFocus()
 
-    def refresh_reply_profiles(self):
-        self.reply_profile.blockSignals(True)
-        self.reply_profile.clear()
-        self.reply_profile.addItems([KINDROID, *self.llm.profiles])
-        self.reply_profile.setCurrentText(self.llm.active)
-        self.reply_profile.blockSignals(False)
+    def enable_phone(self, origin, *, show_receiver=True):
+        page = PhoneControls(self.application, origin, show_receiver=show_receiver)
+        self.navigation.add_page("Network", "Phone", page)
+        return page
 
-    def saved_llm_profiles(self):
-        self.llm_ready = True
-        self.refresh_reply_profiles()
-        self.update_controls()
-
-    def select_reply_profile(self, name):
-        if not self.llm_ready:
-            self.refresh_reply_profiles()
-            return
-        try:
-            self.llm.select(name)
-        except (OSError, VoiceError):
-            self.refresh_reply_profiles()
-            self.status.setText("Could not save the reply profile selection.")
-        else:
-            self.decisions.clear_context()
-
-    def enable_phone(self, origin, gateway=None):
-        self.phone_gateway = gateway
-        page = QWidget()
-        form = QFormLayout(page)
-        link = QLineEdit(f"{origin}/")
-        link.setReadOnly(True)
-        form.addRow("Phone &link", link)
-        form.addRow("Microphone", QLabel("Phone browser"))
-        form.addRow("Processing", QLabel(f"{gethostname()} (this PC)"))
-        if gateway is not None:
-            receiver_link = QLineEdit(f"{origin}/listen")
-            receiver_link.setReadOnly(True)
-            form.addRow("Playback receiver &link", receiver_link)
-            open_receiver = QPushButton("Open playback receiver")
-            open_receiver.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(receiver_link.text())))
-            form.addRow(open_receiver)
-
-        output = QComboBox()
-        output_status = QLabel("Applies to the next phone call.")
-        output_status.setAccessibleName("Phone playback status")
-        try:
-            self.phone_output = self.settings.load_phone_output()
-        except VoiceError as exc:
-            output_status.setText(str(exc))
-        form.addRow("Play phone call &replies on", output)
-        form.addRow(output_status)
-
-        def save_output(_index):
-            destination = output.currentData()
-            try:
-                self.settings.save_phone_output(destination)
-            except (OSError, VoiceError):
-                previous = output.blockSignals(True)
-                output.setCurrentIndex(output.findData(self.phone_output))
-                output.blockSignals(previous)
-                output_status.setText("Could not save the phone playback destination.")
-                return
-            self.phone_output = destination
-            output_status.setText("Saved for the next phone call.")
-
-        def refresh_outputs():
-            items = [("Smartphone", "phone"), ("Work PC default audio output", "desktop")]
-            if gateway is not None:
-                for receiver in sorted(gateway.receivers(), key=lambda node: (node.name.casefold(), node.ident)):
-                    name = receiver.name
-                    if receiver.address:
-                        name += f" ({receiver.address})"
-                    items.append((name, f"receiver:{receiver.ident}"))
-            if not any(value == self.phone_output for _, value in items):
-                items.append(("Saved playback receiver disconnected", self.phone_output))
-            if items == [(output.itemText(i), output.itemData(i)) for i in range(output.count())]:
-                return
-            previous = output.blockSignals(True)
-            output.clear()
-            for label, value in items:
-                output.addItem(label, value)
-            output.setCurrentIndex(output.findData(self.phone_output))
-            output.blockSignals(previous)
-
-        refresh_outputs()
-        output.currentIndexChanged.connect(save_output)
-        if gateway is not None:
-            refresh = QTimer(page, interval=1000)
-            refresh.timeout.connect(refresh_outputs)
-            refresh.start()
-
-        self.tabs.addTab(page, "Phone")
-        self.phone_requested.connect(self.start_phone_call, Qt.ConnectionType.QueuedConnection)
-        self.phone_disconnected.connect(self.stop_phone_call, Qt.ConnectionType.QueuedConnection)
-
-    def start_call(self):
-        self.begin_call()
-
-    def start_phone_call(self, phone):
-        if not phone.closed.is_set():
-            self.begin_call(phone)
-
-    def stop_phone_call(self, phone):
-        if self.phone_call is phone:
-            self.stop_work()
-
-    def begin_call(self, phone=None):
-        def blocked(text):
-            if phone is not None:
-                phone.finish(text)
-
-        if self.closing:
-            blocked("Voice Harness is closing.")
-            return
-        if not self.llm_ready:
-            blocked("Review the reply profiles in the laptop’s LLM tab.")
-            return
-        if self.worker is not None:
-            blocked("The laptop is busy. Wait for the current operation to end.")
-            return
-        try:
-            pending = self.harness.state.delivery_record()
-            if pending:
-                text = f"Review the unresolved {pending[1] or 'reply provider'} delivery."
-                if phone is None:
-                    blocked(text)
-                    return
-                phone.event("issue", label="Earlier delivery unconfirmed", text=text)
-        except StateError:
-            self.update_controls()
-            blocked("Could not read the local delivery state.")
-            return
-        call_input, playback = self.saved_call_input, self.playback.apply_to(self.voice)
-        desktop_phone_output = phone is not None and self.phone_output == "desktop"
-        receiver = None
-        if phone is not None and isinstance(self.phone_output, str) and self.phone_output.startswith("receiver:"):
-            if self.phone_gateway is not None:
-                receiver = self.phone_gateway.receiver(self.phone_output.removeprefix("receiver:"))
-            if receiver is None or receiver.closed.is_set():
-                message = "Playback receiver disconnected. Choose another output in the host’s Phone tab."
-                self.status.setText(message)
-                blocked(message)
-                return
-        if (desktop_phone_output or receiver is not None) and phone.mode == "rtc" and playback.speed:
-            call_input = replace(call_input, interrupt=False)
-        self.call = CallOperation(self.settings, call_input, playback,
-                                  reply_profile=self.llm.profiles.get(self.llm.active), phone=phone,
-                                  desktop_phone_output=desktop_phone_output, receiver=receiver,
-                                  kindroid_cooldown=self.kindroid_cooldown)
-        keys = [recognition_key(self.settings.dictate, call_input, vulkan_directory=self.settings.fluid_vulkan)]
-        if playback.speed:
-            keys.append(self.settings.synthesis.key(playback))
-        stage = "Preparing phone call" if phone is not None else "Preparing call"
-        self.begin("Call", self.call, stage, models=keys, phone=phone, receiver=receiver,
-                   profile=call_profile(call_input, playback, self.settings.synthesis),
-                   recognition_on_demand=call_input.stt_on_demand)
-
-    def start_import(self, paths):
-        if self.worker is None and paths:
-            self.begin("Recording import", partial(import_clips, self.library, paths), "Importing recordings")
-
-    def start_clone(self, recipe):
-        if self.worker is not None:
-            return
-        try:
-            recipe.validate()
-        except VoiceError as exc:
-            self.status.setText(str(exc))
-            return
-        self.begin("Voice cloning", partial(build_preset, self.library, recipe), "Preparing reference clips")
+    def on_page_changed(self):
+        self.content_scroll.verticalScrollBar().setValue(0)
+        self.content_scroll.horizontalScrollBar().setValue(0)
+        self.refresh_visible_tts()
+        self.refresh_visible_model_settings()
 
     def start_preview(self):
-        if self.worker is not None:
-            return
-        playback = self.playback.apply_to(self.tts.settings())
-        if playback.speed == 0:
-            self.status.setText("Expand Playback in Kindroid chat and unmute to hear the preview.")
-            return
-        preview = self.tts.text.toPlainText().strip()
-        if not 1 <= len(preview) <= 4000:
-            self.status.setText("Enter 1 to 4,000 characters to preview.")
-            return
-        factory = self.settings.synthesis
-        self.begin("Voice preview", partial(preview_voice, factory, playback, preview),
-                   "Preparing voice preview", models=(factory.key(playback),))
+        editor = self.tts_page.currentWidget()
+        self.application.start_preview(editor.settings(), editor.text.toPlainText())
 
     def save_tts(self):
-        if self.worker is not None:
-            return
-        voice = self.tts.settings()
         try:
-            self.settings.save_tts(voice)
+            self.application.save_tts(self.tts_page.currentWidget().settings())
         except (OSError, VoiceError) as exc:
             self.status.setText(str(exc) if isinstance(exc, VoiceError) else "Could not save TTS settings.")
-            return
-        self.voice = voice
-        self.tts.show_saved(voice)
-        self.status.setText("TTS settings saved for the next call.")
+        else:
+            self.tts.show_saved(self.application.voice)
+            self.refresh_tts()
+            self.status.setText("TTS settings saved for the next call.")
+
+    def refresh_tts(self):
+        view = self.application.routed_tts()
+        self.routed_tts.render(view)
+        self.tts_page.setCurrentWidget(self.tts if view is None else self.routed_tts)
+
+    def refresh_visible_tts(self):
+        if self.navigation.current_page is self.tts_page:
+            self.refresh_tts()
+
+    def refresh_visible_model_settings(self):
+        if self.navigation.current_page in (self.sst_page, self.decision_controls):
+            self.refresh_model_settings()
+
+    def refresh_model_settings(self):
+        sst = self.application.routed_model("stt")
+        self.dictation.show_local_model(sst is None)
+        self.routed_sst.render(sst)
+        self.show_saved_sst()
+        self.decision_controls.show_model_settings(self.application.routed_model("decision"))
 
     def show_clone(self, ident):
-        recipes = self.library.recipes()
+        recipes = self.application.library.recipes()
         self.cloning.refresh_recipes(recipes, ident)
         self.tts.select_clone(ident, recipes)
 
-    def begin(self, label, operation, stage, *, models=(), profile=None, recognition_on_demand=False,
-              phone=None, receiver=None):
-        try:
-            job = self.harness.submit(label, profile=profile, models=models,
-                                      strict_memory=self.saved_strict_memory,
-                                      recognition_on_demand=recognition_on_demand)
-        except VoiceError as exc:
-            self.call = None
-            self.status.setText(str(exc))
-            if phone is not None:
-                phone.finish(str(exc))
-            return
-        except (OSError, StateError):
-            self.call = None
-            self.status.setText("Could not start the operation. Check the local state folder.")
-            if phone is not None:
-                phone.finish(self.status.text())
-            return
-        if label != "Recent history":
-            self.previous.hide()
-        self.worker = Worker(self.harness, job, operation, self)
-        self.worker.stage.connect(self.show_stage)
-        self.worker.progress.connect(self.show_progress)
-        self.worker.imported.connect(self.cloning.refresh_clips)
-        self.worker.cloned.connect(self.show_clone)
-        self.worker.message.connect(self.show_message)
-        if self.decisions.settings.enabled:
-            self.worker.completed_message.connect(self.observe_message)
-        self.worker.mic_level.connect(self.microphone.set_levels)
-        self.worker.speaker_level.connect(self.speaker.set_levels)
-        self.worker.resources.connect(self.status.setToolTip)
-        def show_result(text):
-            if receiver is not None:
-                receiver.release_call()
-                if text == "Call stopped." and receiver.closed.is_set():
-                    text = f"{receiver.name} playback disconnected. Choose an output before calling again."
-            self.status.setText(text)
-            if phone is not None:
-                phone.finish(text)
+    def show_notification(self, kind, values):
+        self.completion.notification(kind, values)
+        match kind:
+            case "started":
+                self.show_started(*values)
+            case "finished":
+                self.show_finished(*values)
+            case "stopping":
+                self.show_stage(*values)
+                self.stopping = True
+                self.update_controls()
+            case "status":
+                self.status.setText(*values)
+                self.update_controls()
+            case "stage":
+                if self.operation is not None and not self.stopping:
+                    self.show_stage(*values)
+            case "progress":
+                if self.operation is not None and not self.stopping:
+                    self.show_progress(*values)
+            case "message":
+                message, = values
+                self.sessions.put(message)
+            case "session_message":
+                ident, message = values
+                if self.sessions.current and ident == self.sessions.current.id and self.sessions.at_latest:
+                    self.sessions.put(message)
+            case "session_saved":
+                if self.sessions.current and values[0] == self.sessions.current.id:
+                    self.sessions.update_saved()
+            case "imported":
+                self.cloning.refresh_clips(*values)
+            case "cloned":
+                self.show_clone(*values)
+            case "mic_level":
+                self.microphone.set_levels(*values)
+            case "speaker_level":
+                self.speaker.set_levels(*values)
+            case "resources":
+                self.status.setToolTip(*values)
+            case "route":
+                self.route_status.setText(*values)
+                self.route_status.show()
+            case "worker_tts_settings":
+                self.routed_tts.show_worker_defaults(*values)
+            case "worker_model_settings":
+                kind, target, defaults = values
+                self.model_editors[kind].accept_defaults(target, defaults)
+            case "decision":
+                self.refresh_decisions()
 
-        self.worker.result.connect(show_result)
-        self.worker.finished.connect(self.finish_work)
-        self.phone_call = phone
-        if receiver is not None:
-            receiver.bind_call(job.stop)
-        if phone is not None:
-            phone.bind_call(job.stop)
-            self.worker.stage.connect(phone.say)
-            self.worker.message.connect(phone.message)
-            phone.say(stage)
+    def show_started(self, job, stage):
+        self.operation = job
+        self.stopping = False
         self.status.setToolTip("")
+        if job.label in ("Call", "Voice preview"):
+            self.route_status.clear()
+            self.route_status.hide()
         self.show_stage(stage)
         self.progress.show()
         self.update_controls()
-        self.worker.start()
-
-    def show_message(self, message):
-        self.chat_view.put(message.id, message.speaker, message.origin, message.body, message.status)
-        if self.decisions.settings.enabled and message.id.startswith("history-"):
-            self.decisions.seed(message)
-
-    def observe_message(self, workflow, message):
-        if (self.decisions.settings.enabled and self.worker is not None and not self.closing
-                and self.worker.job.id == workflow):
-            self.decisions.observe(workflow, message)
-            self.show_decision_progress()
-
-    def configure_decisions(self, settings):
-        was_enabled = self.decisions.settings.enabled
-        self.decisions.configure(settings)
-        if self.worker is not None and was_enabled != settings.enabled:
-            if settings.enabled:
-                self.worker.completed_message.connect(self.observe_message)
-            else:
-                self.worker.completed_message.disconnect(self.observe_message)
-        self.refresh_decisions()
-
-    def show_decision_progress(self):
-        status, busy = self.decisions.status
-        self.decision_status.setText(status)
-        self.decision_progress.setAccessibleName(status)
-        self.decision_progress.setVisible(busy)
 
     def refresh_decisions(self):
-        enabled = self.decisions.settings.enabled
-        self.heatmap.setVisible(enabled)
-        if enabled or not self.decisions.stopped:
+        snapshot = self.application.decision_status(self.decision_tick)
+        self.heatmap.setVisible(snapshot.enabled)
+        if (snapshot.enabled or not snapshot.stopped) and not self.application.closing:
             if not self.decision_poll.isActive():
                 self.decision_poll.start()
         else:
             self.decision_poll.stop()
-        self.show_decision_progress()
-        if not enabled:
-            return
-        try:
-            self.decision_tick, rows = self.decisions.history.latest(self.decision_tick)
-        except StateError:
-            self.heatmap.summary.setText("Could not read the local score history.")
-            return
-        questions = self.decisions.settings.questions
-        if rows is not None or questions != self.decision_questions:
-            if rows is not None:
-                self.decision_rows = rows
-            self.heatmap.load(self.decision_rows, questions)
-            self.decision_questions = questions
+        self.decision_status.setText(snapshot.status)
+        self.decision_progress.setAccessibleName(snapshot.status)
+        self.decision_progress.setVisible(snapshot.busy)
+        if snapshot.error:
+            self.heatmap.summary.setText(snapshot.error)
+        elif snapshot.enabled:
+            self.decision_tick = snapshot.tick
+            if snapshot.rows is not None or snapshot.questions != self.decision_questions:
+                if snapshot.rows is not None:
+                    self.decision_rows = snapshot.rows
+                self.heatmap.load(self.decision_rows, snapshot.questions)
+                self.decision_questions = snapshot.questions
 
     def show_monitor(self):
         self.monitor.show()
@@ -633,106 +492,62 @@ class Window(QWidget):
         self.monitor.activateWindow()
 
     def show_stage(self, text):
-        if self.worker is not None and not self.worker.job.stop.is_set():
-            self.status.setText(text)
-            self.progress.setAccessibleName(text)
-            self.progress.setRange(0, 0)
+        self.status.setText(text)
+        self.progress.setAccessibleName(text)
+        self.progress.setRange(0, 0)
 
     def show_progress(self, done, total, unit):
-        if self.worker is None or self.worker.job.stop.is_set():
-            return
         text = f"{done} of {total} {unit}"
         self.status.setText(text)
         self.progress.setAccessibleName(text)
         self.progress.setRange(0, total)
         self.progress.setValue(done)
 
-    def stop_work(self):
-        if self.worker is None:
-            return
-        self.harness.cancel(self.worker.job)
-        text = "Stopping · waiting for the current operation"
+    def show_finished(self, text):
+        self.operation = None
         self.status.setText(text)
-        self.progress.setAccessibleName(text)
-        self.progress.setRange(0, 0)
-        self.update_controls()
-
-    def finish_work(self):
-        self.worker.deleteLater()
-        self.worker = self.call = None
-        self.phone_call = None
         self.progress.hide()
         self.microphone.reset()
         self.speaker.reset()
         self.update_controls()
-        if self.closing:
-            self.close()
-
-    def tune(self):
-        if self.call is not None:
-            self.call.tune(self.playback.apply_to(self.voice))
 
     def show_saved_sst(self):
-        saved = self.saved_call_input
+        saved = self.application.call_input
         device = self.dictation.stt_backend.itemText(self.dictation.stt_backend.findData(saved.stt_backend))
-        message = f"Saved for calls · {STT_MODELS[saved.model]} · {device}"
-        if self.dictation.settings() != saved or self.strict_memory.isChecked() != self.saved_strict_memory:
+        message = ("Call capture settings" if self.routed_sst.view is not None
+                   else f"Saved for calls · {STT_MODELS[saved.model]} · {device}")
+        if self.dictation.settings() != saved or self.strict_memory.isChecked() != self.application.strict_memory:
             message += "\nUnsaved SST changes"
         self.sst_status.setText(message)
 
     def save_sst(self):
-        if self.worker is not None:
-            return
-        call_input = self.dictation.settings()
-        strict_memory = self.strict_memory.isChecked()
         try:
-            self.settings.save_sst(call_input, strict_memory=strict_memory)
+            self.application.save_sst(self.dictation.settings(), self.strict_memory.isChecked(), self.routed_sst.settings())
         except (OSError, VoiceError) as exc:
             self.status.setText(str(exc) if isinstance(exc, VoiceError) else "Could not save SST settings.")
         else:
-            self.saved_call_input = call_input
-            self.saved_strict_memory = strict_memory
-            self.harness.models.set_recognition_idle(call_input.stt_idle if call_input.stt_on_demand else None)
-            self.show_saved_sst()
+            self.refresh_model_settings()
             self.status.setText("SST settings saved for the next call.")
 
     def save_playback(self):
-        if self.worker is not None:
-            return
         try:
-            self.settings.save_output(self.playback.settings())
+            self.application.save_output(self.playback.settings())
         except (OSError, VoiceError) as exc:
             self.status.setText(str(exc) if isinstance(exc, VoiceError) else "Could not save playback settings.")
         else:
             self.status.setText("Playback settings saved.")
 
-    def acknowledge_delivery(self):
-        if self.worker is not None:
-            return
-        try:
-            turn = self.harness.state.pending_delivery()
-            if turn:
-                self.harness.state.clear_delivery(turn)
-                self.status.setText("Delivery check recorded." if self.harness.state.pending_delivery()
-                                    else "Delivery check recorded. A new call can be started.")
-        except StateError:
-            self.status.setText("Could not record the delivery check.")
-        self.update_controls()
-
     def closeEvent(self, event):
-        if not self.closing:
-            self.closing = True
-            self.decisions.close()
-            self.decision_poll.stop()
-            self.monitor.shutdown()
-            if self.worker is not None:
-                self.stop_work()
-        if self.worker is not None or not self.decisions.stopped:
+        self.application.close()
+        self.decision_poll.stop()
+        self.monitor.close()
+        if not self.application.stopped:
             event.ignore()
             self.decision_status.setText("Closing · waiting for local workers")
-            if self.worker is None:
-                QTimer.singleShot(75, self.close)
             self.decision_progress.setAccessibleName(self.decision_status.text())
             self.decision_progress.show()
+            if not self.close_poll.isActive():
+                self.close_poll.start()
             return
+        self.close_poll.stop()
         event.accept()

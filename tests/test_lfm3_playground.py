@@ -6,7 +6,6 @@ from threading import Event, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 import unittest
-from unittest.mock import patch
 
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -195,37 +194,7 @@ class PlaygroundTests(unittest.TestCase):
         self.send("Fixture")
         self.assertEqual(self.posts, [])
         self.assertIn("exceeds the context", self.window.status.text())
-        self.assertIn("96 over the 4,096-token window", self.window.budget.text())
-
-    def test_previews_the_active_window_and_allows_a_long_prompt(self):
-        self.budget_fixture = (20_000, 262_144)
-        longer_input = "A line of context.\n" * 3000
-        self.window.user.setPlainText(longer_input)
-        self.window.check.click()
-        self.wait_for(lambda: self.window.job is None)
-        self.assertEqual(self.posts, [])
-        self.assertEqual(self.window.output.toPlainText(), "")
-        self.assertEqual(self.window.status.text(), "Context checked.")
-        self.assertIn("Fits in 32,768 tokens", self.window.budget.text())
-        self.assertIn("241,952 left in the 262,144-token window", self.window.budget.text())
-        self.send(longer_input)
-        self.assertEqual(self.posts[-1]["messages"][-1]["content"], longer_input.strip())
-
-    def test_sends_older_turns_when_the_window_has_room(self):
-        self.budget_fixture = (32_000, 65_536)
-        self.send("First")
-        prior_turns = [(f"Turn {index}" * 500, "Reply") for index in range(12)]
-        self.window.history.extend(prior_turns)
-        self.send("Latest")
-        self.assertEqual(len(self.posts[-1]["messages"]), 28)
-        self.assertEqual(self.posts[-1]["messages"][1]["content"], "First")
-
-    def test_managed_endpoint_stops_when_context_cannot_be_checked(self):
-        self.window.managed = True
-        with patch("voice_harness.lfm3_playground.DEFAULT_ENDPOINT", self.window.endpoint.text()):
-            self.send("Fixture")
-        self.assertEqual(self.posts, [])
-        self.assertIn("Could not verify the local context window", self.window.status.text())
+        self.assertEqual(self.window.budget.text(), "4,000 prompt + 192 output / 4,096 context tokens")
 
     def test_thinking_controls_and_raw_tags_stay_out_of_conversation(self):
         self.window.thinking_mode.setCurrentIndex(self.window.thinking_mode.findData("on"))

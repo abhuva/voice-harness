@@ -8,27 +8,23 @@ from uuid import uuid4
 
 from .contracts import Message, MicrophoneDropout, TurnRequest, VoiceError
 from .dictation import capture_turn
-from .reply import receive_reply
+from .exchange import Exchange, receive_exchange
 from .telemetry import TurnTiming, online
 from .work_types import Lineage
 
 
 @dataclass
-class Turn:
-    id: str = field(default_factory=lambda: uuid4().hex)
+class Turn(Exchange):
     started: Event = field(default_factory=Event)
     reply_done: Event = field(default_factory=Event)
     draft: str = ""
     submitted: bool = False
-    confirmed: bool = False
-    delivery: str = "uncertain"
     waited_for_delivery: bool = False
-    timing: TurnTiming | None = None
 
 
 def run_call(microphone, open_recognizer, speaker, provider, state, settings, stop, stage, publish, ready,
              *, work=None, completed=lambda _message: None, continue_after_failure=False,
-             issue=lambda *_: None, record_reply=lambda _: nullcontext()):
+             issue=lambda *_: None, record_reply=lambda _: nullcontext(), session=None):
     """Own devices and turn order and obtain a recognizer for each utterance."""
     if not stop.is_set():
         stage("Opening microphone")
@@ -36,11 +32,11 @@ def run_call(microphone, open_recognizer, speaker, provider, state, settings, st
         with microphone.open(), online(telemetry, "Call orchestrator", "Microphone / speech detection"):
             ready()
             _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
-                          publish, work, completed, telemetry, continue_after_failure, issue, record_reply)
+                          publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session)
 
 
 def _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
-                  publish, work, completed, telemetry, continue_after_failure, issue, record_reply):
+                  publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session):
     closing = Event()
     capture_failed = Event()
     previous = None
@@ -60,7 +56,8 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
             turn.started.set()
             if work:
                 work.activity("dictation", True)
-                telemetry.add_turn(Lineage(work.job.id, work.job.id, turn.id), turn.timing)
+                scope = work.job.work.scope
+                telemetry.add_turn(Lineage(scope.workflow_id, scope.job_id, turn.id), turn.timing)
 
         def draft(text):
             turn.draft = text
@@ -103,9 +100,11 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                 if cancel.is_set():
                     break
                 reply_label = getattr(provider, "label", "Kindroid")
-                state.claim_delivery(pending.id, destination=reply_label, allow_unresolved=continue_after_failure)
+                if session:
+                    session.begin(pending.id, text, "voice")
+                pending.claim(provider, state, session=session, continuing=continue_after_failure)
                 if cancel.is_set():
-                    state.clear_delivery(pending.id)
+                    pending.abandon(state, session, provider, "interrupted")
                     break
 
                 previous = pending
@@ -126,17 +125,18 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                                 text, context.refs if context else (), context.read if context else None,
                                 on_submit=(lambda at: timing.mark("send", at)) if timing else None,
                                 on_first_text=(lambda: timing.mark("first_text")) if timing else None,
+                                turn_id=previous.id,
                             )
                             attempted = True
-                            _receive(provider, speaker, request, previous, interrupt, state,
-                                     cancel, stage, publish, work=work, completed=completed, telemetry=telemetry,
-                                     record_reply=record_reply, continuing=continue_after_failure)
-                            if work and not previous.confirmed:
+                            receive_exchange(provider, speaker, request, previous, state,
+                                             cancel, stage, publish, interrupt=interrupt, work=work,
+                                             completed=completed, telemetry=telemetry, record_reply=record_reply,
+                                             continuing=continue_after_failure, session=session)
+                            if work and getattr(provider, "delivery_claim", True) and not previous.confirmed:
                                 raise VoiceError("Delivery was interrupted. Review the conversation.")
                     except Exception as exc:
                         if not attempted:
-                            state.clear_delivery(previous.id)
-                            previous.delivery = "not_sent"
+                            previous.abandon(state, session, provider)
                             publish(Message(previous.id, "Marc", text, "Not sent"))
                         if not cancel.is_set():
                             if not (continue_after_failure and attempted and isinstance(exc, VoiceError)):
@@ -163,46 +163,3 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                 held = previous is not None and previous.delivery == "uncertain"
                 status = "Held · check earlier delivery" if held else "Not sent"
                 publish(Message(pending.id, "Marc", pending.draft, status))
-
-
-def _receive(provider, speaker, request, sent, interrupt, state, stop, stage, publish, *,
-             work, completed, telemetry, record_reply, continuing):
-    bind = getattr(speaker, "set_turn", None)
-    answer_id = uuid4().hex
-    reply_label = getattr(provider, "label", "Kindroid")
-    reply_speaker = getattr(provider, "speaker", "Hannah")
-
-    def delivery(status):
-        sent.delivery = status
-        if status in ("confirmed", "not_sent"):
-            state.clear_delivery(sent.id)
-        if status == "confirmed":
-            sent.confirmed = True
-            if work:
-                work.consumed(request.context)
-            message = Message(sent.id, "Marc", request.text, "Sent")
-            publish(message)
-            completed(message)
-
-    def reply_update(body, status):
-        publish(Message(answer_id, reply_speaker, body, status))
-
-    def reply_complete(body):
-        completed(Message(answer_id, reply_speaker, body))
-
-    try:
-        if bind is not None:
-            bind(sent.id)
-        with online(telemetry, f"{reply_label} connector"), record_reply(answer_id):
-            receive_reply(speaker, lambda cancel: provider.send(request, cancel), stop, stage, reply_update,
-                          interrupt=interrupt, delivery=delivery, complete_text=reply_complete,
-                          timing=sent.timing, telemetry=telemetry, reply_label=reply_label)
-        if not sent.confirmed and not stop.is_set():
-            raise VoiceError(f"{reply_label} returned no reply. Check delivery before calling again.")
-    finally:
-        if not sent.confirmed:
-            if sent.delivery == "uncertain":
-                state.mark_delivery_uncertain(sent.id)
-            status = ("Not sent" if sent.delivery == "not_sent" else
-                      "Delivery unconfirmed" if continuing else "Check delivery")
-            publish(Message(sent.id, "Marc", request.text, status))

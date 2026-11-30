@@ -1,30 +1,20 @@
-"""Read local tailnet presence and overlay connected Voice Harness endpoints."""
+"""Display tailnet presence and links for connected Voice Harness endpoints."""
 
-import json
-import os
-from pathlib import Path
-import shutil
 from socket import gethostname
 
-from PyQt6.QtCore import QProcess, QTimer, Qt, QUrl
+from PyQt6.QtCore import QTimer, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 
 class NodesPanel(QWidget):
-    def __init__(self, gateway, host_capabilities, show_routing, *, office_node=lambda: None):
+    def __init__(self, gateway, host_capabilities, show_routing, *, presence, workers=lambda: ()):
         super().__init__()
         self.gateway = gateway
         self.host_capabilities = host_capabilities
-        self.office_node = office_node
-        self.nodes = []
-        self.tailnet_available = False
+        self.workers = workers
+        self.presence = presence
         self.rows = None
-        self.cli = shutil.which("tailscale")
-        if self.cli is None and os.name == "nt":
-            installed = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale/tailscale.exe"
-            if installed.is_file():
-                self.cli = str(installed)
 
         layout = QVBoxLayout(self)
         self.notice = QLabel()
@@ -50,12 +40,6 @@ class NodesPanel(QWidget):
             routing.clicked.connect(show_routing)
             layout.addWidget(routing)
 
-        self.process = QProcess(self)
-        self.process.finished.connect(self.read_status)
-        self.process.errorOccurred.connect(self.process_error)
-        self.deadline = QTimer(self)
-        self.deadline.setSingleShot(True)
-        self.deadline.timeout.connect(self.process.kill)
         self.poll = QTimer(self, interval=8000)
         self.poll.timeout.connect(self.refresh)
         self.poll.start()
@@ -65,36 +49,17 @@ class NodesPanel(QWidget):
         self.refresh()
 
     def refresh(self):
-        if self.cli and self.process.state() == QProcess.ProcessState.NotRunning:
-            self.process.start(self.cli, ["status", "--json"], mode=QProcess.OpenModeFlag.ReadOnly)
-            self.deadline.start(4000)
-        self.render()
-
-    def process_error(self, error):
-        if error == QProcess.ProcessError.FailedToStart:
-            self.deadline.stop()
-            self.tailnet_available = False
-            self.render()
-
-    def read_status(self, code, status):
-        self.deadline.stop()
-        try:
-            if code or status != QProcess.ExitStatus.NormalExit:
-                raise ValueError
-            data = json.loads(bytes(self.process.readAllStandardOutput()))
-            if data["BackendState"] != "Running":
-                raise ValueError
-            self.nodes = [(True, data["Self"])] + [(False, peer) for peer in (data.get("Peer") or {}).values()]
-            self.tailnet_available = True
-        except (KeyError, TypeError, ValueError, AttributeError):
-            self.tailnet_available = False
+        self.presence.refresh()
         self.render()
 
     def render(self):
-        self.notice.setText("Tailscale devices and connected Voice Harness capabilities." if self.tailnet_available
+        available, nodes = self.presence.snapshot()
+        self.notice.setText("Tailscale devices and connected Voice Harness capabilities." if available
                             else "Tailscale status unavailable. Connected Voice Harness capabilities are shown below.")
         receivers = self.gateway.receivers() if self.gateway else ()
-        office = self.office_node()
+        workers = {}
+        for address, name, state, details in self.workers():
+            workers.setdefault(address, []).append((name, state, details))
         phone = self.gateway.active if self.gateway else None
         if phone is not None and phone.closed.is_set():
             phone = None
@@ -103,7 +68,7 @@ class NodesPanel(QWidget):
         routes = []
         phone_matched = False
         host = self.host_capabilities()
-        for local, node in self.nodes or [(True, {"HostName": gethostname()})]:
+        for local, node in nodes or [(True, {"HostName": gethostname()})]:
             addresses = node.get("TailscaleIPs") or []
             capabilities = [host] if local else []
             if phone is not None and phone.address in addresses:
@@ -113,11 +78,10 @@ class NodesPanel(QWidget):
                 if receiver.address in addresses:
                     capabilities.append(f"Playback ready ({receiver.name})")
                     matches.add(receiver.ident)
-            presence = ("Online" if node.get("Online") else "Offline") if self.tailnet_available else "Unknown"
+            presence = ("Online" if node.get("Online") else "Offline") if available else "Unknown"
             name = node.get("HostName") or node.get("DNSName") or "Unknown device"
-            if office and not local and name.casefold() == office[0].casefold():
-                capabilities.append(office[2])
-                office = None
+            for address in addresses:
+                capabilities.extend(f"{name}: {details}" for name, _, details in workers.pop(address, ()))
             rows.append((name + (" (this PC)" if local else ""), presence,
                          " · ".join(capabilities) or "No Voice Harness endpoint connected"))
             hostname = (node.get("DNSName") or "").rstrip(".")
@@ -139,9 +103,10 @@ class NodesPanel(QWidget):
             if receiver.ident not in matches:
                 rows.append((receiver.name, "Unmatched", "Playback ready"))
                 routes.append(("", None))
-        if office:
-            rows.append(office)
-            routes.append(("", None))
+        for group in workers.values():
+            for worker in group:
+                rows.append(worker)
+                routes.append(("", None))
         snapshot = list(zip(rows, routes))
         if snapshot == self.rows:
             return
@@ -177,7 +142,3 @@ class NodesPanel(QWidget):
     def close_polling(self):
         self.poll.stop()
         self.endpoints.stop()
-        self.deadline.stop()
-        if self.process.state() != QProcess.ProcessState.NotRunning:
-            self.process.kill()
-            self.process.waitForFinished(500)

@@ -1,6 +1,7 @@
 # ADR-014 Named LLM reply profiles
 
 Accepted 2026-11-27 for the Voice Harness desktop and phone workflows.
+Superseded by [ADR-024 Host-owned SQLite chat sessions](024-sqlite-chat-sessions.md).
 
 ## Context
 

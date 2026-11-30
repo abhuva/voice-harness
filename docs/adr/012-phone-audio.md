@@ -7,6 +7,8 @@ reviewed: 2026-11-27
 
 # ADR-012 Phone audio over a private connection
 
+[ADR-025](025-phone-serve-identity.md) replaced the pairing PIN described below.
+
 ## Context
 
 On 2026-11-27 Marc requested push-to-talk and hands-free phone calls while
@@ -16,9 +18,9 @@ separates microphone capture, recognition, delivery and playback.
 ## Decision
 
 We added an opt-in browser client behind a loopback server suitable for
-Tailscale Serve. The page starts a call explicitly. The gateway checks the browser
-origin and uses the signed-in user identity supplied by private Tailscale Serve
-for HTTPS. Each call uses the desktop's foreground slot, saved
+Tailscale Serve. The page starts a call explicitly and pairs using a
+per-launch numeric PIN with rate-limited attempts. The operator can replace
+the PIN in the desktop Phone tab. Each connection uses the desktop's foreground slot, saved
 settings, model leases and durable delivery guard. Provider credentials stay
 on the laptop. Disconnect cancels the matching call.
 

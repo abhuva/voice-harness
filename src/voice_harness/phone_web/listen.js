@@ -12,7 +12,7 @@ try {
   localStorage.setItem("voice-harness-receiver-id", ident);
   deviceName.value = localStorage.getItem("voice-harness-receiver-name") || "";
 } catch {
-  // Playback also works when browser storage is disabled.
+  // Playback can connect without browser storage.
 }
 
 function disconnect(receiver, message) {

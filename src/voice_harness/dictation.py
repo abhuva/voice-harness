@@ -19,6 +19,12 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
     opening = None
     chars = 0
 
+    class DecodeCancellation:
+        def is_set(self):
+            return stop.is_set() or abandoned.is_set()
+
+    decode_stop = DecodeCancellation()
+
     def decode(samples, paragraph):
         nonlocal previous, chars
         if stop.is_set() or abandoned.is_set():
@@ -39,7 +45,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
     lease = ExitStack()
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="dictation") as decoder:
         def load():
-            recognizer = lease.enter_context(open_recognizer(stop, stage))
+            recognizer = lease.enter_context(open_recognizer(decode_stop, stage))
             if recognizer is not None and not stop.is_set() and not abandoned.is_set():
                 stage("Finishing your transcript" if captured.is_set() else "Recording · pause to finish")
             return recognizer

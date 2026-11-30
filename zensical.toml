@@ -34,6 +34,16 @@ nav = [
         { "013 · Tailnet routing" = "adr/013-tailnet-routing.md" },
         { "014 · LLM reply profiles" = "adr/014-llm-profiles.md" },
         { "015 · Office Jevos" = "adr/015-office-jevos.md" },
+        { "016 · Headless application commands" = "adr/016-headless-application.md" },
+        { "017 · Model placement on approved Tailnet workers" = "adr/017-tailnet-model-placement.md" },
+        { "018 · Routed model choices and worker defaults" = "adr/018-routed-tts-settings.md" },
+        { "019 · Office Pi review worker" = "adr/019-office-pi-review.md" },
+        { "020 · Phone turn recovery and replay" = "adr/020-phone-delivery-and-replay.md" },
+        { "021 · Routed text completion" = "adr/021-routed-text-completion.md" },
+        { "022 · Node model discovery and shared GPU admission" = "adr/022-node-model-discovery.md" },
+        { "023 · Long-context completion and Strata" = "adr/023-context-and-strata.md" },
+        { "024 · Host-owned SQLite chat sessions" = "adr/024-sqlite-chat-sessions.md" },
+        { "025 · Tailscale Serve identity for phone access" = "adr/025-phone-serve-identity.md" },
     ] },
 ]
 

@@ -55,7 +55,20 @@ class HarnessContractTests(unittest.TestCase):
             self.assertEqual(migrated.last_status(), "Call interrupted by shutdown.")
             with migrated.connect() as db:
                 self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+
+    def test_phone_claims_keep_all_uncertain_turns_and_one_send_in_flight(self):
+        self.state.claim_delivery("first", destination="Kindroid")
+        with self.assertRaises(VoiceError):
+            self.state.claim_delivery("second", destination="Fixture", allow_unresolved=True)
+        self.state.mark_delivery_uncertain("first")
+        self.state.claim_delivery("second", destination="Fixture", allow_unresolved=True)
+        restarted = State(self.state.path.parent)
+        self.assertEqual(restarted.delivery_record(), ("first", "Kindroid"))
+        restarted.claim_delivery("third", allow_unresolved=True)
+        restarted.clear_delivery("third")
+        restarted.clear_delivery("first")
+        self.assertEqual(restarted.delivery_record(), ("second", "Fixture"))
 
     def test_one_eligible_claim_and_cancel_are_durable(self):
         starting, finish = Event(), Event()

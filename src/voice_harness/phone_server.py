@@ -7,6 +7,7 @@ from ipaddress import ip_address
 import json
 from pathlib import Path
 from queue import Empty
+import re
 import struct
 from threading import Lock, Thread
 
@@ -45,12 +46,28 @@ def client_address(request):
         return None
 
 
+def authenticated_login(request, origin):
+    if request.remote != "127.0.0.1":
+        raise web.HTTPForbidden()
+    logins = request.headers.getall("Tailscale-User-Login", [])
+    if origin.startswith("https://"):
+        # Private Tailscale Serve replaces client-supplied identity headers. The server binds to loopback.
+        if len(logins) != 1 or not logins[0].strip():
+            raise web.HTTPForbidden()
+        return logins[0].strip()
+    if logins or any(name in request.headers for name in ("Forwarded", "X-Forwarded-For")):
+        raise web.HTTPForbidden()
+    return None
+
+
 class PhoneGateway:
-    def __init__(self, origin, ice_address, start_call, stop_call):
+    def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None):
         self.origin = origin
         self.ice_address = ice_address
         self.start_call, self.stop_call = start_call, stop_call
+        self.sessions = sessions
         self.active = None
+        self.active_login = None
         self.sockets = set()
         self._receivers = {}
         self._receivers_lock = Lock()
@@ -88,12 +105,10 @@ class PhoneGateway:
         await asyncio.gather(*(socket.close(code=1001) for socket in tuple(self.sockets)))
 
     async def replay(self, request):
-        if request.remote != "127.0.0.1" or (self.origin.startswith("https://")
-                and not request.headers.get("Tailscale-User-Login", "").strip()):
-            raise web.HTTPForbidden()
+        login = authenticated_login(request, self.origin)
         audio = self.active
         auth = request.headers.get("Authorization", "").encode("utf-8")
-        if (audio is None or audio.closed.is_set() or audio.finished.is_set()
+        if (audio is None or login != self.active_login or audio.closed.is_set() or audio.finished.is_set()
                 or not compare_digest(auth, ("Bearer " + audio.replay_key).encode("ascii"))):
             raise web.HTTPForbidden()
         clip = audio.replay(request.match_info["id"])
@@ -104,14 +119,9 @@ class PhoneGateway:
         return web.Response(body=header + clip, content_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     async def handle(self, request):
-        if request.remote != "127.0.0.1" or request.headers.get("Origin") != self.origin:
+        if request.headers.get("Origin") != self.origin:
             raise web.HTTPForbidden()
-        # The backend listens on loopback, and private Tailscale Serve supplies this identity.
-        if self.origin.startswith("https://"):
-            if not request.headers.get("Tailscale-User-Login", "").strip():
-                raise web.HTTPForbidden()
-        elif "X-Forwarded-For" in request.headers:
-            raise web.HTTPForbidden()
+        login = authenticated_login(request, self.origin)
         if len(self.sockets) >= MAX_SOCKETS:
             raise web.HTTPServiceUnavailable()
         socket = web.WebSocketResponse(heartbeat=12, max_msg_size=64 * 1024, compress=False)
@@ -124,14 +134,22 @@ class PhoneGateway:
             if connect.get("type") == "receiver":
                 await self.listen(socket, connect, client_address(request))
                 return socket
+            if connect.get("type") == "sessions" and self.sessions is not None:
+                await socket.send_json({"type": "sessions", "items": self.sessions()})
+                return socket
             if connect.get("type") != "call":
                 return socket
+            session_id = connect.get("session")
+            if session_id is not None and (self.sessions is None or not isinstance(session_id, str)
+                                           or not re.fullmatch("[a-f0-9]{32}", session_id)):
+                raise VoiceError("Choose one of the laptop’s saved sessions.")
             mode = connect.get("mode")
             if mode not in ("ptt", "rtc"):
                 raise VoiceError("Choose push-to-talk or WebRTC.")
             if self.active is not None:
                 raise VoiceError("Another phone call is already active.")
             self.active = audio = PhoneAudio(mode, client_address(request))
+            self.active_login = login
             if mode == "rtc":
                 offer = connect.get("offer")
                 if not isinstance(offer, str):
@@ -143,7 +161,10 @@ class PhoneGateway:
                 if audio.closed.is_set() or socket.closed:
                     raise VoiceError("The WebRTC audio connection closed.")
             updates = asyncio.create_task(self.send_updates(socket, audio, stream_pcm=mode == "ptt"))
-            self.start_call(audio)
+            if session_id is None:
+                self.start_call(audio)
+            else:
+                self.start_call(audio, session_id=session_id)
             started = True
             async for message in socket:
                 if mode == "ptt" and message.type == WSMsgType.BINARY:
@@ -180,6 +201,7 @@ class PhoneGateway:
                 await peer.close()
             if self.active is audio:
                 self.active = None
+                self.active_login = None
             self.sockets.discard(socket)
             if socket.prepared:
                 await socket.close()
@@ -238,8 +260,8 @@ class PhoneGateway:
 
 
 class PhoneServer:
-    def __init__(self, port, origin, ice_address, start_call, stop_call):
-        self.gateway = PhoneGateway(origin, ice_address, start_call, stop_call)
+    def __init__(self, port, origin, ice_address, start_call, stop_call, *, sessions=None):
+        self.gateway = PhoneGateway(origin, ice_address, start_call, stop_call, sessions=sessions)
         self.port = port
         self.ready = Future()
         self.thread = Thread(target=self._run, name="phone-server", daemon=True)

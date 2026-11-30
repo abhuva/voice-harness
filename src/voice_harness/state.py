@@ -147,6 +147,10 @@ class State:
         with self.connect() as db:
             return db.execute("SELECT turn_id, destination FROM delivery ORDER BY rowid LIMIT 1").fetchone()
 
+    def unresolved_deliveries(self):
+        with self.connect() as db:
+            return tuple(row[0] for row in db.execute("SELECT turn_id FROM delivery"))
+
     def claim_delivery(self, turn_id, *, destination=None, allow_unresolved=False):
         try:
             with self.connect() as db:

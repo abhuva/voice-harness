@@ -1,50 +1,140 @@
 ---
 title: Implementation review
-description: Architecture fitness of the voice workflow, shared jobs, resource admission, and delayed results.
+description: Architecture fitness and prioritized follow-up for the desktop, phone, routed model, and Office review changes.
 kind: assessment
 scope: harness
 status: current
-reviewed: 2026-11-26
+reviewed: 2026-11-30
 ---
 
 # Implementation review
 
-The harness covers the first voice workflow, a desktop Jevos scoring workflow,
-and a headless delayed-result fixture. The desktop continues to use Kindroid and the Windows speech bundle.
-The cross-platform fixture exercises the same orchestration, claims, permission
-checks, and resource policy using replacement devices and connectors.
+This review covers the changes after `6807bb0`, including the headless
+controller, routed model settings and discovery, phone recovery and replay,
+Office Pi review, managed completion runtimes, and the grouped desktop tabs.
+The desktop and phone share call commands, a foreground slot, and a host-owned
+SQLite session store. Typed and dictated turns use the same exchange and
+delivery recovery code. The Qt tabs
+only change the visible desktop page. The standalone playground and the
+routed worker share a generation engine that runs without Qt. Office review
+uses a separate background contract and saves a scoped report.
+The [voice runtime](../architecture.md) describes the current wiring. The
+[harness design](README.md) describes the intended responsibility boundaries.
 
 ## Fitness scorecard
 
-| Concern | Fit | Evidence and remaining acceptance |
-|---|---|---|
-| Workflow ownership | Implemented | `call.py` still owns call and turn state. It uses a distinct reply job for each turn. Worker composition stays in `worker.py`. |
-| Reusable worker boundaries | Implemented | Capture, chunking, and STT keep separate responsibilities. App-owned STT and TTS slots can stay ready after a call. `synthesis.py` produces PCM, `playback.py` owns device operations, and `speaker.py` connects them with one segment rendering ahead. A fixture replaces the PCM sink. |
-| Provider delivery | Implemented | A connector reports confirmation, text, and terminal outcomes explicitly. Only the Kindroid adapter translates its first valid reply bytes into confirmation. A fixture confirms before any text. A failed or uncertain send retains the delivery guard until explicit review. |
-| Events and eligible work | Implemented locally | The dispatcher supports several observers. Durable jobs have one eligible claimant, scoped cancellation, and terminal status. Work identity connects workflows, turns, and result versions. The desktop has a foreground slot, with an additional resource-admitted background claim. |
-| Streams and shared data | Implemented locally | Bounded text and PCM paths remain separate from events. The catalog stores hashed file versions or external source revisions. Grants apply to specific versions and expire with the claim. A fixture saves a delayed result, uses it once on a later turn, and checks that a different call cannot adopt a late result. |
-| Resource policy | Implemented with conservative limits | Workers declare estimates, including unknowns. An independent sampler persists startup, warm idle, and active peaks with CPU and elapsed time. Memory admission reserves capacity for a call and credits the warm memory of matching models. Waiting foreground work takes priority. Background CPU estimates and optional remote request and cost budgets are admission controls. OS-level CPU quotas and accelerator enforcement remain platform work. |
-| Decision workflow and observability | Implemented on Windows | Jevos can be enabled independently of its CPU or Vulkan device choice. Vulkan jobs also require VRAM headroom and yield to live speech activity. Up to 100 durable scores feed the chat heatmap. |
-| Windows and Linux acceptance | Headless contract suite | The application environment is locked in `uv.lock`. A Windows and Linux CI matrix runs the same headless contracts. The Windows speech bundle remains the supported desktop runtime. Physical Linux audio and a native Linux Pocket TTS build need acceptance. |
+| Concern | Fit | Evidence and risk | Recommendation |
+|---|---|---|---|
+| Functional fit | Good for the current workflows | Desktop and phone share the call contract with distinct recovery behavior. SST, TTS, Jevos, and text completion route independently. Office review has a bounded snapshot and report. | Keep the capability contracts separate. |
+| Headless operation | Verified | `Application`, completion, and review can import without Qt. The installed console phone host uses `QCoreApplication` for the existing network adapters. | Keep Qt widgets in the desktop views and Qt networking at the provider boundary. |
+| Separation of concerns | Partial | Model launching and protocol handling are separated from the UI. Routed forms still read controller internals, and `Harness` implements voice-specific resource policy. | Add small read methods for routed views and extract voice policy when changing admission. |
+| Reliability | Failure paths covered by fixtures | Route retries reuse scoped receipts. Failed cleanup ends the claim and quarantines the affected capability. Discovery retries after a failed scan. | Watch for cleanup failures in Routing and restart the affected worker to restore its capability. |
+| Resource admission | Verified within one worker | Admission applies the remaining estimate against free memory. Pi and completion share an account-scoped lock. Separate speech and Pi services still admit independently. | Verify concurrent speech and inference on each installed execution node before promising its capacity. |
+| Operability | Adequate for the current setup | Operators can inspect routes, recent failures, and live model readiness. Installed profiles and native acceptance still depend on the node. | Report the selected runner's startup outcome and keep portable fixtures separate from installed-model checks. |
+| Data scope and provenance | Good for one trusted deployment | Session turns retain effective profile snapshots and provider claims link by turn ID. Model workers receive bounded requests. Pi receives a bounded Git snapshot and saves report provenance. Phone replay is scoped to one active call. | Keep session backups private and review the access model before accepting independent tenants. |
 
-## Evidence
+## Fixed worker findings
 
-- `test_harness_contract.py` proves event fan-out, one claimant, restart recovery,
-  cloud grants and budgets, version integrity, call priority, independent
-  profiling, replaceable PCM consumption, and delayed result scope.
-- `test_call.py`, `test_state.py`, and `test_provider.py` cover barge-in,
-  serialized one-shot delivery, and unresolved delivery across restart.
-- `test_barge_audio.py` and `test_local_models.py` exercise synthetic audio and
-  the installed Windows speech adapters. Recognition is resident in the host
-  process, so cancellation can wait for a native decode.
-- `test_decisions.py` checks VRAM admission and preemption. The installed
-  `test_jevos_vulkan.py` fixture compares binary scores from both devices.
+### 1. Finish worker claims when cleanup fails
 
-The delayed-result fixture exercises how a local connector can consume an older
-result during a later turn. The desktop Jevos workflow feeds the operator's heatmap.
-Using decision results to change replies, scanning vaults, or taking the floor
-requires an explicit workflow and operator policy.
+The worker settles the receipt as failed when cleanup cannot be confirmed.
+It marks the affected capability as failed until restart and retains a
+conservative memory allowance for it. Idle eviction handles failures per
+capability so other cleanup can continue. The fixture asserts the terminal
+receipt, retained allowance, and continued synthesis after STT cleanup fails.
 
-See the [harness design](README.md), [architecture diagrams](diagrams.md),
-[voice runtime](../architecture.md), and
+### 2. Separate reserved memory from observed use
+
+Managed runtimes report their owned process IDs after startup. The worker
+samples their working set and dedicated VRAM on both sides of the free-capacity
+reading, then credits the smaller observation against the corresponding cold
+reservation. Pending loads, warm-job incremental estimates, and unknown
+measurements retain their allowances. Non-speech work preserves the active
+voice reserve. In a fixture based on the SenseNova measurements, Vulkan SST
+was admitted once owned memory was observed at 4,722 MiB free VRAM. The same
+fixture kept the full reservation before observation and protected the voice
+reserve from Jevos. Pi startup and speech still admit separately across services.
+
+An isolated Office PC worker also admitted a Vulkan SST reservation while
+SenseNova was running. It measured 6,860 MiB of dedicated VRAM for the model
+and 4,540 MiB free on the RTX 5070 Ti. This check exercised admission with a
+real model process and synthetic text.
+
+### 3. Recover after catalogue refresh errors
+
+The caller discards a finished future before reading it and schedules a
+retry after a failed refresh. A completion scan can fail independently of
+speech or peer discovery. Both the caller and worker keep the last completion
+catalogue visible with a stale marker. Automatic placement skips stale
+completion offers, and the worker holds new completion claims until its scan
+recovers. Fixtures verify retry after a failed future and after an inventory
+error at each boundary.
+
+## Remaining improvements
+
+### Carry stable identities across delivery and execution
+
+**Suggestion.** Per-turn claims now store the original provider display label
+in `call.py:106` and `state.py:146`. That label helps reconcile a turn after
+restart. It lacks a stable non-secret reference to the destination, which
+matters when a profile or wrapper is replaced. `harness.py:390` also keeps
+the `reply.generate` claim open through playback, so a sink failure can mark
+the reply job failed after delivery was confirmed. Store a durable provider
+reference and report connector and playback outcomes separately. Keep the
+existing one-shot send, phone recovery, and desktop reconciliation behavior.
+
+**Suggestion.** `node_worker.py:319` sizes a completion claim from one
+catalogue while `completion_runtime.py:42` resolves the offer again at launch.
+A refreshed catalogue can bind the same alias and backend to another configured
+source with a different estimate. Pin the target to the claim or revalidate
+the profile and reservation when an offer changes. Record a sanitized startup
+failure against the selected offer so discovery shows executable readiness.
+
+### Keep controller and harness dependencies small
+
+**Suggestion.** `lfm3_playground.py:285` reads `application.placement` and
+`application.completion_preferences` directly. Expose the saved route, model,
+and generation settings through one application read method. Keep form edits
+and display state in the view. The new grouped navigation already stays in
+the desktop layer.
+
+**Suggestion.** `CallWork.activity()` uses private scheduler state to enforce
+voice-specific priority. Keep claims in the harness and pass voice policy in
+through the call boundary when touching admission. The current single foreground
+slot and latest pending score fit this deployment. A separate scheduler or
+process solely for presentation would add coordination without addressing the
+observed failures.
+
+**Nit.** Supply the model label, backend, and measurement scope with model
+observations. The monitor's `model_text()` currently decodes positional
+fields and repeats labels from the model adapters.
+
+## Verification and cleanup order
+
+The worker fixtures cover a model close that throws, a second reservation after
+a measured load, and an inventory scan that fails once and recovers. The
+managed loopback fixture checks process ownership and release independently of
+installed models. Preserve the transport and scope fixtures while tightening
+the remaining boundaries.
+
+- The Windows and Linux contract workflow runs `test_harness_contract.py`,
+  `test_call.py`, `test_application.py`, `test_node_placement.py`,
+  `test_completion.py`, and `test_review.py`. These cover durable claims,
+  scoped reports, delayed results, routing, cancellation, and headless generation.
+- The application fixture uses the same controller for headless desktop and
+  phone calls. It checks shared-slot admission, receiver disconnect, explicit
+  session transcript and completed-message handoff, and the delivery guard.
+- `test_state.py`, `test_provider.py`, `test_llm.py`, `test_office.py`,
+  `test_decisions.py`, and `test_window.py` cover adjacent boundaries in the
+  Windows fixture suite. Add focused connector and office regressions to CI
+  when changing those contracts.
+- `test_phone.py`, `test_lfm3_playground.py`, and `test_window.py` cover the
+  phone transport, replay, standalone playground, and desktop tab behavior.
+  The installed model and Pi timings in the operator guide are separate live
+  smoke results. Physical phone and provider checks have their own acceptance.
+
+The desktop currently uses decision scores for observation. The delayed-result
+fixture verifies later-turn adoption with an opted-in local connector. Using
+findings in real replies needs an explicit workflow and operator activation.
+See the [architecture diagrams](diagrams.md) and
 [operator acceptance](../operations.md#verification).

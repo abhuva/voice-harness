@@ -41,8 +41,8 @@ $lines | Set-Content -LiteralPath $presets -Encoding Ascii
 
 $llamaArgs = @(
     '--models-preset', ('"{0}"' -f $presets), '--models-max', '1', '--host', '127.0.0.1', '--port', $Port,
-    '--device', 'Vulkan0', '--n-gpu-layers', 'auto', '--fit', 'on', '--fit-target', '1024',
-    '--ctx-size', '0', '--fit-ctx', '4096', '--parallel', '1', '--threads', '2', '--threads-batch', '2',
+    '--device', 'Vulkan0', '--n-gpu-layers', 'all', '--fit', 'off',
+    '--ctx-size', '4096', '--parallel', '1', '--threads', '2', '--threads-batch', '2',
     '--batch-size', '128', '--ubatch-size', '64', '--no-warmup',
     '--reasoning', 'off', '--temp', '0.1', '--top-k', '50', '--repeat-penalty', '1.1',
     '--no-webui', '--no-slots', '--no-cache-prompt', '--cache-ram', '0',

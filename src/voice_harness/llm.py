@@ -164,39 +164,36 @@ def separate_thinking(texts, on_reasoning):
             yield pending
 
 
+DEFAULT_HISTORY_CHARS = 24 * 1024
+
+
 class ChatClient:
     def __init__(self, profile, key, *, manager=None, post=post_packets, sampling=None,
-                 history_turns=8, history_chars=24 * 1024):
-        if manager is None:
+                 history_chars=DEFAULT_HISTORY_CHARS):
+        if manager is None and post is post_packets:
             from PyQt6.QtNetwork import QNetworkAccessManager
             manager = QNetworkAccessManager()
         self.manager, self.profile, self.key, self.post = manager, profile, key, post
         self.sampling = dict(sampling or {})
         self.label = profile.name
         self.speaker = f"LLM · {profile.name}"
-        self.history = deque(maxlen=history_turns)
+        self.history = deque(maxlen=8)
         self.history_chars = history_chars
 
-    def payload(self, prompt):
+    def send(self, request, stop, *, on_reasoning=None, history_pairs=None):
         profile = self.profile
         history = []
         budget = self.history_chars
-        for user, assistant in reversed(self.history):
-            if budget is not None:
-                budget -= len(user) + len(assistant)
-                if budget < 0:
-                    break
-            history.extend([{"role": "assistant", "content": assistant}, {"role": "user", "content": user}])
+        for user, assistant in reversed(self.history if history_pairs is None else history_pairs):
+            budget -= len(user) + len(assistant)
+            if budget < 0:
+                break
+            history[0:0] = [{"role": "user", "content": user}, {"role": "assistant", "content": assistant}]
         if profile.system_prompt:
-            history.append({"role": "system", "content": profile.system_prompt})
-        history.reverse()
-        history.append({"role": "user", "content": prompt})
-        return {**self.sampling, "model": profile.model, "messages": history, "stream": profile.stream,
-                "temperature": profile.temperature, "max_tokens": profile.max_tokens}
-
-    def send(self, request, stop, *, on_reasoning=None):
-        profile = self.profile
-        payload = self.payload(request.text)
+            history.insert(0, {"role": "system", "content": profile.system_prompt})
+        history.append({"role": "user", "content": request.text})
+        payload = {**self.sampling, "model": profile.model, "messages": history, "stream": profile.stream,
+                   "temperature": profile.temperature, "max_tokens": profile.max_tokens}
         packets = self.post(self.manager, profile.endpoint, self.key, payload, stop,
                             service=profile.name, on_submit=request.on_submit)
         parts = []
@@ -217,11 +214,11 @@ class ChatClient:
                 return
             if not parts:
                 raise VoiceError("The LLM returned no reply text.")
-            self.history.append((request.text, "".join(parts)))
+            if history_pairs is None:
+                self.history.append((request.text, "".join(parts)))
             yield ReplyCompleted()
         except PostRejected as exc:
-            rejected = exc.status in (400, 401, 402, 403, 404, 413, 422, 429)
-            yield ReplyFailed(str(exc), "confirmed" if parts else "not_sent" if rejected else "uncertain")
+            yield ReplyFailed(str(exc), "confirmed" if parts else "not_sent" if exc.not_sent else "uncertain")
         except VoiceError as exc:
             yield ReplyFailed(str(exc), "confirmed" if parts else "uncertain")
         finally:

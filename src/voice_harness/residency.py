@@ -7,7 +7,7 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from .contracts import VoiceError
+from .contracts import ModelCleanupError, VoiceError
 from .events import Event, ModelNotice
 from .resources import working_set
 
@@ -88,7 +88,10 @@ class ModelResidency:
     def _dispose(self, entry, scope, *, measure_release=False):
         pid = getattr(entry.model, "process_id", None)
         before = self.measure(pid) if measure_release else None
-        entry.model.close()
+        try:
+            entry.model.close()
+        except Exception as exc:
+            raise ModelCleanupError("Could not close the local model.", key=entry.key) from exc
         if measure_release:
             after = 0 if pid else self.measure(None)
             with self._lock:

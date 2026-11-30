@@ -15,6 +15,7 @@ form [type=submit] { margin-top: .5rem; }
 input, select, button, audio { box-sizing: border-box; width: 100%; min-height: 2.8rem; }
 input, select, button { border: 1px solid #527179; border-radius: .5rem; padding: .55rem .8rem; font: inherit; }
 input, select { background: #19292e; }
+#code { font-size: 1.6rem; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
 button { background: #a8e2d5; color: #122822; font-weight: 650; }
 button:disabled { opacity: .55; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #edca7d; outline-offset: 2px; }
