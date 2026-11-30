@@ -33,3 +33,4 @@ reviewed: 2026-11-26
 | [ADR-022 Node model discovery and shared GPU admission](022-node-model-discovery.md) | Accepted |
 | [ADR-023 Long-context completion with a managed Strata backend](023-context-and-strata.md) | Accepted |
 | [ADR-024 Host-owned SQLite chat sessions](024-sqlite-chat-sessions.md) | Accepted |
+| [ADR-025 Authorize browser clients with Tailscale Serve identity](025-phone-serve-identity.md) | Accepted |

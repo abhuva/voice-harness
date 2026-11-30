@@ -20,7 +20,6 @@ from voice_harness.harness import Harness, Outcome
 from voice_harness.node_protocol import ModelChoice, ModelDefaults, NodeStatus, Offer, TtsChoice, TtsDefaults, TtsVoice
 from voice_harness.nodes import NodesPanel
 from voice_harness.phone_audio import PhoneAudio
-from voice_harness.phone_pairing import PhonePairing
 from voice_harness.placement import Candidate, Peer
 from voice_harness.presets import Recipe
 from voice_harness.receiver import PlaybackReceiver
@@ -92,7 +91,7 @@ class WindowTests(unittest.TestCase):
     def test_tab_groups_and_phone_link(self):
         window = self.window
         nav = window.navigation
-        phone = window.enable_phone("http://127.0.0.1:8768", PhonePairing())
+        phone = window.enable_phone("http://127.0.0.1:8768")
         gateway = SimpleNamespace(active=None, origin="http://127.0.0.1:8768", receivers=lambda: ())
         presence = SimpleNamespace(refresh=lambda: None, snapshot=lambda: (True, ()))
         nodes = NodesPanel(gateway, lambda: "Local processing", lambda: nav.show_page(phone), presence=presence)
@@ -413,7 +412,7 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(page.status.text(), "Office PC advertises no text completion models.")
 
     def test_phone_uses_desktop_call_slot_with_an_unresolved_delivery(self):
-        self.window.enable_phone("http://127.0.0.1:8768", PhonePairing())
+        self.window.enable_phone("http://127.0.0.1:8768")
         self.state.claim_delivery("prior")
 
         def operation(worker, stop):
@@ -443,25 +442,12 @@ class WindowTests(unittest.TestCase):
         self.wait_for(lambda: self.window.start.isEnabled())
         self.assertTrue(self.window.start.isEnabled())
 
-    def test_phone_pairing_pin_can_be_edited(self):
-        pairing = PhonePairing()
-        origin = "http://127.0.0.1:8768"
-        page = self.window.enable_phone(origin, pairing, show_receiver=False)
-        pin, link = page.findChildren(QLineEdit)
-        apply = page.findChild(QPushButton)
-        original = pairing.pin
-        self.assertEqual(pin.text(), original)
-        self.assertFalse(pin.isReadOnly())
-
-        pin.setText("ABC")
-        apply.click()
-        self.assertEqual(pairing.pin, original)
-        self.assertTrue(link.text().endswith(original))
-
-        pin.setText("0420")
-        apply.click()
-        self.assertEqual(pairing.pin, "0420")
-        self.assertEqual(link.text(), origin + "/#code=0420")
+    def test_phone_tab_shows_a_direct_tailnet_link(self):
+        origin = "https://host.fixture.ts.net"
+        page = self.window.enable_phone(origin, show_receiver=False)
+        link, = page.findChildren(QLineEdit)
+        self.assertTrue(link.isReadOnly())
+        self.assertEqual(link.text(), origin + "/")
 
     def test_nodes_opens_selected_host_playback_in_browser(self):
         peer = {"HostName": "Office PC", "DNSName": "office-pc.example.ts.net.", "Online": True}
@@ -479,7 +465,7 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(panel.open_playback.isEnabled())
 
     def test_phone_playback_destination_is_saved_and_applied_to_new_calls(self):
-        page = self.window.enable_phone("http://127.0.0.1:8768", PhonePairing())
+        page = self.window.enable_phone("http://127.0.0.1:8768")
         output = page.findChild(QComboBox)
         self.assertEqual(output.currentData(), "phone")
         output.setCurrentIndex(output.findData("desktop"))
@@ -500,7 +486,7 @@ class WindowTests(unittest.TestCase):
         gateway = SimpleNamespace(receivers=lambda: () if receiver.closed.is_set() else (receiver,),
                                   receiver=lambda key: receiver if key == ident else None)
         self.window.application.attach_phone(gateway)
-        page = self.window.enable_phone("http://127.0.0.1:8768", PhonePairing())
+        page = self.window.enable_phone("http://127.0.0.1:8768")
         button = next(button for button in page.findChildren(QPushButton) if button.text() == "Open playback receiver")
         with patch("voice_harness.phone_view.QDesktopServices.openUrl", return_value=True) as open_url:
             button.click()

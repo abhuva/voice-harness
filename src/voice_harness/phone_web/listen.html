@@ -12,13 +12,11 @@
   <main>
     <header>
       <h1>Voice Harness playback</h1>
-      <p id="status" role="status">Pair this device to play replies on its speakers.</p>
+      <p id="status" role="status">Connect this device to play replies on its speakers.</p>
     </header>
     <form id="connect">
       <label for="name">Device name</label>
       <input id="name" maxlength="48" required>
-      <label for="code">Pairing PIN from the host's Phone tab</label>
-      <input id="code" type="text" inputmode="numeric" autocomplete="off" required>
       <button id="start" type="submit">Connect playback</button>
     </form>
     <button id="stop" type="button" hidden>Disconnect playback</button>

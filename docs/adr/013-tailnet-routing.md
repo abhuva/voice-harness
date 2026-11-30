@@ -1,5 +1,7 @@
 # ADR-013 Tailnet presence and routed reply playback
 
+See [ADR-025](025-phone-serve-identity.md) for current gateway authorization.
+
 ## Decision
 
 Voice Harness reads presence from the local Tailscale client. The host overlays

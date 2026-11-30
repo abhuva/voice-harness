@@ -744,8 +744,8 @@ phone call connects. The network's displayed online state comes from Tailscale.
 1. On the laptop, open **Network → Nodes**, select the work PC, and click **Open playback
    receiver**. The host's **Network → Phone** page also has the button and a copyable link
    ending in `/listen` for devices without the desktop app.
-2. Enter a device name, such as **Laptop**, and the PIN from the host's
-   **Network → Phone** page. Click **Connect playback** and keep that browser page open.
+2. Enter a device name, such as **Laptop**. Click **Connect playback** and keep
+   that browser page open. Access uses the device’s signed-in Tailscale user.
 3. On the host, select that device under **Play phone call replies on**. Start
    the call from the phone. The phone records, the host processes the call,
    and the receiver plays the reply through its own default audio output.
@@ -754,7 +754,7 @@ If the receiver disconnects, the call stops. Reconnect the receiver or select
 another output before starting a new call. In hands-free mode with remote playback,
 wait for the reply to finish before speaking.
 
-The offline fixture pairs a receiver, sends a synthetic phone utterance, checks
+The offline fixture connects a receiver, sends a synthetic phone utterance, checks
 that reply PCM arrives only at the receiver, and verifies cancellation on
 disconnect. Physical acceptance uses a phone and laptop on the tailnet, with
 the **Nodes** tab showing their connection state and the selected receiver playing a reply
@@ -771,10 +771,8 @@ during an approved disposable conversation.
    [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 4. Restart Voice Harness from a regular PowerShell window with
    `.\scripts\start.ps1 -Phone -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'`.
-   Open the URL shown under **Network → Phone**, or open the plain HTTPS
-   address and enter the six-digit **Pairing PIN** shown there. To choose your
-   own, enter 4 to 8 digits in the laptop’s **Phone** tab and click **Set pairing PIN**.
-   The pairing link updates immediately. Restarting Voice Harness generates a new PIN.
+   Open the URL shown under **Network → Phone** on a device signed in to
+   Tailscale with access to that Serve address.
 5. Tap **Load saved sessions** to choose from the host’s 100 most recently
    active sessions, or leave **Laptop’s selected session** selected. The phone
    shows a bounded page of recent messages after the call starts. Choose a
@@ -782,6 +780,12 @@ during an approved disposable conversation.
    **Push to talk**, hold the talk button and release to submit. In
    **Hands-free · WebRTC**, speak and pause as you would at the laptop.
    Use **End call** when finished.
+
+Restrict access to the Serve address to the users or devices that should be able
+to open saved sessions, start calls, and connect playback receivers. The gateway
+trusts the login supplied by private Tailscale Serve over the loopback proxy.
+Use a user-owned device for this connection. Funnel traffic and tagged devices
+lack the user login required by the gateway. [Tailscale Serve identity](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
 
 During a call the fixed bar shows elapsed time, the current stage and any
 delivery issue. Tap the issue for details. The conversation panel scrolls
@@ -817,7 +821,7 @@ uses the phone browser's echo cancellation. Tap **Enable reply audio** if the
 browser asks you to start playback. The laptop preserves unresolved send
 claims when the connection drops and displays them for review on the desktop.
 For a same-laptop test, launch with `-Phone` and open the loopback address in
-the **Phone** tab.
+the **Phone** tab directly from that PC.
 
 ### Host phone calls without opening the desktop
 
@@ -829,8 +833,8 @@ Tailscale Serve running, start the same application in a console.
 .\scripts\start.ps1 -Phone -Headless -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'
 ```
 
-Open the printed address on the phone and enter the pairing PIN shown in the
-console. Both launch modes use the same session database, call slot, local state, and speech
+Open the printed address on the phone while signed in to Tailscale.
+Both launch modes use the same session database, call slot, local state, and speech
 bundle locks. Press **Ctrl+C** in the host console to stop the service and wait
 for active work to settle. Use the desktop to reconcile unconfirmed turns
 after checking the provider.
@@ -961,10 +965,11 @@ On 2026-11-29, the Office worker returned `OK` from `lfm3-local` and
 expected heading from a separate synthetic one-file snapshot.
 
 After phone runtime setup, run `.\scripts\test.ps1 -Pattern test_phone.py`.
-The fixture checks pairing, a single phone session, push-to-talk release, and
+The fixture checks the Serve login and browser origin, a single phone call, push-to-talk release, and
 bidirectional WebRTC audio through a synthetic recognizer, connector, and
 synthesizer. It also checks that disconnect releases the call and that listing
-saved sessions requires the pairing PIN.
+saved sessions requires an authenticated connection. Replay requires the
+call’s login and replay key.
 
 Run `.\scripts\test.ps1 -Pattern test_application.py` to exercise desktop
 and phone calls through the shared controller without creating a window. The

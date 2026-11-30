@@ -15,7 +15,6 @@ from aiohttp import WSMsgType, web
 
 from .contracts import VoiceError
 from .phone_audio import OUTPUT_RATE, PhoneAudio
-from .phone_pairing import PhonePairing
 from .phone_rtc import PhonePeer
 from .receiver import PlaybackReceiver, receiver_id
 
@@ -47,14 +46,28 @@ def client_address(request):
         return None
 
 
+def authenticated_login(request, origin):
+    if request.remote != "127.0.0.1":
+        raise web.HTTPForbidden()
+    logins = request.headers.getall("Tailscale-User-Login", [])
+    if origin.startswith("https://"):
+        # Private Tailscale Serve replaces client-supplied identity headers. The server binds to loopback.
+        if len(logins) != 1 or not logins[0].strip():
+            raise web.HTTPForbidden()
+        return logins[0].strip()
+    if logins or any(name in request.headers for name in ("Forwarded", "X-Forwarded-For")):
+        raise web.HTTPForbidden()
+    return None
+
+
 class PhoneGateway:
     def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None):
         self.origin = origin
         self.ice_address = ice_address
         self.start_call, self.stop_call = start_call, stop_call
         self.sessions = sessions
-        self.pairing = PhonePairing()
         self.active = None
+        self.active_login = None
         self.sockets = set()
         self._receivers = {}
         self._receivers_lock = Lock()
@@ -92,9 +105,10 @@ class PhoneGateway:
         await asyncio.gather(*(socket.close(code=1001) for socket in tuple(self.sockets)))
 
     async def replay(self, request):
+        login = authenticated_login(request, self.origin)
         audio = self.active
         auth = request.headers.get("Authorization", "").encode("utf-8")
-        if (audio is None or audio.closed.is_set() or audio.finished.is_set()
+        if (audio is None or login != self.active_login or audio.closed.is_set() or audio.finished.is_set()
                 or not compare_digest(auth, ("Bearer " + audio.replay_key).encode("ascii"))):
             raise web.HTTPForbidden()
         clip = audio.replay(request.match_info["id"])
@@ -107,6 +121,7 @@ class PhoneGateway:
     async def handle(self, request):
         if request.headers.get("Origin") != self.origin:
             raise web.HTTPForbidden()
+        login = authenticated_login(request, self.origin)
         if len(self.sockets) >= MAX_SOCKETS:
             raise web.HTTPServiceUnavailable()
         socket = web.WebSocketResponse(heartbeat=12, max_msg_size=64 * 1024, compress=False)
@@ -117,16 +132,13 @@ class PhoneGateway:
             await socket.prepare(request)
             connect = action(await socket.receive(timeout=8))
             if connect.get("type") == "receiver":
-                self.pairing.verify(connect.get("code"))
                 await self.listen(socket, connect, client_address(request))
                 return socket
             if connect.get("type") == "sessions" and self.sessions is not None:
-                self.pairing.verify(connect.get("code"))
                 await socket.send_json({"type": "sessions", "items": self.sessions()})
                 return socket
             if connect.get("type") != "call":
                 return socket
-            self.pairing.verify(connect.get("code"))
             session_id = connect.get("session")
             if session_id is not None and (self.sessions is None or not isinstance(session_id, str)
                                            or not re.fullmatch("[a-f0-9]{32}", session_id)):
@@ -137,6 +149,7 @@ class PhoneGateway:
             if self.active is not None:
                 raise VoiceError("Another phone call is already active.")
             self.active = audio = PhoneAudio(mode, client_address(request))
+            self.active_login = login
             if mode == "rtc":
                 offer = connect.get("offer")
                 if not isinstance(offer, str):
@@ -188,6 +201,7 @@ class PhoneGateway:
                 await peer.close()
             if self.active is audio:
                 self.active = None
+                self.active_login = None
             self.sockets.discard(socket)
             if socket.prepared:
                 await socket.close()

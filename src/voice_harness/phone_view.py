@@ -1,8 +1,8 @@
-"""Show pairing information and edit the saved phone playback destination."""
+"""Show phone and receiver links and edit the saved playback destination."""
 
 from socket import gethostname
 
-from PyQt6.QtCore import Qt, QTimer, QUrl
+from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QWidget
 
@@ -10,27 +10,14 @@ from .contracts import VoiceError
 
 
 class PhoneControls(QWidget):
-    def __init__(self, application, origin, pairing, *, show_receiver):
+    def __init__(self, application, origin, *, show_receiver):
         super().__init__()
         self.application = application
-        self.origin = origin
-        self.pairing = pairing
         form = QFormLayout(self)
-        self.pin = QLineEdit(pairing.pin)
-        self.pin.setMaxLength(8)
-        self.pin.setInputMethodHints(Qt.InputMethodHint.ImhDigitsOnly)
-        font = self.pin.font()
-        font.setPointSize(24)
-        self.pin.setFont(font)
-        form.addRow("Pairing &PIN", self.pin)
-        save_pin = QPushButton("Set pairing PIN")
-        form.addRow(save_pin)
-        self.notice = QLabel("Use 4 to 8 digits.")
-        self.notice.setAccessibleName("Pairing PIN status")
-        form.addRow(self.notice)
-        self.link = QLineEdit(f"{origin}/#code={pairing.pin}")
+        self.link = QLineEdit(f"{origin}/")
         self.link.setReadOnly(True)
-        form.addRow("Phone pairing &link", self.link)
+        form.addRow("Phone &link", self.link)
+        form.addRow("Access", QLabel("Tailscale Serve" if origin.startswith("https://") else "This PC only"))
         form.addRow("Microphone", QLabel("Phone browser"))
         form.addRow("Processing", QLabel(f"{gethostname()} (this PC)"))
         if show_receiver:
@@ -52,10 +39,6 @@ class PhoneControls(QWidget):
             refresh = QTimer(self, interval=1000)
             refresh.timeout.connect(self.refresh_outputs)
             refresh.start()
-
-        self.pin.textEdited.connect(lambda _: self.notice.setText("Click Set pairing PIN to apply."))
-        self.pin.returnPressed.connect(self.save_pin)
-        save_pin.clicked.connect(self.save_pin)
 
     def refresh_outputs(self):
         output = self.output
@@ -85,13 +68,3 @@ class PhoneControls(QWidget):
             self.output_status.setText("Could not save the phone playback destination.")
         else:
             self.output_status.setText("Saved for the next phone call.")
-
-    def save_pin(self):
-        try:
-            self.pairing.set_pin(self.pin.text().strip())
-        except VoiceError as exc:
-            self.notice.setText(str(exc))
-            return
-        self.pin.setText(self.pairing.pin)
-        self.link.setText(f"{self.origin}/#code={self.pairing.pin}")
-        self.notice.setText("Pairing PIN set.")

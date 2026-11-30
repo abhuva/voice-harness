@@ -18,9 +18,8 @@ from .settings import Settings
 from .state import State
 
 
-def headless_loop(app, application, origin, pairing):
+def headless_loop(app, application, origin):
     print(f"Phone gateway: {origin}", flush=True)
-    print(f"Pairing PIN for this launch: {pairing.pin}", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     timer = QTimer(interval=100)
 
@@ -97,7 +96,7 @@ def main():
             application.attach_phone(phone.gateway)
             phone.start()
         if args.headless:
-            return headless_loop(app, application, origin, phone.gateway.pairing)
+            return headless_loop(app, application, origin)
 
         from .nodes import NodesPanel
         from .presets import TTS_MODELS
@@ -105,7 +104,7 @@ def main():
         from .window import Window
 
         window = Window(application)
-        phone_page = window.enable_phone(origin, phone.gateway.pairing) if phone is not None else None
+        phone_page = window.enable_phone(origin) if phone is not None else None
         nodes = NodesPanel(
             phone.gateway if phone else None,
             lambda: (f"Call processing, local playback · {STT_MODELS[application.call_input.model]}"

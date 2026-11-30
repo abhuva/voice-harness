@@ -42,7 +42,7 @@ audio. Desktop and phone calls share that slot and the turn sequence.
 | `reply.py`, `segments.py` | Coordinate typed reply events and bounded synthesis segments. |
 | `synthesis.py`, `engine.py` | Prepare Pocket TTS or Silencio-2, manage the resident child and return sample-rate-tagged PCM. The Pocket CPU path uses the native engine. CUDA Pocket and CPU or CUDA Silencio use the Python worker. |
 | `speaker.py`, `playback.py` | Connect synthesis and output with one segment rendering ahead. The playback adapter owns tuning, levels, drain, and device teardown for local audio. |
-| `phone_server.py`, `phone_audio.py`, `phone_rtc.py`, `receiver.py` | Pair clients and adapt push-to-talk PCM or WebRTC to the call's audio contracts. A paired receiver can play replies separately from the microphone. |
+| `phone_server.py`, `phone_audio.py`, `phone_rtc.py`, `receiver.py` | Authorize browser clients at the loopback gateway and adapt push-to-talk PCM or WebRTC to the call's audio contracts. A connected receiver can play replies separately from the microphone. |
 | `tailnet.py`, `nodes.py` | Read Tailscale presence without widgets. The Nodes view displays connected phones, playback endpoints, and approved worker capabilities. |
 | `voice_controls.py`, `voice_jobs.py` | Collect local TTS selections and recipes. Submit import, clone and preview operations through the foreground gate and deliver their progress and saved preset IDs. |
 | `recordings.py`, `cloning.py`, `encoder.py`, `presets.py` | Prepare bounded local references, export with the native Pocket TTS process, and publish and resolve model-compatible voice profiles. |

@@ -67,7 +67,7 @@ choices and let authorized clients edit its defaults.
 samples from three-message windows. See [monitoring and Jevos](docs/operations.md#monitoring-and-jevos)
 and [model routing](docs/operations.md#model-routing).
 
-Open the optional **Network → Phone** page to pair a browser on your Tailscale network.
+Open the optional **Network → Phone** page for the private Tailscale Serve link.
 The phone can use **Push to talk** or **Hands-free · WebRTC**. The laptop hosts
 the gateway and coordinates the call. Approved workers process SST or TTS when
 those workloads are routed to them. The gateway also has a console launch mode.

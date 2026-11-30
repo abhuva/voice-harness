@@ -353,8 +353,8 @@ class Window(QWidget):
         self.navigation.show_page(self.chat_page)
         self.sessions.text.setFocus()
 
-    def enable_phone(self, origin, pairing, *, show_receiver=True):
-        page = PhoneControls(self.application, origin, pairing, show_receiver=show_receiver)
+    def enable_phone(self, origin, *, show_receiver=True):
+        page = PhoneControls(self.application, origin, show_receiver=show_receiver)
         self.navigation.add_page("Network", "Phone", page)
         return page
 

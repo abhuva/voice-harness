@@ -3,7 +3,6 @@ const form = byId("connect");
 const start = byId("start");
 const stop = byId("stop");
 const deviceName = byId("name");
-const code = byId("code");
 const status = byId("status");
 let ident = crypto.randomUUID();
 let current = null;
@@ -13,7 +12,7 @@ try {
   localStorage.setItem("voice-harness-receiver-id", ident);
   deviceName.value = localStorage.getItem("voice-harness-receiver-name") || "";
 } catch {
-  // Pairing also works when browser storage is disabled.
+  // Playback can connect without browser storage.
 }
 
 function disconnect(receiver, message) {
@@ -43,7 +42,7 @@ form.addEventListener("submit", async (event) => {
     receiver.socket = socket;
     socket.binaryType = "arraybuffer";
     socket.onopen = () => socket.send(JSON.stringify({
-      type: "receiver", code: code.value.trim(), id: ident, name: deviceName.value.trim(),
+      type: "receiver", id: ident, name: deviceName.value.trim(),
     }));
     socket.onmessage = ({ data }) => {
       if (current !== receiver) return;
@@ -54,7 +53,6 @@ form.addEventListener("submit", async (event) => {
       const message = JSON.parse(data);
       if (message.type === "ready") {
         try { localStorage.setItem("voice-harness-receiver-name", deviceName.value.trim()); } catch {}
-        code.value = "";
         form.hidden = true;
         stop.hidden = false;
         status.textContent = "Playback ready. Select this device in Voice Harness on the host.";

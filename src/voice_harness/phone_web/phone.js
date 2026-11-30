@@ -13,12 +13,6 @@ const issue = byId("issue");
 const issueDetail = byId("issue-detail");
 let current = null;
 
-const codeFromLink = new URLSearchParams(location.hash.slice(1)).get("code");
-if (codeFromLink) {
-  byId("code").value = codeFromLink;
-  history.replaceState(null, "", location.pathname);
-}
-
 function signal(call, type, values = {}) {
   if (call.socket?.readyState === WebSocket.OPEN) call.socket.send(JSON.stringify({ type, ...values }));
 }
@@ -289,7 +283,7 @@ function wsConnect(call, offer) {
   call.socket = socket;
   socket.binaryType = "arraybuffer";
   socket.onopen = () => signal(call, "call", {
-    code: byId("code").value.trim(), mode: call.mode, offer, session: call.session,
+    mode: call.mode, offer, session: call.session,
   });
   socket.onmessage = ({ data }) => receive(call, data).catch(() => end(call, "Phone audio could not be connected."));
   socket.onclose = () => end(call, "Disconnected from the laptop.");
@@ -298,15 +292,7 @@ function wsConnect(call, offer) {
 
 const sessionPicker = byId("saved-session");
 const loadSessions = byId("load-sessions");
-const pin = byId("code");
-pin.addEventListener("input", () => {
-  sessionPicker.length = 1;
-  sessionPicker.value = "";
-});
-
 loadSessions.addEventListener("click", () => {
-  if (!pin.reportValidity()) return;
-  const code = pin.value.trim();
   const socket = new WebSocket(new URL("/session", location.origin.replace(/^http/, "ws")));
   loadSessions.disabled = true;
   status.textContent = "Loading sessions";
@@ -314,9 +300,8 @@ loadSessions.addEventListener("click", () => {
     status.textContent = "Loading sessions timed out.";
     socket.close();
   }, 8000);
-  socket.onopen = () => socket.send(JSON.stringify({ type: "sessions", code }));
+  socket.onopen = () => socket.send(JSON.stringify({ type: "sessions" }));
   socket.onmessage = ({ data }) => {
-    if (code !== pin.value.trim()) return;
     const message = JSON.parse(data);
     if (message.type === "sessions") {
       const previous = sessionPicker.value;
@@ -330,7 +315,7 @@ loadSessions.addEventListener("click", () => {
       status.textContent = message.text;
     }
   };
-  socket.onerror = () => { status.textContent = "Could not load sessions from the laptop."; };
+  socket.onerror = () => { status.textContent = "Could not load sessions. Check Tailscale access and the laptop."; };
   socket.onclose = () => {
     clearTimeout(timer);
     loadSessions.disabled = false;

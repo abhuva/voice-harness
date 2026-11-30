@@ -11,9 +11,8 @@ import unittest
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
-from voice_harness.phone_pairing import PhonePairing
 from voice_harness.speaker import SynthesizedSpeech
 from voice_harness.state import State
 from voice_harness.synthesis import PCM
@@ -21,35 +20,18 @@ from voice_harness.synthesis import PCM
 
 PHONE_MODULES = all(find_spec(name) for name in ("aiohttp", "aiortc"))
 if PHONE_MODULES:
-    from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType
+    from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType, web
     from aiohttp.test_utils import TestServer
     from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from aiortc.sdp import SessionDescription
 
     from voice_harness.phone_rtc import ReplyTrack, local_ipv4
-    from voice_harness.phone_server import PhoneGateway
+    from voice_harness.phone_server import PhoneGateway, authenticated_login
 
 
 ORIGIN = "http://127.0.0.1:8768"
-
-
-class PhonePairingTests(unittest.TestCase):
-    def test_short_pins_require_rate_limited_pairing(self):
-        now = 0
-        pairing = PhonePairing(clock=lambda: now)
-        self.assertRegex(pairing.pin, r"^[0-9]{6}$")
-        pairing.set_pin("0042")
-        for _ in range(5):
-            with self.assertRaisesRegex(VoiceError, "Check the pairing PIN"):
-                pairing.verify("123")
-        with self.assertRaisesRegex(VoiceError, "Too many"):
-            pairing.verify("0042")
-        now = 60
-        pairing.verify("0042")
-        pairing.set_pin("7890")
-        with self.assertRaises(VoiceError):
-            pairing.verify("0042")
-        pairing.verify("7890")
+TAILNET_ORIGIN = "https://host.fixture.ts.net"
+IDENTITY = {"Tailscale-User-Login": "operator@example.invalid"}
 
 
 @unittest.skipUnless(PHONE_MODULES, "requires scripts/setup-phone.ps1")
@@ -111,9 +93,10 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         yield ReplyCompleted()
 
     async def connect(self, mode, **data):
-        ws = await self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN)
+        headers = IDENTITY if self.gateway.origin == TAILNET_ORIGIN else {}
+        ws = await self.client.ws_connect(self.server.make_url("/session"), origin=self.gateway.origin, headers=headers)
         self.addAsyncCleanup(ws.close)
-        await ws.send_json({"type": "call", "code": self.gateway.pairing.pin, "mode": mode, **data})
+        await ws.send_json({"type": "call", "mode": mode, **data})
         return ws
 
     async def until(self, ws, kind):
@@ -126,19 +109,18 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
                     self.fail(body["text"])
         self.fail(message)
 
-    async def test_origin_pairing_and_one_session_are_enforced(self):
+    async def test_loopback_requires_direct_access_and_the_configured_origin(self):
         async with self.client.get(self.server.make_url("/")) as page:
             self.assertEqual(page.status, 200)
             self.assertIn("Hands-free", await page.text())
-            self.assertIn('inputmode="numeric"', await page.text())
-            self.assertNotIn(self.gateway.pairing.pin, await page.text())
+            self.assertNotIn('id="code"', await page.text())
         with self.assertRaises(WSServerHandshakeError) as exc:
             await self.client.ws_connect(self.server.make_url("/session"), origin="https://example.invalid")
         self.assertEqual(exc.exception.status, 403)
-        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
-            await socket.send_json({"type": "call", "mode": "ptt", "code": "bad"})
-            result = await socket.receive_json(timeout=3)
-            self.assertEqual(result["type"], "ended")
+        for headers in (IDENTITY, {"X-Forwarded-For": "100.64.1.9"}, {"Forwarded": "for=100.64.1.9"}):
+            with self.assertRaises(WSServerHandshakeError) as exc:
+                await self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN, headers=headers)
+            self.assertEqual(exc.exception.status, 403)
         self.assertEqual(self.calls, [])
         first = await self.connect("ptt")
         await self.until(first, "ready")
@@ -147,15 +129,19 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("already active", refused["text"])
         self.assertEqual(len(self.calls), 1)
 
-    async def test_custom_pin_takes_effect_for_the_next_connection(self):
-        previous = self.gateway.pairing.pin
-        self.gateway.pairing.set_pin("0971")
-        rejected = await self.connect("ptt", code=previous)
-        self.assertIn("Check the pairing PIN", (await rejected.receive_json(timeout=3))["text"])
-        socket = await self.connect("ptt", code="0971")
+    async def test_https_requires_one_identity_from_the_local_proxy(self):
+        self.gateway.origin = TAILNET_ORIGIN
+        with self.assertRaises(web.HTTPForbidden):
+            authenticated_login(SimpleNamespace(remote="100.64.1.9", headers=IDENTITY), TAILNET_ORIGIN)
+        for headers in ({}, {"Tailscale-User-Login": " "}, [*IDENTITY.items(), *IDENTITY.items()]):
+            with self.assertRaises(WSServerHandshakeError) as exc:
+                await self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN, headers=headers)
+            self.assertEqual(exc.exception.status, 403)
+        socket = await self.connect("ptt")
         await self.until(socket, "ready")
 
-    async def test_saved_sessions_require_pairing_and_select_the_voice_conversation(self):
+    async def test_saved_sessions_require_identity_and_select_the_voice_conversation(self):
+        self.gateway.origin = TAILNET_ORIGIN
         ident = "4cf51edb27ff4ae9a72fc700105d947b"
         rows = [{"id": ident, "title": "<b>Synthetic session</b>"}]
         selected = []
@@ -166,11 +152,12 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             phone.finish("Fixture ended.")
 
         self.gateway.start_call = start
-        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
-            await socket.send_json({"type": "sessions", "code": "bad"})
-            self.assertEqual((await socket.receive_json(timeout=3))["type"], "ended")
-        async with self.client.ws_connect(self.server.make_url("/session"), origin=ORIGIN) as socket:
-            await socket.send_json({"type": "sessions", "code": self.gateway.pairing.pin})
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN)
+        self.assertEqual(exc.exception.status, 403)
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN,
+                                          headers=IDENTITY) as socket:
+            await socket.send_json({"type": "sessions"})
             self.assertEqual(await socket.receive_json(timeout=3), {"type": "sessions", "items": rows})
         call = await self.connect("ptt", session=ident)
         async with asyncio.timeout(3):
@@ -179,6 +166,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(selected, [ident])
 
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
+        self.gateway.origin = TAILNET_ORIGIN
         ws = await self.connect("ptt")
         ready = await self.until(ws, "ready")
         await ws.send_json({"type": "press"})
@@ -201,9 +189,11 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
                 if event.type == WSMsgType.TEXT and event.json()["type"] == "replay_available":
                     replay_url = self.server.make_url("/replay/" + event.json()["id"])
                     break
-        async with self.client.get(replay_url) as response:
-            self.assertEqual(response.status, 403)
-        headers = {"Authorization": "Bearer " + ready["replay_key"]}
+        token = {"Authorization": "Bearer " + ready["replay_key"]}
+        for denied in (IDENTITY, token, {**token, "Tailscale-User-Login": "other@example.invalid"}):
+            async with self.client.get(replay_url, headers=denied) as response:
+                self.assertEqual(response.status, 403)
+        headers = {**token, **IDENTITY}
         async with self.client.get(replay_url, headers=headers) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.content_type, "audio/wav")
@@ -266,18 +256,19 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((await socket.receive(timeout=3)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
         await self.join_call(phone, thread)
 
-    async def test_paired_receiver_gets_reply_pcm_and_stops_call_on_disconnect(self):
+    async def test_authenticated_receiver_gets_reply_pcm_and_stops_call_on_disconnect(self):
+        self.gateway.origin = TAILNET_ORIGIN
         ident = str(uuid4())
         url = self.server.make_url("/session")
         request = {"type": "receiver", "id": ident, "name": "Laptop"}
-        async with self.client.ws_connect(url, origin=ORIGIN) as denied:
-            await denied.send_json({**request, "code": "invalid"})
-            self.assertEqual((await denied.receive_json(timeout=3))["type"], "ended")
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(url, origin=TAILNET_ORIGIN)
+        self.assertEqual(exc.exception.status, 403)
         self.assertEqual(self.gateway.receivers(), ())
 
-        async with self.client.ws_connect(url, origin=ORIGIN,
-                                          headers={"X-Forwarded-For": "192.0.2.8, 100.64.1.9"}) as receiver:
-            await receiver.send_json({**request, "code": self.gateway.pairing.pin})
+        async with self.client.ws_connect(url, origin=TAILNET_ORIGIN,
+                                          headers={**IDENTITY, "X-Forwarded-For": "192.0.2.8, 100.64.1.9"}) as receiver:
+            await receiver.send_json(request)
             await self.until(receiver, "ready")
             self.receiver = self.gateway.receiver(ident)
             self.assertEqual(self.receiver.address, "100.64.1.9")
