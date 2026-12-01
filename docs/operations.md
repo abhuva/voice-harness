@@ -528,8 +528,9 @@ Python package, install `voice-harness[monitor]` and run
 `voice-harness-monitor --root <installation>` from that environment.
 To start the headless host, open `Start Monitor.bat` and click the red
 **Stopped** status in the top bar. The status shows **Starting…** until
-Monitor connects. To stop the host, click the green **Connected** status and
-choose **Yes**. This requests graceful shutdown and cancels active work.
+Monitor connects. To stop a headless host, click the green **Connected**
+status and choose **Yes**. This requests graceful shutdown and cancels active
+work. For a host running in the old desktop, close the old desktop window.
 If the host fails to connect within 30 seconds, Monitor cleans up the startup
 and lets you retry by clicking **Start failed**.
 You can also run `.\scripts\start.ps1 -Headless` in a separate terminal.

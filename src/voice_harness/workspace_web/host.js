@@ -43,7 +43,8 @@ export function bindHostControl(store) {
     action = view.action;
     show(button, view);
     if (dialog.open && action !== "stop") dialog.close();
-    const message = commandError || (state.host?.state === "failed" ? state.host.message ?? "" : "");
+    const message = commandError || (state.host?.state === "failed" ? state.host.message ?? "" :
+      view.label === "Connecting…" && state.snapshot ? view.detail : "");
     if (feedback.textContent !== message) feedback.textContent = message;
     feedback.hidden = !message;
   }

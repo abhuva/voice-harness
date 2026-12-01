@@ -422,6 +422,14 @@ class WorkspaceTests(unittest.TestCase):
         javascript("document.querySelector('#stop-harness button[value=no]').click(); true")
         wait_for("!document.querySelector('#stop-harness').open")
         self.assertNotIn(("stop_host", None), self.monitor.commands)
+        snapshot = self.monitor.snapshot
+        self.monitor.snapshot = None
+        wait_for("document.querySelector('#connection span').textContent === 'Connecting…'"
+                 " && !document.querySelector('#host-control-error').hidden"
+                 " && document.querySelector('#host-control-error').textContent === 'Waiting for runtime observations.'")
+        self.monitor.snapshot = snapshot
+        wait_for("document.querySelector('#connection').dataset.state === 'online'"
+                 " && document.querySelector('#host-control-error').hidden")
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#voice-launchers button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
@@ -538,6 +546,23 @@ class WorkspaceTests(unittest.TestCase):
                 .find(button => button.textContent === 'Default').click(); true""")
         wait_for("document.querySelector('#workspace-name span').textContent === 'Default'")
         self.assertFalse(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
+        self.assertTrue(open_panel("Diagnostics"))
+        revision = self.request("GET", endpoint)[1]["revision"]
+        self.assertEqual(self.request("PUT", endpoint, {"revision": revision, "save_map": board})[0], 200)
+        save_current = ("document.querySelector('#workspace-name').click();"
+                        "document.querySelector('#save-current-workspace').click(); true")
+        javascript(save_current)
+        wait_for("document.querySelector('#workspace-save-status').textContent.includes('Saved workspaces reloaded')")
+        self.assertTrue(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
+        self.assertIsNone(self.request("GET", endpoint)[1]["layout"])
+        self.assertEqual(self.request("PUT", endpoint, {
+            "revision": revision + 1, "name": "Other window", "layout": layout,
+        })[0], 200)
+        javascript(save_current)
+        wait_for("document.querySelector('#workspace-name span').textContent === 'Other window'")
+        self.assertFalse(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
+        javascript(save_current)
+        wait_for("document.querySelector('#workspace-save-status').textContent === 'Workspace saved.'")
         self.assertEqual(page.url(), QUrl(self.server.origin + "/"))
         self.assertTrue(window.profile.isOffTheRecord())
         self.assertFalse(page.acceptNavigationRequest(QUrl("https://example.test/"), None, True))

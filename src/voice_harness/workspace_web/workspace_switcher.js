@@ -68,6 +68,20 @@ export function workspaceSwitcher(request, state, { capture, captureMap, restore
       report(feedback, confirmation);
       return true;
     } catch (failure) {
+      if (!restoring && failure.status === 409 && failure.message.includes("changed in another window")) {
+        report(message, "Reloading saved workspaces…");
+        try {
+          const refreshed = await request("/api/workspaces");
+          const activeChanged = refreshed.active !== state.active;
+          if (activeChanged) restore(refreshed.layout);
+          state = refreshed;
+          report(message, activeChanged ? `Switched to ${state.active}. Review the layout before retrying.` :
+            "Saved workspaces reloaded. You can try again.", true);
+          return false;
+        } catch {
+          // Keep the original conflict message if the saved state could not be restored.
+        }
+      }
       report(message, restoring ? "Could not display this workspace. Choose another or reopen Monitor." :
         failure.message || "Could not update the workspace.", true);
       return false;
