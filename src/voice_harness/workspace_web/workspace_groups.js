@@ -26,7 +26,6 @@ export function workspaceGroups(types, initial, theme) {
   indicator.setAttribute("aria-hidden", "true");
   document.body.append(indicator);
   let outer;
-  let changed = () => {};
 
   function clearDrop() {
     indicator.hidden = true;
@@ -115,10 +114,8 @@ export function workspaceGroups(types, initial, theme) {
         saved.set(view.id, layout);
         hint.hidden = !!layout.root || !!layout.floating.length;
         feedback.textContent = "";
-        changed();
       }
       entry.workspace.on("change", record);
-      entry.workspace.on("navigate", record);
       entry.workspace.element.addEventListener("keydown", event => {
         if (event.key === "Escape" && !event.defaultPrevented && !entry.workspace.navigation.framed &&
             outer?.workspace.navigation.framed === view.panelId) {
@@ -156,9 +153,8 @@ export function workspaceGroups(types, initial, theme) {
 
   return {
     type: groupType,
-    attach(workspace, onChange) {
+    attach(workspace) {
       outer = { workspace };
-      changed = onChange;
       roots.set(workspace.element, outer);
       workspace.update({
         ...dragOptions(outer),

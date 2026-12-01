@@ -34,10 +34,15 @@ Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` an
 
 ## Desktop window
 
-Use the standard Windows controls to resize or maximize Monitor. Open a
-panel from the workspace menu. The docked layout, named groups, and theme
-are saved across launches. Use the workspace name in the bottom status bar
-to save or switch [named layouts](#named-workspaces).
+Use the standard Windows controls to resize or maximize Monitor. Click the
+sidebar button at the top left to show or hide the panel launcher. The
+sidebar runs from the top bar to the status bar and the workspace resizes
+beside it. Click a group heading to expand or collapse it. Click an item to
+open or focus its panel. The sidebar stays open while you work.
+
+Use the workspace name in the bottom status bar to save or switch
+[named layouts](#named-workspaces). The sidebar keeps its current state
+when you switch layouts.
 Monitor updates live readings in place so polling preserves the focused
 control and visible panel.
 
@@ -46,7 +51,9 @@ control and visible panel.
 | Chat | Sessions, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
-| Main menu | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
+| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
+| UI | Monitor Settings, Color Themes |
+| Workspace | New group, Overview, Reset layout |
 
 **Chat → Sessions** contains the conversation and call controls. Your turns
 are on the right, and replies and system messages are on the left. Use **Older
@@ -55,7 +62,7 @@ Message bodies display Markdown headings, bold, italics, lists, quotes, and
 code. Raw HTML is displayed as text.
 Open **dB Meters** for microphone and output levels, **Profile** to select a
 session or edit its profiles, and **Sound Control** for playback settings.
-Open **JevOS** from the workspace menu to see the score heatmap.
+Open **Monitor → JevOS** to see the score heatmap.
 
 ## Hermes chat
 
@@ -540,14 +547,15 @@ See [ADR-029](adr/029-standalone-monitor.md) and
 [ADR-030](adr/030-trellis-workspace.md), and
 [ADR-031](adr/031-embedded-monitor-window.md).
 
-Choose **Dark** or **Light** in the top bar. Open the workspace menu there
-to launch any view, open **Overview**, or **Reset layout**. Overview returns
+Click the current theme in the top bar to cycle your selected palettes.
+Use **UI → Color Themes** to manage the cycle. Use the sidebar's **Workspace**
+group for **Overview** or **Reset layout**. Overview returns
 to the full arrangement and lists open windows and groups you can jump to.
 Drag a tab to dock, stack, or float it. Double-click a panel's tab bar to
 focus it, or press **Esc** to step outward. Views show fewer details as
 their visible size shrinks. Use **Focus view** on a compact view to expand it.
 
-Choose **New group** from the workspace menu and give it a name. Drag an
+Choose **Workspace → New group** in the sidebar and give it a name. Drag an
 existing panel by its tab bar into the empty group. Drop later panels at an
 edge to split the space or on an inner tab bar to stack them. Resize and
 rearrange the group's panels independently. Use **Jump to group** to focus it,
@@ -558,21 +566,64 @@ outer workspace** target at the top. **Ungroup** in Overview moves the group's
 layout back into the outer workspace. Moving a panel across the group boundary
 reopens its views in the destination, so save pending settings edits before
 moving it. **Reset layout** restores the default panels and clears groups in
-the working layout while keeping the selected theme.
+the working layout.
 
 ### Named workspaces
 
-Click the workspace name in the bottom status bar and choose **Save workspace
-as…**. Enter a unique name and click **Save workspace**. The new name appears
-in the status bar. Arrange the panels for another task and save that setup
-under a second name. Click the name again and choose any saved workspace to
-open its panels, groups, focus, and theme.
+Click the workspace name in the bottom status bar. Choose **Save workspace**
+to update the current arrangement, or **Save workspace as…** to save it under
+a new name. The saved arrangement includes panels, nested groups, and focus.
+Click another workspace name to load that workspace's saved layout.
 
-Monitor reopens the last selected workspace and its working layout after a
-restart. Switching loads the saved snapshot for the destination. Use **Save
-workspace as…** before switching to keep an arrangement you have edited.
-Existing layouts appear as **Default**. Monitor keeps this data in
-`var/workspace-layout.json`. See [ADR-034](adr/034-named-workspaces.md).
+Edits are temporary until you save. Switching to another workspace or
+closing Monitor discards unsaved layout changes. Monitor reopens the last
+selected workspace from its saved layout. On upgrade, Monitor uses the
+existing named snapshots. An older installation with one layout keeps it
+as **Default**. Monitor keeps up to 24 workspaces in
+`var/workspace-layout.json`. See [ADR-036](adr/036-explicit-workspace-saves.md).
+
+### Workspace Map
+
+Click **Workspace Map** in the bottom status bar. You can also use
+**Ctrl + scroll down** or use a trackpad to zoom out to the full workspace,
+pause, then zoom out again. The map shows a tile for each saved
+workspace with a diagram of its docked panels.
+
+Drag a tile by its tab bar to dock, stack, or float it. Use the tile's
+button or double-click its body to enter that workspace. **Return to
+workspace** opens the workspace you last used.
+
+Open **UI → Monitor Settings** to choose how zoom opens a workspace:
+
+- **Stepped** is the default. Zoom to a full-size map tile, pause, then zoom
+  in again to enter. Zooming back out returns to the full-size tile if it
+  was framed when you entered.
+- **Direct** opens the workspace as soon as its tile fills the map. Zooming
+  back out returns to the next wider map frame when one exists.
+
+Click **Save map** in the bottom status bar to keep your tile arrangement and
+framing. You can move between the map and your current workspace during the
+same Monitor session and keep editing both. Calls and background work continue
+while you browse the map. Apply any pending form edits before you leave a
+workspace. See [ADR-035](adr/035-workspace-map.md).
+
+### Color themes
+
+Open **UI → Color Themes** and select a palette to preview it across
+Monitor. Expand the color sections to customize individual colors. **Reset
+colors** previews the preset defaults. Choose **Apply theme** to keep your
+changes or **Cancel preview** to return to the applied theme.
+
+Select **Include in the top-bar theme cycle** for each palette you want
+to cycle through. Newly included palettes go at the end of the displayed
+order. Dark and Light are included by default.
+
+The applied theme, customized colors, cycle list, and zoom mode are shared by
+all workspaces in this Monitor installation and saved in
+`var/monitor-settings.json`. On upgrade, Monitor initially takes the palette
+from the workspace that was selected at the time.
+
+### Nodes and activity
 
 **Nodes** shows the local host, Tailnet devices including offline
 peers, and approved workers. For each machine reporting measurements, yellow
@@ -1013,7 +1064,7 @@ after checking the provider.
 
 ## TTS and voice cloning
 
-Open **Voice** in the Monitor menu for **SST**, **TTS**, and **Voice cloning**.
+Open **Voice** in the workspace sidebar for **SST**, **TTS**, and **Voice cloning**.
 The three panels can be docked and grouped like other Monitor windows. A
 running harness is required. Preview audio plays on the harness host's
 output. Import opens the Windows file picker and the host copies the selected

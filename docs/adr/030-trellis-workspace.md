@@ -30,10 +30,18 @@ Named window groups are outer panels with their own Trellis workspace inside.
 The inner workspace owns its docked splits, tabs, and focus. Moving the outer
 panel moves its layout together. A drag across workspace boundaries transfers
 the panel or tab in one saved layout update. The workspace document carries
-inner layouts and theme across Monitor launches. Saved tabbed groups are
+inner layouts across Monitor launches. Saved tabbed groups are
 restored as containers with their original tabs inside.
-See [ADR-034](034-named-workspaces.md) for named snapshots and the autosaved
-working layout.
+See [ADR-034](034-named-workspaces.md) for named snapshots and
+[ADR-036](036-explicit-workspace-saves.md) for explicit saves.
+
+The panel launcher is a collapsible sidebar in the Monitor shell. It
+resizes the Trellis viewport and keeps its open state and section state
+across workspace switches. Trellis documents store the panel arrangement.
+
+The Monitor shell shares the selected palette, zoom behavior, palette edits,
+and the top-bar theme cycle across workspaces. These preferences belong to
+the local Monitor adapter.
 
 Each view defines useful **full**, **compact**, and **icon** presentations.
 The view uses its on-screen size and zoom to switch between them. The full

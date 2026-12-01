@@ -7,6 +7,8 @@ reviewed: 2026-12-01
 
 # ADR-034 Save and switch named workspaces
 
+[ADR-036](036-explicit-workspace-saves.md) updated the save policy.
+
 ## Context
 
 Marc wanted to save a Monitor arrangement under a name, build another
@@ -16,8 +18,8 @@ already saved one working arrangement across launches.
 ## Decision
 
 We kept automatic saving for the working layout and added named snapshots.
-**Save workspace as** captures the current panels, nested groups, navigation,
-and theme, then selects the new name. Selecting a different workspace loads
+**Save workspace as** captures the current panels, nested groups, and
+navigation, then selects the new name. Selecting a different workspace loads
 its saved snapshot.
 
 The local Monitor adapter stores the selected name, working layout, and
@@ -34,11 +36,12 @@ browser's off-the-record session.
 
 ## Consequences
 
-An application restart reopens the selected workspace's last working layout.
-Switching loads the destination's saved snapshot. Save a working arrangement
-under a new name before switching when it should be available later. Layout
-operations are local to Monitor. The host continues its calls and model work
-through layout changes.
+An application restart reopened the selected workspace's working layout.
+Switching originally loaded the destination's saved snapshot.
+[ADR-035](035-workspace-map.md) updated switching to remember a working layout
+for every workspace. [ADR-036](036-explicit-workspace-saves.md) replaced that
+behavior with explicit saves. Layout operations are local to Monitor. The host
+continues its calls and model work through layout changes.
 
 Related [ADR-030](030-trellis-workspace.md) and
 [ADR-033](033-trellis-operator-workspace.md).

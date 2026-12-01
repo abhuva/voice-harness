@@ -10,8 +10,8 @@ function button(text, activate, className = "") {
 
 export function workspaceControls(workspace, specs, groups) {
   const byId = id => document.getElementById(id);
-  const menu = byId("workspace-menu");
-  const menuButton = byId("workspace-menu-button");
+  const sidebar = byId("workspace-sidebar");
+  const sidebarToggle = byId("workspace-sidebar-toggle");
   const jump = byId("group-jump");
   const editor = byId("group-editor");
   const groupName = byId("group-name");
@@ -20,7 +20,8 @@ export function workspaceControls(workspace, specs, groups) {
   const overviewContents = byId("overview-contents");
   const sections = { sst: "voice", tts: "voice", cloning: "voice",
     sessions: "chat", dbMeters: "chat", profile: "chat", soundControl: "chat",
-    localModel: "chat", cloudModel: "chat", hermesChat: "hermes", hermesSettings: "hermes" };
+    localModel: "chat", cloudModel: "chat", hermesChat: "hermes", hermesSettings: "hermes",
+    monitorSettings: "ui", colorThemes: "ui" };
   function openPanel(id) {
     const open = groups.windows().find(view => view.type === id);
     if (open) {
@@ -34,15 +35,11 @@ export function workspaceControls(workspace, specs, groups) {
     if (view) workspace.navigation.frame(view.panelId);
   }
   for (const [id, spec] of Object.entries(specs)) {
-    const launch = button(spec.title, () => {
-      menu.hidePopover();
-      openPanel(id);
-    }, "launcher");
+    const launch = button(spec.title, () => openPanel(id), "launcher");
     const icon = element("span", "launcher-icon", spec.icon);
     icon.setAttribute("aria-hidden", "true");
     launch.prepend(icon);
     byId(sections[id] ? sections[id] + "-launchers" : "launchers").append(launch);
-
   }
 
   function refreshGroups() {
@@ -61,7 +58,6 @@ export function workspaceControls(workspace, specs, groups) {
   refreshGroups();
 
   byId("new-group").addEventListener("click", () => {
-    menu.hidePopover();
     byId("group-form").reset();
     feedback.textContent = "";
     editor.showModal();
@@ -128,15 +124,17 @@ export function workspaceControls(workspace, specs, groups) {
   }
 
   byId("overview").addEventListener("click", () => {
-    menu.hidePopover();
     groups.overview();
     renderOverview();
     overview.showModal();
   });
-  byId("reset").addEventListener("click", () => {
-    menu.hidePopover();
-    workspace.reset();
+  byId("reset").addEventListener("click", () => workspace.reset());
+  sidebarToggle.addEventListener("click", () => {
+    const opening = sidebar.hidden;
+    sidebar.hidden = !opening;
+    sidebarToggle.setAttribute("aria-expanded", String(opening));
+    sidebarToggle.title = opening ? "Hide workspace sidebar" : "Show workspace sidebar";
   });
-  menuButton.disabled = false;
+  sidebarToggle.disabled = false;
   return openPanel;
 }

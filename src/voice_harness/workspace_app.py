@@ -16,15 +16,20 @@ from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
 from .workspace_host import WorkspaceHost
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
+from .workspace_preferences import WorkspacePreferences
 
 
 WEB = Path(__file__).with_name("workspace_web")
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/workspace.css": ("workspace.css", "text/css"),
+    "/workspace_palettes.css": ("workspace_palettes.css", "text/css"),
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_layout.js": ("workspace_layout.js", "text/javascript"),
+    "/workspace_map.js": ("workspace_map.js", "text/javascript"),
+    "/workspace_themes.js": ("workspace_themes.js", "text/javascript"),
+    "/workspace_ui.js": ("workspace_ui.js", "text/javascript"),
     "/workspace_switcher.js": ("workspace_switcher.js", "text/javascript"),
     "/workspace_groups.js": ("workspace_groups.js", "text/javascript"),
     "/view.js": ("view.js", "text/javascript"),
@@ -89,6 +94,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = token_urlsafe(32)
         self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
+        self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.import_lock = Lock()
         self.import_selection = None
@@ -171,10 +177,17 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             path, mime = ASSETS[self.path]
             return self.send(200, (WEB / path).read_bytes(), mime)
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
-                             "/api/prompt-file"):
+                             "/api/prompt-file", "/api/ui-settings"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+        if self.path == "/api/ui-settings":
+            try:
+                return self.json(200, self.server.preferences.read())
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except OSError:
+                return self.json(500, {"error": "Could not read the Monitor settings."})
         if self.path in ("/api/layout", "/api/workspaces"):
             try:
                 workspaces = self.server.layouts.read()
@@ -199,8 +212,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
         voice = self.path.removeprefix("/api/voice/") if self.path.startswith("/api/voice/") else None
         operator = self.path.removeprefix("/api/operator/") if self.path.startswith("/api/operator/") else None
-        layout_request = self.path in ("/api/layout", "/api/workspaces")
-        if (not layout_request and self.path != "/api/host" and self.path not in COMMANDS
+        layout_request = self.path == "/api/workspaces"
+        if (not layout_request and self.path not in ("/api/host", "/api/ui-settings") and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
         limit = REQUEST_LIMIT if layout_request else MAX_REQUEST if operator else 64 * 1024
@@ -210,16 +223,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     or len(lengths) != 1 or not 0 < (size := int(lengths[0])) <= limit):
                 raise ValueError
             data = json.loads(self.rfile.read(size))
-            if self.path == "/api/layout":
-                if isinstance(data, dict) and data.keys() == {"revision", "layout"}:
-                    if type(data["revision"]) is not int:
-                        raise ValueError
-                    self.server.layouts.save_draft(data["layout"], data["revision"])
-                else:
-                    self.server.layouts.save_draft(data)
-                return self.json(200, {"saved": True})
             if self.path == "/api/workspaces":
                 return self.json(200, self.server.layouts.change(data))
+            if self.path == "/api/ui-settings":
+                return self.json(200, self.server.preferences.change(data))
             if self.path == "/api/host":
                 if data not in ("start", "stop"):
                     raise ValueError

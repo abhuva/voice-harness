@@ -47,6 +47,8 @@ nav = [
         { "029 · Standalone Monitor client" = "adr/029-standalone-monitor.md" },
         { "030 · Trellis workspace" = "adr/030-trellis-workspace.md" },
         { "034 · Named workspaces" = "adr/034-named-workspaces.md" },
+        { "035 · Workspace Map" = "adr/035-workspace-map.md" },
+        { "036 · Explicit workspace saves" = "adr/036-explicit-workspace-saves.md" },
     ] },
 ]
 

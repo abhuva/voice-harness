@@ -6,12 +6,17 @@
   <title>Voice Harness · Monitor</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/vendor/trellis.css">
+  <link rel="stylesheet" href="/workspace_palettes.css">
   <link rel="stylesheet" href="/workspace.css">
   <script type="module" src="/workspace.js"></script>
 </head>
 <body>
   <header class="masthead">
     <div class="brand">
+      <button id="workspace-sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="workspace-sidebar"
+        aria-expanded="false" aria-label="Workspace sidebar" title="Show workspace sidebar" disabled>
+        <span aria-hidden="true"></span>
+      </button>
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       <div><h1>Voice Harness</h1><p>Monitor workspace</p></div>
     </div>
@@ -23,12 +28,10 @@
         <p id="host-control-error" role="alert" hidden></p>
       </div>
       <select id="group-jump" aria-label="Jump to a window group" hidden></select>
-      <select id="theme" aria-label="Theme" disabled>
-        <option value="dark">Dark</option>
-        <option value="light">Light</option>
-      </select>
-      <button id="workspace-menu-button" class="icon-button" type="button" popovertarget="workspace-menu"
-        aria-label="Workspace menu" title="Workspace menu" disabled><span aria-hidden="true"></span></button>
+      <div class="theme-control">
+        <button id="theme" type="button" aria-label="Cycle color theme" disabled>Dark</button>
+        <p id="theme-error" role="alert" hidden></p>
+      </div>
     </div>
   </header>
   <dialog id="stop-harness" aria-labelledby="stop-harness-title" aria-describedby="stop-harness-detail">
@@ -41,36 +44,53 @@
       </footer>
     </form>
   </dialog>
-  <nav id="workspace-menu" popover aria-label="Workspace menu">
-    <div id="launchers" class="action-list"></div>
-    <div class="menu-commands">
-      <h2 class="menu-section-title">Chat</h2>
-      <div id="chat-launchers" class="action-list"></div>
-    </div>
-    <div class="menu-commands">
-      <h2 class="menu-section-title">Voice</h2>
-      <div id="voice-launchers" class="action-list"></div>
-    </div>
-    <div class="menu-commands">
-      <h2 class="menu-section-title">Hermes</h2>
-      <div id="hermes-launchers" class="action-list"></div>
-    </div>
-    <div class="action-list menu-commands">
-      <button id="new-group" type="button">New group</button>
-      <button id="overview" type="button">Overview</button>
-      <button id="reset" type="button">Reset layout</button>
-    </div>
-  </nav>
-  <main id="workspace" aria-label="Monitor workspace"></main>
+  <div class="workspace-body">
+    <nav id="workspace-sidebar" aria-label="Workspace sidebar" hidden>
+      <details open>
+        <summary>Monitor</summary>
+        <div id="launchers" class="action-list"></div>
+      </details>
+      <details open>
+        <summary>Chat</summary>
+        <div id="chat-launchers" class="action-list"></div>
+      </details>
+      <details open>
+        <summary>Voice</summary>
+        <div id="voice-launchers" class="action-list"></div>
+      </details>
+      <details open>
+        <summary>Hermes</summary>
+        <div id="hermes-launchers" class="action-list"></div>
+      </details>
+      <details open>
+        <summary>UI</summary>
+        <div id="ui-launchers" class="action-list"></div>
+      </details>
+      <details open>
+        <summary>Workspace</summary>
+        <div class="action-list">
+          <button id="new-group" type="button">New group</button>
+          <button id="overview" type="button">Overview</button>
+          <button id="reset" type="button">Reset layout</button>
+        </div>
+      </details>
+    </nav>
+    <main id="workspace" aria-label="Monitor workspace"></main>
+    <main id="workspace-map" aria-label="Workspace Map" tabindex="-1" hidden></main>
+  </div>
   <footer class="workspace-status-bar">
     <button id="workspace-name" type="button" popovertarget="saved-workspaces" disabled>
       <span class="truncate">Default</span>
     </button>
+    <button id="workspace-map-button" type="button" aria-controls="workspace-map"
+      aria-expanded="false" disabled>Workspace Map</button>
+    <button id="save-map" type="button" hidden>Save map</button>
     <span id="workspace-save-status" role="status"></span>
   </footer>
   <nav id="saved-workspaces" popover aria-label="Saved workspaces">
     <div id="workspace-choices" class="action-list"></div>
     <div class="action-list workspace-save-action">
+      <button id="save-current-workspace" type="button">Save workspace</button>
       <button id="save-workspace-as" type="button">Save workspace as…</button>
     </div>
   </nav>

@@ -15,7 +15,8 @@ Tailnet worker. Desktop text, desktop voice, and phone calls over private Tailsc
    in the top bar to start the harness.
    On a new installation, run `.\scripts\setup-monitor.ps1` first.
    See [setup and operation](docs/operations.md) for the expected layout.
-2. Save a profile in **Chat → Local Model** or **Chat → Cloud Model**. The
+2. Open the workspace sidebar with the button at the top left. Save a profile
+   in **Chat → Local Model** or **Chat → Cloud Model**. The
    built-in Kindroid profile uses `KINDROID_AI_ID` and `KINDROID_API_KEY` from
    the host’s local `.env`. Open **Chat → Profile** to select a conversation or
    create one using a model profile and optional prompt profile. Open
@@ -63,6 +64,9 @@ The Trellis workspace opens in its own Windows window and connects to the
 running host. For first-time setup, run `.\scripts\setup-monitor.ps1`.
 Click the green **Connected** status in the top bar and choose **Yes** to stop
 the headless host.
+Open **Workspace Map** in the bottom status bar to arrange and enter your
+saved workspaces. Use **Save workspace** in the workspace name menu to keep
+an arrangement or **Save map** to keep your tile layout.
 Dock **Nodes**, **Timeline**, and **Log** beside each other or zoom into one.
 **Diagnostics** shows recent jobs, model readings, and call timings.
 **Routing** assigns SST, TTS,

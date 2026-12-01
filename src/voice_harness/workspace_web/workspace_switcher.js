@@ -1,109 +1,96 @@
 import { element } from "./view.js";
 
-export function workspaceSwitcher(request, state, { capture, restore }) {
+export function workspaceSwitcher(request, state, { capture, captureMap, restore }) {
   const trigger = document.getElementById("workspace-name");
   const label = trigger.querySelector("span");
   const canvas = document.getElementById("workspace");
+  const mapCanvas = document.getElementById("workspace-map");
+  const mapButton = document.getElementById("workspace-map-button");
   const feedback = document.getElementById("workspace-save-status");
   const menu = document.getElementById("saved-workspaces");
   const choices = document.getElementById("workspace-choices");
+  const actions = document.querySelector(".workspace-save-action");
+  const saveCurrent = document.getElementById("save-current-workspace");
+  const saveMap = document.getElementById("save-map");
   const editor = document.getElementById("workspace-editor");
   const form = editor.querySelector("form");
   const name = document.getElementById("workspace-name-input");
   const error = document.getElementById("workspace-name-error");
   const cancel = document.getElementById("cancel-workspace-save");
   const save = document.getElementById("save-workspace");
-  let latest = JSON.stringify(state?.layout);
-  let pending, writing;
-  let busy = false, displayed = true;
+  let busy = false;
 
   function controls() {
-    trigger.disabled = !state || busy;
+    mapButton.disabled = !state || busy;
+    trigger.disabled = mapButton.disabled || (actions.hidden && state.names.length < 2);
+    saveCurrent.disabled = saveMap.disabled = !state || busy;
     name.disabled = save.disabled = cancel.disabled = busy;
   }
 
   function render() {
     label.textContent = state?.active ?? "Default";
     trigger.title = label.textContent;
+    saveCurrent.title = `Update the saved layout for ${label.textContent}`;
     choices.replaceChildren(...(state?.names ?? []).filter(choice => choice !== state.active).map(choice => {
       const option = element("button", "", choice);
       option.type = "button";
       option.addEventListener("click", async () => {
         menu.hidePopover();
-        await change({ select: choice }, feedback);
-        trigger.focus();
+        await select(choice);
+        if (document.activeElement === document.body) trigger.focus();
       });
       return option;
     }));
     controls();
   }
 
-  async function saveDrafts() {
-    try {
-      while (pending) {
-        const draft = pending;
-        pending = null;
-        try {
-          // Chromium limits the size of outstanding keepalive request bodies.
-          const keepalive = new Blob([JSON.stringify(draft)]).size < 60 * 1024;
-          await request("/api/layout", draft, keepalive);
-          if (!busy) feedback.textContent = "";
-        } catch (failure) {
-          if (!pending) latest = "";
-          if (!busy) feedback.textContent = failure.message || "Could not save the working layout.";
-        }
-      }
-    } finally {
-      writing = null;
-    }
+  function report(message, text, failed = false) {
+    message.textContent = text;
+    if (failed) message.dataset.kind = "error";
+    else delete message.dataset.kind;
   }
 
-  function layoutChanged() {
-    if (!state || busy || !displayed) return;
-    const layout = capture();
-    const serialized = JSON.stringify(layout);
-    if (serialized === latest) return;
-    latest = serialized;
-    pending = { revision: state.revision, layout };
-    if (!writing) writing = saveDrafts();
-  }
-
-  async function change(action, message) {
+  async function change(action, message, confirmation = "") {
     if (!state || busy) return false;
     const switching = "select" in action;
+    const same = switching && action.select === state.active;
     busy = true;
-    canvas.inert = switching;
+    canvas.inert = mapCanvas.inert = switching;
     controls();
-    message.textContent = "";
-    let updated = false;
+    report(message, switching ? "Switching workspace…" : "Saving…");
+    let restoring = false;
     try {
-      await writing;
-      state = await request("/api/workspaces", { revision: state.revision, ...action });
-      latest = JSON.stringify(state.layout);
+      if (!same) state = await request("/api/workspaces", { revision: state.revision, ...action });
       if (switching) {
-        displayed = false;
-        restore(state.layout);
-        displayed = true;
+        restoring = true;
+        restore(same ? capture() : state.layout);
       }
-      updated = true;
-      feedback.textContent = "";
+      report(feedback, confirmation);
       return true;
     } catch (failure) {
-      message.textContent = displayed ? failure.message || "Could not update the workspace." :
-        "Could not display this workspace. Choose another or reopen Monitor.";
+      report(message, restoring ? "Could not display this workspace. Choose another or reopen Monitor." :
+        failure.message || "Could not update the workspace.", true);
       return false;
     } finally {
       busy = false;
-      canvas.inert = false;
+      canvas.inert = mapCanvas.inert = false;
       render();
-      if (updated) layoutChanged();
     }
   }
 
+  const select = choice => change({ select: choice }, feedback);
+
+  saveCurrent.addEventListener("click", () => {
+    menu.hidePopover();
+    void change({ layout: capture() }, feedback, "Workspace saved.");
+  });
+  saveMap.addEventListener("click", () => {
+    void change({ save_map: captureMap() }, feedback, "Map saved.");
+  });
   document.getElementById("save-workspace-as").addEventListener("click", () => {
     menu.hidePopover();
     form.reset();
-    error.textContent = "";
+    report(error, "");
     editor.showModal();
   });
   cancel.addEventListener("click", () => editor.close());
@@ -113,14 +100,23 @@ export function workspaceSwitcher(request, state, { capture, restore }) {
     event.preventDefault();
     const value = name.value.trim();
     if (!value) {
-      error.textContent = "Enter a workspace name.";
+      report(error, "Enter a workspace name.", true);
       name.focus();
       return;
     }
-    if (await change({ name: value, layout: capture() }, error)) editor.close();
+    if (await change({ name: value, layout: capture() }, error, "Workspace saved.")) editor.close();
     else name.focus();
   });
-  if (!state) feedback.textContent = "Could not load saved workspaces.";
+  if (!state) report(feedback, "Could not load saved workspaces.", true);
   render();
-  return layoutChanged;
+  return {
+    select,
+    setMapOpen(open) {
+      actions.hidden = open;
+      saveMap.hidden = !open;
+      controls();
+    },
+    get state() { return state; },
+    get busy() { return busy; },
+  };
 }
