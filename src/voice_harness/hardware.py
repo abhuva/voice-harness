@@ -1,6 +1,7 @@
 """Host-level readings for the monitor, sampled away from the Qt thread."""
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from threading import Lock
 import time
 
 from .admission import available_memory
@@ -59,12 +61,12 @@ def _nvidia_readings(gpu_uuid=None):
         return ()
 
 
-def gpus():
-    def value(field, unit):
-        return field + unit if field.isdecimal() else "unavailable"
+def gpu_readings():
+    def number(field):
+        return int(field) if field.isdecimal() else None
 
-    return "\n".join(f"{name} · {value(util, '%')} GPU · {value(free, ' MiB')} free / {value(total, ' MiB')} VRAM"
-                     for name, util, free, total in _nvidia_readings()) or "GPU telemetry unavailable"
+    return [{"name": name, "used": number(util), "vram_available": number(free), "vram_total": number(total)}
+            for name, util, free, total in _nvidia_readings()]
 
 
 def available_nvidia_vram(*, gpu_uuid=None):
@@ -131,11 +133,17 @@ class HardwareSampler:
         def memory(number):
             return "—" if number is None else f"{number / 2**20:,.0f} MiB"
 
-        return (
+        devices = gpu_readings()
+        if not devices:
+            devices = self.gpu_counters.adapters
+            if self.gpu_counters.adapters_stale:
+                devices = [dict(device, stale=True) for device in devices]
+        summary = (
             f"{self.name} · {cores} logical CPUs · {percent(host_pct)} total, {percent(process_pct)} Python process",
             f"{memory(available_memory())} RAM available · {memory(working_set())} app working set",
-            gpus() or "GPU telemetry unavailable",
-        ), usage
+        )
+        return summary, usage, {"at": time.time(), "cpu": {"name": self.name, "used": host_pct, "cores": cores},
+                                "gpus": devices}
 
     def model_usage(self, models):
         now = time.monotonic()
@@ -164,3 +172,42 @@ class HardwareSampler:
     def close(self):
         if self.gpu_counters is not None:
             self.gpu_counters.close()
+
+
+class HardwareReadings:
+    """Take a fresh sample off the caller's thread and expose the last completed one."""
+
+    def __init__(self, *, interval=1):
+        self.interval = interval
+        self.sampler = HardwareSampler()
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="monitor-hardware")
+        self.lock = Lock()
+        self.pending = None
+        self.latest = None
+        self.last_error = ""
+        self.next_sample = 0
+        self.closed = False
+
+    def poll(self, models=()):
+        with self.lock:
+            if self.pending is not None and self.pending.done():
+                try:
+                    self.latest = self.pending.result()
+                except Exception:
+                    self.last_error = "Hardware sampling temporarily failed."
+                else:
+                    self.last_error = ""
+                self.pending = None
+            now = time.monotonic()
+            if not self.closed and self.pending is None and now >= self.next_sample:
+                self.pending = self.executor.submit(self.sampler.sample, models)
+                self.next_sample = now + self.interval
+            return self.latest
+
+    def close(self):
+        with self.lock:
+            if not self.closed:
+                self.closed = True
+                if self.next_sample:
+                    self.executor.submit(self.sampler.close)
+                self.executor.shutdown(wait=False)

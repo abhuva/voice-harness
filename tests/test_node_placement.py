@@ -55,8 +55,11 @@ class Models:
     def selection(self, offer, options):
         return options
 
-    def execute(self, offer, options, payload, scope, stop, *, resident, recheck=None):
+    def execute(self, offer, options, payload, scope, stop, *, resident, progress=None, recheck=None):
         self.calls.append((offer, options, scope, payload))
+        if progress is not None:
+            progress("stage", "Loading model")
+            progress("stage", "Executing")
         if offer.kind == "stt":
             return {"text": "Synthetic transcript"}
         if offer.kind == "tts":
@@ -129,6 +132,21 @@ class NodeTests(unittest.TestCase):
                                    headers={"Authorization": "Bearer " + self.key, "Origin": "http://localhost"},
                                    timeout=2)
         self.assertEqual(response.status_code, 403)
+
+    def test_worker_monitor_returns_only_activity_from_the_observing_caller(self):
+        private_scope = Lineage("private call", "private job", "private turn")
+        self.worker.reserve({"offer": asdict(SST), "options": {"threads": 2}, "scope": asdict(private_scope)},
+                            observer="100.64.10.2")
+        # A TTS execution can complete beside the reserved SST slot.
+        synth = RemoteSynthesis(self.client, TTS, 0.3, self.scope)
+        synth.set_turn(self.scope.turn_id)
+        self.assertIsNotNone(synth.render("Synthetic reply", Event()))
+        self.assertIsNone(self.client.status().observation)
+        data = self.client.status(monitoring=True).observation
+        self.assertEqual([span["stage"] for span in data["activity"]],
+                         ["Reserved", "Starting", "Loading model", "Executing"])
+        self.assertTrue(all(span["turn"] == self.scope.turn_id for span in data["activity"]))
+        self.assertEqual(data["activity"][-1]["outcome"], "completed")
 
     def test_deadline_and_cancellation_interrupt_a_blocked_response(self):
         from http.server import BaseHTTPRequestHandler
@@ -242,7 +260,7 @@ class NodeTests(unittest.TestCase):
 
         running, stopped = Event(), Event()
 
-        def score(_offer, _options, _payload, _scope, stop, *, resident, recheck=None):
+        def score(_offer, _options, _payload, _scope, stop, *, resident, progress=None, recheck=None):
             running.set()
             self.assertTrue(stop.wait(3))
             stopped.set()
@@ -523,7 +541,7 @@ class NodeTests(unittest.TestCase):
     def test_stop_reaches_running_worker_and_late_output_is_discarded(self):
         started, cancelled, stop = Event(), Event(), Event()
 
-        def work(offer, options, payload, scope, claimed_stop, *, resident):
+        def work(offer, options, payload, scope, claimed_stop, *, resident, progress=None):
             started.set()
             if claimed_stop.wait(2):
                 cancelled.set()

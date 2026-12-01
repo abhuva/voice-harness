@@ -23,6 +23,10 @@ LABELS = {"stt": "SST", "tts": "TTS", "decision": "Jevos", "completion": "Text c
 PORT = 18771
 API = "/node/v1"
 COMPLETION_HEADER = "X-Voice-Harness-Completion"
+MONITOR_HEADER = "X-Voice-Harness-Monitor"
+RECENT_OBSERVED_SPANS = 80
+MAX_WORKER_CLAIMS = 32
+MAX_OBSERVED_SPANS = RECENT_OBSERVED_SPANS + MAX_WORKER_CLAIMS
 MAX_INPUT = 768 * 1024
 MAX_COMPLETION_INPUT = 8 * 1024 * 1024
 MAX_REPLY = 16 * 1024 * 1024
@@ -254,6 +258,7 @@ class NodeStatus:
     model_editable: tuple[str, ...] = ()
     discovered: tuple[DiscoveredModel, ...] = ()
     completion_stale: bool = False
+    observation: dict | None = None
 
     @classmethod
     def decode(cls, value):
@@ -286,16 +291,57 @@ class NodeStatus:
         if (not isinstance(discovered, (list, tuple)) or len(discovered) > 128
                 or type(completion_stale) is not bool):
             raise ValueError("Invalid discovery inventory.")
+        try:
+            observation = decode_observation(value.get("observation"))
+        except (ValueError, KeyError, TypeError):
+            observation = None
         return cls(node_id(value["ident"]), name, offers, warm, busy, *readings, failed,
                    voices, TtsDefaults.decode(defaults) if defaults is not None else None, editable,
                    model_defaults, model_editable, tuple(DiscoveredModel.decode(item) for item in discovered),
-                   completion_stale)
+                   completion_stale, observation)
 
     def encode(self):
         value = {"version": 1, **asdict(self)}
         if not self.completion_stale:
             del value["completion_stale"]
+        if self.observation is None:
+            del value["observation"]
         return value
+
+
+def decode_observation(value):
+    if value is None or value["version"] != 1:
+        return None
+
+    def label(text):
+        return isinstance(text, str) and len(text) <= 256
+
+    def number(item, maximum):
+        return type(item) in (float, int) and 0 <= item <= maximum
+
+    def units(item):
+        return item is None or type(item) is int and 0 <= item <= 2**40
+
+    sample, spans = value["resources"], value["activity"]
+    if sample is not None:
+        cpu, gpus = sample["cpu"], sample["gpus"]
+        if (not number(sample["at"], 10**11) or not label(cpu["name"])
+                or not units(cpu["cores"]) or cpu["used"] is not None and not number(cpu["used"], 100)
+                or not isinstance(gpus, list) or len(gpus) > 32):
+            raise ValueError("Invalid host sample.")
+        for gpu in gpus:
+            if (not label(gpu["name"]) or gpu["used"] is not None and not number(gpu["used"], 100)
+                    or not units(gpu["vram_available"]) or not units(gpu["vram_total"])
+                    or type(gpu.get("stale", False)) is not bool):
+                raise ValueError("Invalid GPU sample.")
+    if not isinstance(spans, list) or len(spans) > MAX_OBSERVED_SPANS:
+        raise ValueError("Invalid activity history.")
+    for span in spans:
+        if (not all(label(span[key]) for key in ("id", "module", "stage", "outcome", "job", "workflow", "turn", "model"))
+                or not number(span["start"], 10**11)
+                or span["end"] is not None and not number(span["end"], 10**11)):
+            raise ValueError("Invalid activity stage.")
+    return {"version": 1, "resources": sample, "activity": spans}
 
 
 class NodeClient:
@@ -308,7 +354,7 @@ class NodeClient:
             raise ValueError("Invalid worker key.")
         self._token = token
 
-    def request(self, method, path, payload=None, *, timeout=2, stop=None, deadline=None):
+    def request(self, method, path, payload=None, *, timeout=2, stop=None, deadline=None, monitoring=False):
         end = monotonic() + timeout
         if deadline is not None:
             end = min(end, deadline)
@@ -344,8 +390,11 @@ class NodeClient:
             watcher = Thread(target=interrupt, name="worker-exchange", daemon=True)
             watcher.start()
             check()
-            connection.request(method, API + path, data, {"Authorization": "Bearer " + self._token,
-                                                          COMPLETION_HEADER: "1", "Content-Type": "application/json"})
+            headers = {"Authorization": "Bearer " + self._token, COMPLETION_HEADER: "1",
+                       "Content-Type": "application/json"}
+            if monitoring:
+                headers[MONITOR_HEADER] = "1"
+            connection.request(method, API + path, data, headers)
             with connection.getresponse() as reply:
                 check()
                 self._check_status(reply.status, path)

@@ -45,7 +45,6 @@ while the window is open.
 | Chat | Sessions, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Decision | JevOS |
-| Network | Nodes, Routing, Phone when the desktop gateway is enabled |
 
 **Chat → Sessions** uses a compact, independently scrollable conversation panel,
 two level meters, and the Jevos heatmap. Use **Older messages** to page farther
@@ -199,7 +198,7 @@ to the configured provider. [OpenRouter chat API](https://openrouter.ai/docs/api
 
 If a cloud delivery is uncertain, check the configured provider conversation
 and use **I checked delivery** on the desktop. The turn and its recovery record
-survive restart. Paired phone calls can continue with a fresh turn after an issue.
+survive restart. Phone calls over Tailscale can continue with a fresh turn after an issue.
 
 ### Session storage and backup
 
@@ -217,14 +216,14 @@ storage. For a live backup use SQLite’s backup API. The existing
 alongside the session backup if you need recovery state. Restore while the host
 is stopped. Keep credentials in the host’s `.env`.
 
-The desktop and the paired phone use the one harness host’s database. Identical
+The desktop and the phone use the one harness host’s database. Identical
 Git checkouts on two machines have independent session databases. The host
 must be running for the handset to resume a session. Approved Tailnet workers
 receive bounded model requests through the existing routing contract.
 
 ## Text completion
 
-Open **Network → Routing** and set **Text completion** to **This machine**, **Automatic**,
+In [Monitor](#monitor), open **Routing** and set **Text completion** to **This machine**, **Automatic**,
 or a named approved worker, then click **Save routing**. Open **Chat → Local
 Model** to see the saved destination and choose one of its advertised
 models. **Automatic** looks for an available node with the selected model and
@@ -454,11 +453,69 @@ For another local llama.cpp endpoint, start it separately and run
 `.\scripts\start-lfm3-playground.ps1 -SkipServer`. Set its loopback chat
 completions URL and type its model ID into **Model**.
 
-## Monitoring and Jevos
+## Monitor
 
-Click **Monitor** from any tab to open a separate read-only window. It samples
-host CPU, Python CPU, available RAM, and NVIDIA GPU utilization and VRAM when
-`nvidia-smi` is available. The **Models** tab shows each model's device, state,
+Click **Monitor** on the Voice Harness desktop, double-click **Start Monitor.bat**,
+or run `.\scripts\start.ps1 -Monitor`. The Trellis workspace opens in the
+default browser and connects to the running host under the same Windows
+account. To run the host without desktop windows, start
+`.\scripts\start.ps1 -Headless` in a separate terminal.
+Closing Monitor leaves the host, calls, and background work running.
+The existing Qt desktop still shuts down its embedded host when it closes.
+Use `-Root <existing-installation>` when launching from a separate checkout
+against an existing host's state. `-ClassicMonitor` opens the Qt Monitor.
+See [ADR-029](adr/029-standalone-monitor.md) and
+[ADR-030](adr/030-trellis-workspace.md).
+
+Use the toolbar to open a view. Drag a tab to dock, stack, or float it.
+Double-click a panel's tab bar to focus it, press **Esc** to step outward,
+or choose **Overview**. Views show fewer details as their visible size
+shrinks. Use **Focus view** on a compact view to expand it. The workspace
+saves its layout in `var/workspace-layout.json`. **Reset layout** restores
+the default arrangement.
+
+**Nodes** shows the local host, Tailnet devices including offline
+peers, and approved workers. For each machine reporting measurements, yellow
+shows used CPU or GPU capacity and green shows the remainder. The bar includes
+used, available, and total percentages. CPU also shows the logical processor
+count. GPU lists adapters separately and shows used, available, and total VRAM
+where measured. NVIDIA readings come from `nvidia-smi`. Windows WDDM provides
+GPU utilization when NVIDIA readings are unavailable. The laptop requests
+observations with the worker's authenticated status about every four seconds.
+Workers sample hardware about every ten seconds and return the latest cached
+reading. The Telemetry column distinguishes an unenrolled device, an unreachable
+worker, a worker that needs an update, and one that is still sampling. Offline
+workers and readings older than 30 seconds can show grey bars. Hover over the
+telemetry status for the sample time.
+
+The local Tailscale client lists the peers visible under its access policy. To
+include devices outside that view, give the host process the
+`VOICE_HARNESS_TAILNET` and `VOICE_HARNESS_TAILNET_TOKEN` environment variables
+before launch. Use the tailnet identifier and a bearer credential with
+`devices:core:read` access to the full inventory. The host refreshes that
+inventory about once a minute. Inventory-only devices show their last seen
+time when available and unknown live status. [Tailscale credential scopes](https://tailscale.com/docs/reference/trust-credentials)
+
+**Routing** shows installed model offers and lets you save approved
+destinations. **Settings** holds the phone gateway links, receiver launcher,
+and playback destination. You can save the destination before starting the
+gateway. The host applies changes for new work.
+
+**Timeline** shows work from the host and compatible approved
+workers. Bars run along a live time axis in lanes grouped by machine and module.
+Choose a time range or filter to a machine, then click a bar for its details.
+**Log** shows the retained stage history, newest first.
+Open an entry to see the same stage, duration, outcome, model,
+and originating IDs when available. Each process keeps a bounded stage history
+in memory, so reopening Monitor can show work that ran while it was closed.
+A worker software update is needed for remote stage and utilization readings.
+When Windows GPU counters fail, Nodes labels the retained GPU readings until
+a fresh reading replaces them. Diagnostics reports failed hardware samples and
+keeps any previous readings visible.
+
+**Diagnostics** includes local host and Python CPU, available RAM,
+loaded models, active modules, durable job claims, and call timings.
+**Models** shows each model's device, state,
 host RAM, CPU usage, GPU usage and dedicated VRAM. CPU is a percentage of the
 machine's total CPU capacity. GPU shows the worker's busiest Windows GPU engine.
 The CPU recognizer shares the Python process, so its CPU column shows **Shared**
@@ -466,10 +523,8 @@ and its host RAM is the working-set increase observed at load. An em dash marks
 an unavailable reading. The tab also shows the last cold STT load time and the
 observed host working-set decrease at idle unload.
 **Modules** shows activity for the built-in module list and active connectors
-and scorers. **Jobs**
-shows recent durable claims and terminal outcomes. **Call timings** keeps up
-to 100 turns from the running app. The model table tracks local app-owned
-workers. Remote readings appear in **Nodes** and **Routing**.
+and scorers. **Jobs** shows recent durable claims and terminal outcomes.
+**Call timings** keeps up to 100 turns from the running host.
 The standalone playground has its own server and timing display.
 
 | Interval | Start | End |
@@ -481,6 +536,21 @@ The standalone playground has its own server and timing display.
 A blank milestone appears as an em dash. Muted or interrupted turns can leave
 the audio interval blank. The hardware readings are observations and the
 configured CPU and memory figures for admission are estimates.
+
+The workspace includes Trellis by Dan Fessler, version 0.3.0, with local
+focus and layout fixes. Its browser assets are bundled for offline use.
+The original license files are in
+`src/voice_harness/workspace_web/vendor/`.
+[Trellis project](https://github.com/DanFessler/trellis) · [License terms](https://github.com/DanFessler/trellis/blob/main/LICENSE.md)
+
+Voice Harness uses Trellis under its personal, non-commercial terms. The
+non-commercial license requires explicit licensing for use at companies with
+more than one employee or developer. The commercial license uses organization
+members for its tier threshold, while the license summary refers to developers.
+Confirm the applicable tier with the rights holder if those counts differ.
+[Non-commercial license](https://github.com/DanFessler/trellis/blob/main/LICENSE-NONCOMMERCIAL.md) · [Commercial license](https://github.com/DanFessler/trellis/blob/main/LICENSE-COMMERCIAL.md)
+
+## Jevos
 
 In **Jevos**, choose **Local laptop** under **Run scoring on**, choose a
 **Scoring device**, set the yes/no questions, and click **Save Jevos settings**.
@@ -534,8 +604,8 @@ the selected reply profile.
 
 ## Model routing
 
-Open **Network → Routing** to see the detected host, installed models, and the readiness
-of approved workers. **Network → Nodes** shows Tailscale presence separately from worker
+In Monitor, open **Routing** to see the detected host, installed models, and the readiness
+of approved workers. **Nodes** shows Tailscale presence separately from worker
 availability. Choose a location for **SST**, **TTS**, **Jevos**, and **Text
 completion**, then click **Save routing**.
 
@@ -727,26 +797,21 @@ call, uses the saved SST and TTS choices, and sends the turn through the saved
 reply profile. The phone page
 shows the current call and its messages. The laptop and phone share one call
 slot, and either can end the phone call. Unmute **Playback** on the host PC
-to hear replies. In **Network → Phone**, choose **Smartphone** or **Work PC default
-audio output** under **Play phone call replies on**. The choice is saved and
-applies when the next phone call starts. The phone still supplies the microphone.
+to hear replies. In Monitor's **Settings** tab, choose **Smartphone** or
+**Work PC default audio output** under **Play phone call replies on** and click
+**Save playback destination**. The choice applies when the next phone call starts.
 To use speakers, headphones, or a Bluetooth device on the PC, select it as the
 default output in Windows. In hands-free mode with PC playback, wait until the
 reply finishes before speaking so the phone microphone does not pick up the reply.
 
 ### Route replies to another device
 
-Open **Network → Nodes** on the host for the Tailscale devices it can see and the Voice
-Harness capabilities currently connected. A device can be online before it has
-a connected microphone or playback receiver. Phone capabilities appear when a
-phone call connects. The network's displayed online state comes from Tailscale.
-
-1. On the laptop, open **Network → Nodes**, select the work PC, and click **Open playback
-   receiver**. The host's **Network → Phone** page also has the button and a copyable link
-   ending in `/listen` for devices without the desktop app.
+1. On the laptop, open Monitor's **Settings**, choose the **Playback receiver host**,
+   and click **Open playback receiver**. The settings also show a copyable link
+   ending in `/listen` for the local gateway.
 2. Enter a device name, such as **Laptop**. Click **Connect playback** and keep
    that browser page open. Access uses the device’s signed-in Tailscale user.
-3. On the host, select that device under **Play phone call replies on**. Start
+3. In Monitor, select that device under **Play phone call replies on** and save. Start
    the call from the phone. The phone records, the host processes the call,
    and the receiver plays the reply through its own default audio output.
 
@@ -771,8 +836,9 @@ during an approved disposable conversation.
    [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 4. Restart Voice Harness from a regular PowerShell window with
    `.\scripts\start.ps1 -Phone -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'`.
-   Open the URL shown under **Network → Phone** on a device signed in to
-   Tailscale with access to that Serve address.
+   Open the **Phone link** shown in Monitor's **Settings** on a device signed in to
+   Tailscale with access to that Serve address. The Tailscale login grants access
+   to the phone page’s call controls and saved-session picker without a PIN.
 5. Tap **Load saved sessions** to choose from the host’s 100 most recently
    active sessions, or leave **Laptop’s selected session** selected. The phone
    shows a bounded page of recent messages after the call starts. Choose a
@@ -821,11 +887,11 @@ uses the phone browser's echo cancellation. Tap **Enable reply audio** if the
 browser asks you to start playback. The laptop preserves unresolved send
 claims when the connection drops and displays them for review on the desktop.
 For a same-laptop test, launch with `-Phone` and open the loopback address in
-the **Phone** tab directly from that PC.
+Monitor's **Settings** directly from that PC.
 
 ### Host phone calls without opening the desktop
 
-Create a session and save the speech settings and phone output in the desktop first.
+Create a session and save the speech settings in the desktop first.
 Close the desktop instance. With the optional phone runtime installed and
 Tailscale Serve running, start the same application in a console.
 
@@ -833,7 +899,8 @@ Tailscale Serve running, start the same application in a console.
 .\scripts\start.ps1 -Phone -Headless -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'
 ```
 
-Open the printed address on the phone while signed in to Tailscale.
+Open the printed address on the phone while signed in to Tailscale. Open Monitor
+independently to check the host, edit routing, or set the phone playback destination.
 Both launch modes use the same session database, call slot, local state, and speech
 bundle locks. Press **Ctrl+C** in the host console to stop the service and wait
 for active work to settle. Use the desktop to reconcile unconfirmed turns
@@ -975,6 +1042,14 @@ Run `.\scripts\test.ps1 -Pattern test_application.py` to exercise desktop
 and phone calls through the shared controller without creating a window. The
 fixture checks the shared slot, the selected receiver's disconnect, delivery
 recovery, and explicit scoring inputs.
+
+Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
+headless launch, resource bars, settings commands, and reconnection during
+synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
+browser adapter, its local access checks, settings forwarding, and restoring
+a saved layout while the host stays active. For installed-worker acceptance, use Monitor to check an
+approved worker's readings and activity with synthetic input. Close Monitor
+while the work runs, reopen it, and inspect the stages in the timeline.
 
 Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
 settings snapshots, transcript paging, and delivery recovery. A synthetic

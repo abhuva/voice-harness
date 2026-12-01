@@ -1,144 +1,121 @@
-"""Display tailnet presence and links for connected Voice Harness endpoints."""
+"""Tailnet nodes and observed machine capacity."""
 
-from socket import gethostname
+from datetime import datetime
 
-from PyQt6.QtCore import QTimer, Qt, QUrl
-from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QHeaderView, QLabel, QProgressBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+
+
+TELEMETRY_LABELS = {
+    "not_enrolled": "No enrolled worker",
+    "unreachable": "Worker unreachable",
+    "unsupported": "Worker update needed",
+    "sampling": "Sampling",
+    "stale": "Stale",
+    "live": "Live",
+}
+
+
+def local_time(value):
+    try:
+        if isinstance(value, str):
+            date = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+        else:
+            date = datetime.fromtimestamp(value)
+        return date.strftime("%Y-%m-%d %H:%M:%S") if date.year > 1970 else "—"
+    except (ValueError, TypeError, OSError, OverflowError):
+        return "—"
+
+
+class Capacity(QWidget):
+    def __init__(self, readings, stale):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 5, 5, 5)
+        if not readings:
+            readings = [("No telemetry", None)]
+        for label, used in readings:
+            title = QLabel(label)
+            title.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(title)
+            if used is None:
+                continue
+            bar = QProgressBar()
+            bar.setRange(0, 1000)
+            bar.setValue(round(used * 10))
+            text = f"{used:.1f}% used · {100 - used:.1f}% available · 100% total"
+            bar.setFormat(text)
+            bar.setAccessibleName(f"{label}. {text}" + (" (last sample)" if stale else ""))
+            background, chunk = ("#d5d9d8", "#a9a197") if stale else ("#9ed9b8", "#f0ca66")
+            bar.setStyleSheet(
+                f"QProgressBar {{ background: {background}; color: #17231e; text-align: center; "
+                "border: 1px solid #57665f; border-radius: 3px; min-height: 19px; } "
+                f"QProgressBar::chunk {{ background: {chunk}; }}"
+            )
+            layout.addWidget(bar)
 
 
 class NodesPanel(QWidget):
-    def __init__(self, gateway, host_capabilities, show_routing, *, presence, workers=lambda: ()):
+    def __init__(self):
         super().__init__()
-        self.gateway = gateway
-        self.host_capabilities = host_capabilities
-        self.workers = workers
-        self.presence = presence
-        self.rows = None
-
         layout = QVBoxLayout(self)
-        self.notice = QLabel()
-        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice = QLabel("Waiting for Tailscale presence and machine readings.")
+        self.notice.setWordWrap(True)
         layout.addWidget(self.notice)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(("Device", "Tailscale", "Voice Harness capabilities"))
+        self.table = QTableWidget(0, 6)
+        self.table.setAccessibleName("Tailnet nodes and resources")
+        self.table.setHorizontalHeaderLabels(("Machine", "Tailscale and worker", "CPU", "GPU", "Last seen",
+                                              "Telemetry"))
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        headings = self.table.horizontalHeader()
+        headings.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        headings.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        headings.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.setWordWrap(True)
         layout.addWidget(self.table)
-        self.open_playback = QPushButton("Open playback receiver")
-        self.open_playback.setToolTip("Select the Voice Harness host in the device list.")
-        self.open_playback.setEnabled(False)
-        self.open_playback.clicked.connect(self.open_receiver)
-        self.table.currentItemChanged.connect(self.update_receiver_button)
-        layout.addWidget(self.open_playback)
-        if gateway is not None:
-            routing = QPushButton("Open phone routing")
-            routing.clicked.connect(show_routing)
-            layout.addWidget(routing)
+        self.rows = []
 
-        self.poll = QTimer(self, interval=8000)
-        self.poll.timeout.connect(self.refresh)
-        self.poll.start()
-        self.endpoints = QTimer(self, interval=1000)
-        self.endpoints.timeout.connect(self.render)
-        self.endpoints.start()
-        self.refresh()
-
-    def refresh(self):
-        self.presence.refresh()
-        self.render()
-
-    def render(self):
-        available, nodes = self.presence.snapshot()
-        self.notice.setText("Tailscale devices and connected Voice Harness capabilities." if available
-                            else "Tailscale status unavailable. Connected Voice Harness capabilities are shown below.")
-        receivers = self.gateway.receivers() if self.gateway else ()
-        workers = {}
-        for address, name, state, details in self.workers():
-            workers.setdefault(address, []).append((name, state, details))
-        phone = self.gateway.active if self.gateway else None
-        if phone is not None and phone.closed.is_set():
-            phone = None
-        matches = set()
-        rows = []
-        routes = []
-        phone_matched = False
-        host = self.host_capabilities()
-        for local, node in nodes or [(True, {"HostName": gethostname()})]:
-            addresses = node.get("TailscaleIPs") or []
-            capabilities = [host] if local else []
-            if phone is not None and phone.address in addresses:
-                capabilities.append("Phone microphone and playback")
-                phone_matched = True
-            for receiver in receivers:
-                if receiver.address in addresses:
-                    capabilities.append(f"Playback ready ({receiver.name})")
-                    matches.add(receiver.ident)
-            presence = ("Online" if node.get("Online") else "Offline") if available else "Unknown"
-            name = node.get("HostName") or node.get("DNSName") or "Unknown device"
-            for address in addresses:
-                capabilities.extend(f"{name}: {details}" for name, _, details in workers.pop(address, ()))
-            rows.append((name + (" (this PC)" if local else ""), presence,
-                         " · ".join(capabilities) or "No Voice Harness endpoint connected"))
-            hostname = (node.get("DNSName") or "").rstrip(".")
-            receiver_url = None
-            if local and self.gateway is not None:
-                receiver_url = f"{self.gateway.origin}/listen"
-            elif presence == "Online" and hostname.endswith(".ts.net"):
-                url = QUrl()
-                url.setScheme("https")
-                url.setHost(hostname)
-                url.setPath("/listen")
-                if url.isValid():
-                    receiver_url = url.toString()
-            routes.append((hostname, receiver_url))
-        if phone is not None and not phone_matched:
-            rows.append(("Phone browser", "Unmatched", "Phone microphone and playback"))
-            routes.append(("", None))
-        for receiver in receivers:
-            if receiver.ident not in matches:
-                rows.append((receiver.name, "Unmatched", "Playback ready"))
-                routes.append(("", None))
-        for group in workers.values():
-            for worker in group:
-                rows.append(worker)
-                routes.append(("", None))
-        snapshot = list(zip(rows, routes))
-        if snapshot == self.rows:
-            return
-        selected = self.table.currentItem()
-        selected_host = selected.data(Qt.ItemDataRole.UserRole) if selected is not None else None
-        self.rows = snapshot
+    def render(self, view):
+        self.notice.setText(view["inventory_error"] or (
+            "Tailscale status unavailable. Showing known devices." if not view["presence"] else ""))
+        rows = view["nodes"]
         self.table.setRowCount(len(rows))
-        self.table.clearSelection()
-        self.table.setCurrentItem(None)
-        for index, (row, (hostname, receiver_url)) in enumerate(snapshot):
-            for column, value in enumerate(row):
+        for index, row in enumerate(rows):
+            if index < len(self.rows) and row == self.rows[index]:
+                continue
+            sample = row["sample"]
+            telemetry = row.get("telemetry", "live" if sample else "sampling")
+            old = bool(sample and telemetry in ("stale", "unsupported", "unreachable"))
+            state = "Present in inventory · status unknown" if row["registered"] else row["state"]
+            link = " · ".join(filter(None, (state, row["details"] or row["worker"])))
+            name = row["name"] + (" (this PC)" if row["local"] else "")
+            for col, value in ((0, name), (1, link), (4, local_time(row["last_seen"])),
+                               (5, TELEMETRY_LABELS[telemetry])):
                 item = QTableWidgetItem(value)
-                item.setData(Qt.ItemDataRole.UserRole, hostname)
-                item.setData(Qt.ItemDataRole.UserRole + 1, receiver_url)
-                self.table.setItem(index, column, item)
-            if hostname and hostname == selected_host:
-                self.table.selectRow(index)
-        self.table.resizeRowsToContents()
-        self.update_receiver_button()
-
-    def receiver_url(self):
-        item = self.table.currentItem()
-        return item.data(Qt.ItemDataRole.UserRole + 1) if item is not None else None
-
-    def update_receiver_button(self):
-        self.open_playback.setEnabled(bool(self.receiver_url()))
-
-    def open_receiver(self):
-        url = self.receiver_url()
-        if url and not QDesktopServices.openUrl(QUrl(url)):
-            self.notice.setText("Could not open the playback receiver in your browser.")
-
-    def close_polling(self):
-        self.poll.stop()
-        self.endpoints.stop()
+                if col == 0:
+                    item.setToolTip("\n".join(row["addresses"]))
+                elif col == 5 and sample:
+                    item.setToolTip(f"{value} · last sample {local_time(sample['at'])}")
+                else:
+                    item.setToolTip(value)
+                self.table.setItem(index, col, item)
+            cpu, gpus = [], []
+            gpu_stale = old
+            if sample:
+                info = sample["cpu"]
+                cpu = [(f"{info['name']} · {info['cores']} logical CPUs", info["used"])]
+                for gpu in sample["gpus"]:
+                    gpu_stale |= gpu.get("stale", False)
+                    free, total = gpu["vram_available"], gpu["vram_total"]
+                    vram = (f"{max(0, total - free):,} used · {free:,} available · {total:,} MiB total"
+                            if free is not None and total is not None else "VRAM unavailable")
+                    label = f"{gpu['name']} · {vram}"
+                    if gpu.get("stale"):
+                        label += " · Last reading"
+                    gpus.append((label, gpu["used"]))
+            self.table.setCellWidget(index, 2, Capacity(cpu, old))
+            self.table.setCellWidget(index, 3, Capacity(gpus, gpu_stale))
+            self.table.resizeRowToContents(index)
+        self.rows = rows

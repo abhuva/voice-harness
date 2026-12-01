@@ -51,7 +51,7 @@ class Harness:
         self.state = state
         self.events = EventBus()
         self.telemetry = Telemetry()
-        self.models = ModelResidency(self.events)
+        self.models = ModelResidency(self.events, activity=self.telemetry.activity)
         self.queue = WorkStore(state)
         self.catalog = Catalog(state)
         self.admission = admission or Admission()
@@ -169,6 +169,7 @@ class Harness:
         with self._lock:
             if job is self._active:
                 job.stop.set()
+                self.telemetry.activity.stage(job.id, job.label, "Cancelling", job.work.scope, existing=True)
                 self._changed.notify_all()
 
     @contextmanager
@@ -266,7 +267,7 @@ class Harness:
         try:
             if self._admit_desktop(job, waiting):
                 self.events.publish(Event("job.claimed", job.work.scope))
-                with self._profile(job.id):
+                with self._profile(job.id), self.telemetry.observe(job.work.scope):
                     result = operation(job.stop) if not job.stop.is_set() else None
                     if isinstance(result, Outcome):
                         status = result.status
@@ -286,7 +287,11 @@ class Harness:
                     else:
                         self.queue.cancel(job.id)
                     self.state.finish(job.id, status)
+                except Exception:
+                    terminal = "interrupted"
+                    raise
                 finally:
+                    self.telemetry.activity.finish(job.id, terminal)
                     self._active = None
                     self._call_phases.clear()
                     self._running = False
@@ -367,7 +372,8 @@ class Harness:
         self.events.publish(Event("job.claimed", work.scope))
         artifact, terminal = None, "interrupted"
         try:
-            with self._profile(ident):
+            self.telemetry.activity.stage(ident, work.request.capability, "Executing", work.scope)
+            with self._profile(ident), self.telemetry.observe(work.scope):
                 if not token.is_set():
                     handler = worker.capabilities[work.request.capability]
                     artifact = handler(work, self.catalog.access(work), token)
@@ -381,7 +387,11 @@ class Harness:
                 try:
                     terminal = self.queue.finish(work, worker.id, terminal,
                                                  artifact if terminal == "completed" else None) or terminal
+                except Exception:
+                    terminal = "interrupted"
+                    raise
                 finally:
+                    self.telemetry.activity.finish(ident, terminal)
                     self._background.pop(ident, None)
                     self._reservations.pop(ident, None)
                     self._changed.notify_all()
@@ -440,7 +450,8 @@ class CallWork:
         terminal = "failed"
         self.activity("reply", True)
         try:
-            yield ReplyContext(refs, harness.catalog.access(job).read)
+            with harness.telemetry.observe(job.scope):
+                yield ReplyContext(refs, harness.catalog.access(job).read)
             terminal = "cancelled" if self.job.stop.is_set() else "completed"
         finally:
             self.activity("reply", False)

@@ -36,12 +36,14 @@ class ModelObservation:
 
 
 _LABEL = {"stt": "speech recognition", "tts": "Pocket TTS", "decision": "Jevos v5"}
+_MODULE = {"stt": "Speech recognition", "tts": "Speech synthesis", "decision": "Jevos scorer"}
 
 
 class ModelResidency:
-    def __init__(self, events, *, measure=working_set):
+    def __init__(self, events, *, measure=working_set, activity=None):
         self.events = events
         self.measure = measure
+        self.activity = activity
         self._entries = {}
         self._claimed = set()
         self._loading = {}
@@ -196,11 +198,15 @@ class ModelResidency:
         ident = uuid4().hex
         self.events.publish(Event("model.loading", scope, model=ModelNotice(ident, key.kind)))
         stage(f"Loading {_LABEL[key.kind]}")
-        before = self.measure(None)
-        started = monotonic()
+        if self.activity is not None:
+            model = key.configuration[1] if key.kind in ("stt", "tts") else "Jevos v5"
+            self.activity.stage(ident, _MODULE[key.kind], "Loading model", scope,
+                                model=f"{model} · {key.configuration[-1]}")
         model = None
         kept = False
         try:
+            before = self.measure(None)
+            started = monotonic()
             model = create()
             with self._lock:
                 self._loading[key.kind] = Resident(ident, key, model, None)
@@ -223,5 +229,7 @@ class ModelResidency:
             self.events.publish(Event("model.failed", scope, model=ModelNotice(ident, key.kind)))
             raise
         finally:
+            if self.activity is not None:
+                self.activity.finish(ident, "completed" if kept else "cancelled" if stop.is_set() else "failed")
             if model is not None and not kept:
                 self._dispose(Resident(ident, key, model, None), scope)

@@ -178,25 +178,6 @@ class Placement:
         with self._lock:
             return self._current[1] if self._current is not None else {}
 
-    def worker_rows(self):
-        rows = self.snapshot()
-        result = []
-        for ident, peer in self.peers.items():
-            row = rows.get(ident)
-            status = row.status if row else None
-            available = {offer.kind for offer in status.offers if offer not in status.failed} if status else set()
-            if status and status.completion_stale:
-                available.discard("completion")
-            details = " · ".join(
-                f"{LABELS[kind]} {'busy' if kind in status.busy else 'available' if kind in available else 'unavailable'}"
-                for kind in peer.capabilities
-            ) if status else (row.probe_error if row and row.probe_error else "Worker unreachable")
-            if status and row.missed_probes:
-                details += " · retrying worker check"
-            result.append((urlsplit(peer.client.url).hostname, peer.name,
-                           "Worker reachable" if status else "Unreachable", details))
-        return tuple(result)
-
     def _read(self, last):
         try:
             local = inventory(self.settings, self.directory)
@@ -256,7 +237,7 @@ class Placement:
                     raise WorkerTransportError("Tailscale status is temporarily unavailable.")
                 if address not in peers_on_tailnet:
                     raise WorkerUnavailable("Worker address is absent from this tailnet.")
-            status = peer.client.status()
+            status = peer.client.status(monitoring=True)
         except WorkerTransportError as exc:
             return Placement._probe_failure(peer, previous, str(exc))
         except VoiceError as exc:

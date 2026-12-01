@@ -1,70 +1,78 @@
-"""Show phone and receiver links and edit the saved playback destination."""
+"""Phone gateway settings rendered from the running host's snapshot."""
 
-from socket import gethostname
-
-from PyQt6.QtCore import QTimer, QUrl
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QWidget
-
-from .contracts import VoiceError
+from PyQt6.QtWidgets import QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 
 class PhoneControls(QWidget):
-    def __init__(self, application, origin, *, show_receiver):
+    save_requested = pyqtSignal(str)
+
+    def __init__(self):
         super().__init__()
-        self.application = application
-        form = QFormLayout(self)
-        self.link = QLineEdit(f"{origin}/")
-        self.link.setReadOnly(True)
-        form.addRow("Phone &link", self.link)
-        form.addRow("Access", QLabel("Tailscale Serve" if origin.startswith("https://") else "This PC only"))
-        form.addRow("Microphone", QLabel("Phone browser"))
-        form.addRow("Processing", QLabel(f"{gethostname()} (this PC)"))
-        if show_receiver:
-            receiver_link = QLineEdit(f"{origin}/listen")
-            receiver_link.setReadOnly(True)
-            form.addRow("Playback receiver &link", receiver_link)
-            open_receiver = QPushButton("Open playback receiver")
-            open_receiver.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(receiver_link.text())))
-            form.addRow(open_receiver)
-
+        layout = QVBoxLayout(self)
+        self.availability = QLabel("Waiting for the local harness.")
+        layout.addWidget(self.availability)
+        self.form = QWidget()
+        form = QFormLayout(self.form)
+        self.link = QLineEdit(readOnly=True)
+        self.receiver = QLineEdit(readOnly=True)
+        self.link.setPlaceholderText("Available when the phone gateway is running")
+        self.receiver.setPlaceholderText("Available when the phone gateway is running")
+        form.addRow("&Phone link", self.link)
+        form.addRow("Playback &receiver link", self.receiver)
         self.output = QComboBox()
-        self.output_status = QLabel(application.phone_output_error or "Applies to the next phone call.")
-        self.output_status.setAccessibleName("Phone playback status")
         form.addRow("Play phone call &replies on", self.output)
-        form.addRow(self.output_status)
-        self.refresh_outputs()
-        self.output.currentIndexChanged.connect(self.save_output)
-        if show_receiver:
-            refresh = QTimer(self, interval=1000)
-            refresh.timeout.connect(self.refresh_outputs)
-            refresh.start()
+        self.save = QPushButton("Save playback destination")
+        self.save.clicked.connect(lambda: self.save_requested.emit(self.output.currentData()))
+        form.addRow(self.save)
+        self.notice = QLabel("Applies to the next phone call.")
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setWordWrap(True)
+        form.addRow(self.notice)
+        layout.addWidget(self.form)
+        self.receivers = QWidget()
+        receiver_form = QFormLayout(self.receivers)
+        self.receiver_host = QComboBox()
+        receiver_form.addRow("Playback receiver &host", self.receiver_host)
+        self.open_receiver = QPushButton("Open playback receiver")
+        self.open_receiver.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(self.receiver_host.currentData())))
+        receiver_form.addRow(self.open_receiver)
+        layout.addWidget(self.receivers)
+        layout.addStretch()
+        self.form.hide()
+        self.receivers.hide()
+        self.saved = None
+        self.destinations = None
+        self.endpoints = None
 
-    def refresh_outputs(self):
-        output = self.output
-        saved = self.application.phone_output
-        items = [("Smartphone", "phone"), ("Work PC default audio output", "desktop")]
-        for receiver in self.application.phone_destinations():
-            label = f"{receiver.name} ({receiver.address})" if receiver.address else receiver.name
-            items.append((label, f"receiver:{receiver.ident}"))
-        if not any(value == saved for _, value in items):
-            items.append(("Saved playback receiver disconnected", saved))
-        if items == [(output.itemText(i), output.itemData(i)) for i in range(output.count())]:
-            return
-        previous = output.blockSignals(True)
-        output.clear()
-        for label, value in items:
-            output.addItem(label, value)
-        output.setCurrentIndex(output.findData(saved))
-        output.blockSignals(previous)
-
-    def save_output(self, _index):
-        try:
-            self.application.save_phone_output(self.output.currentData())
-        except (OSError, VoiceError):
-            previous = self.output.blockSignals(True)
-            self.output.setCurrentIndex(self.output.findData(self.application.phone_output))
-            self.output.blockSignals(previous)
-            self.output_status.setText("Could not save the phone playback destination.")
-        else:
-            self.output_status.setText("Saved for the next phone call.")
+    def render(self, phone):
+        origin = phone["origin"]
+        self.availability.setText("Phone gateway is disabled. Start the harness with -Phone to use the phone link."
+                                  if not origin else
+                                  "Private Tailscale Serve access" if origin.startswith("https://")
+                                  else "Phone gateway is available on this PC.")
+        endpoints = phone["endpoints"]
+        self.receivers.setVisible(bool(endpoints))
+        if self.endpoints != endpoints:
+            selected = self.receiver_host.currentData()
+            self.receiver_host.clear()
+            for label, url in endpoints:
+                self.receiver_host.addItem(label, url)
+            self.receiver_host.setCurrentIndex(max(0, self.receiver_host.findData(selected)))
+            self.endpoints = endpoints
+        self.form.show()
+        self.link.setText(origin + "/" if origin else "")
+        self.receiver.setText(origin + "/listen" if origin else "")
+        saved, destinations = phone["saved"], phone["destinations"]
+        if self.saved != saved or self.destinations != destinations:
+            preferred = self.output.currentData() if self.saved == saved else saved
+            self.output.clear()
+            for label, value in destinations:
+                self.output.addItem(label, value)
+            index = self.output.findData(preferred)
+            self.output.setCurrentIndex(index if index >= 0 else self.output.findData(saved))
+        self.saved, self.destinations = saved, destinations
+        if phone["error"]:
+            self.notice.setText(phone["error"])

@@ -1,6 +1,6 @@
-"""Independent read-only desktop monitor for the local harness."""
+"""Detailed tables behind the Monitor's Activity tab."""
 
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHeaderView, QLabel, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -40,24 +40,21 @@ class Table(QTableWidget):
                 self.setItem(y, x, item)
 
 
-def model_text(key):
-    if key.kind == "stt":
-        device = "GPU (Vulkan)" if key.configuration[-1] == "vulkan" else "CPU"
-        return f"{STT_MODELS.get(key.configuration[1], key.configuration[1])} · {device}"
-    if key.kind == "tts":
-        device = "GPU (CUDA)" if key.configuration[-1] == "cuda" else "CPU"
-        model = key.configuration[1]
+def model_text(row):
+    kind, backend, model = row["kind"], row["backend"], row["model"]
+    if kind == "stt":
+        device = "GPU (Vulkan)" if backend == "vulkan" else "CPU"
+        return f"{STT_MODELS.get(model, model)} · {device}"
+    if kind == "tts":
+        device = "GPU (CUDA)" if backend == "cuda" else "CPU"
         label = "Silencio-2 English" if model == "silencio2" else f"Pocket TTS {model.upper()} REFL"
         return f"{label} · {device}"
-    return VULKAN_LABEL if key.configuration[-1] == "vulkan" else "Jevos v5 OpenVINO INT8 · CPU"
+    return VULKAN_LABEL if backend == "vulkan" else "Jevos v5 OpenVINO INT8 · CPU"
 
 
-class MonitorWindow(QWidget):
-    def __init__(self, monitor, parent):
-        super().__init__(parent, Qt.WindowType.Window)
-        self.setWindowTitle("Voice Harness Monitor")
-        self.resize(1040, 580)
-        self.monitor = monitor
+class Diagnostics(QWidget):
+    def __init__(self):
+        super().__init__()
         layout = QVBoxLayout(self)
         self.hardware = QLabel("Reading CPU, GPU and memory…")
         self.hardware.setTextFormat(Qt.TextFormat.PlainText)
@@ -92,29 +89,16 @@ class MonitorWindow(QWidget):
         self.note = QLabel(self.timing_note)
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
-        self.timer = QTimer(self)
-        self.timer.setInterval(1000)
-        self.timer.timeout.connect(self.refresh)
 
-    def showEvent(self, event):
-        self.refresh()
-        self.timer.start()
-        super().showEvent(event)
-
-    def hideEvent(self, event):
-        self.timer.stop()
-        super().hideEvent(event)
-
-    def refresh(self):
-        snapshot = self.monitor.snapshot()
-        self.hardware.setText(snapshot.hardware)
-        modules = snapshot.modules
+    def render(self, snapshot):
+        self.hardware.setText(snapshot["hardware"])
+        modules = snapshot["modules"]
         names = (*MODULES, *sorted(set(modules) - set(MODULES)))
         self.modules.load(tuple(
             (name, "Online" if name in modules or name == MODULES[0] else "Idle") for name in names
         ))
-        self.models.load(tuple(self.model_row(row, snapshot.usage) for row in snapshot.models))
-        load, released = snapshot.load_seconds, snapshot.released_bytes
+        self.models.load(tuple(self.model_row(row, snapshot["usage"]) for row in snapshot["models"]))
+        load, released = snapshot["load_seconds"], snapshot["released_bytes"]
         cold = "—" if load is None else f"{load:.2f} s"
         memory = "—" if released is None else f"{released / 2**20:,.0f} MiB"
         self.stt_stats.setText(f"Last cold STT load {cold} · STT working-set decrease at idle unload {memory}")
@@ -122,18 +106,19 @@ class MonitorWindow(QWidget):
         def seconds(value):
             return "—" if value is None else f"{value:.3f} s"
 
-        self.latency.load(tuple((timing.started.strftime("%H:%M:%S"), *(seconds(x) for x in timing.seconds()), scope.turn_id[:8])
-                                for scope, timing in reversed(snapshot.turns)))
-        if snapshot.jobs is not None:
+        self.latency.load(tuple((start, *(seconds(x) for x in readings), turn[:8])
+                                for start, readings, turn in snapshot["turns"]))
+        if snapshot["jobs"] is not None:
             self.jobs.load(tuple((capability, status.title(), owner or "—", ident[:8], turn[:8] if turn else "—")
-                                 for ident, capability, status, owner, turn in snapshot.jobs))
+                                 for ident, capability, status, owner, turn in snapshot["jobs"]))
             self.note.setText(self.timing_note)
         else:
             self.note.setText("Could not read the local job history.")
 
     def model_row(self, row, usage):
-        measured = usage.get(row.id)
-        gpu_backend = row.key.configuration[-1] in ("vulkan", "cuda")
+        measured = usage.get(str(row["id"]), {})
+        kind = row["kind"]
+        gpu_backend = row["backend"] in ("vulkan", "cuda")
 
         def memory(size):
             return "—" if size is None else f"{size / 2**20:,.0f} MiB"
@@ -141,10 +126,11 @@ class MonitorWindow(QWidget):
         def percent(value):
             return "—" if value is None else f"{value:.1f}%"
 
-        cpu = percent(measured.cpu_pct if measured else None)
-        if row.id is not None and row.pid is None and row.key.kind == "stt":
+        cpu = percent(measured.get("cpu_pct"))
+        if row["id"] is not None and row["pid"] is None and kind == "stt":
             cpu = "Shared"
-        gpu = percent(measured.gpu_pct if measured else None) if gpu_backend else "0.0%"
-        vram = memory(measured.vram if measured else None) if gpu_backend else "0 MiB"
-        host = measured.rss if measured and measured.rss is not None else row.memory
-        return DISPLAY_MODELS[row.key.kind], model_text(row.key), row.state, memory(host), cpu, gpu, vram
+        gpu = percent(measured.get("gpu_pct")) if gpu_backend else "0.0%"
+        vram = memory(measured.get("vram")) if gpu_backend else "0 MiB"
+        host = measured.get("rss")
+        return (DISPLAY_MODELS.get(kind, kind), model_text(row), row["state"],
+                memory(row["memory"] if host is None else host), cpu, gpu, vram)

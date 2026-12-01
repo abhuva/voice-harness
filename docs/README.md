@@ -20,7 +20,7 @@ the session workflow. Office Pi review handles selected committed files separate
 - [Find the grouped desktop tabs](operations.md#desktop-window).
 - [Choose a TTS model or clone a voice](operations.md#tts-and-voice-cloning) using local recordings.
 - [Adjust voice interruption](operations.md#during-a-call) or recover an uncertain delivery.
-- [Inspect runtime activity or configure Jevos](operations.md#monitoring-and-jevos).
+- [Monitor nodes, resources, and live work](operations.md#monitor) or [configure Jevos](operations.md#jevos).
 - [Use a phone over Tailscale](operations.md#phone-calls).
 - [Create sessions and model profiles](operations.md#reply-profiles) or [place models on another node](operations.md#model-routing).
 - [Run text completion](operations.md#text-completion) on this machine or an approved Tailnet worker.

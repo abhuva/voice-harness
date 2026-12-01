@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Harness · Monitor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/trellis.css">
+  <link rel="stylesheet" href="/workspace.css">
+  <script type="module" src="/workspace.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <div><h1>Voice Harness</h1><p>Monitor workspace</p></div>
+    </div>
+    <div id="connection" class="connection" role="status"><i></i><span>Connecting to the harness</span></div>
+  </header>
+  <header class="workspace-bar">
+    <nav id="launchers" aria-label="Monitor views"></nav>
+    <div class="workspace-actions">
+      <button id="overview" type="button" title="Return to the full workspace">Overview</button>
+      <button id="reset" type="button" title="Restore the default workspace layout">Reset layout</button>
+    </div>
+  </header>
+  <main id="workspace" aria-label="Monitor workspace"></main>
+  <dialog id="details" aria-labelledby="detail-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="detail-title">Activity details</h2>
+      <button type="submit" class="quiet" autofocus>Close</button>
+    </form>
+    <dl id="detail-fields"></dl>
+  </dialog>
+</body>
+</html>
