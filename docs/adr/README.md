@@ -40,3 +40,6 @@ reviewed: 2026-11-26
 | [ADR-031 Embed the Monitor workspace in a Windows window](031-embedded-monitor-window.md) | Accepted |
 | [ADR-032 Manage the headless host and voice settings from Monitor](032-monitor-voice-and-lifecycle.md) | Accepted |
 | [ADR-033 Move the remaining desktop workflows to Trellis](033-trellis-operator-workspace.md) | Accepted |
+| [ADR-034 Save and switch named workspaces](034-named-workspaces.md) | Accepted |
+| [ADR-035 Spatial navigation between workspaces](035-workspace-map.md) | Accepted |
+| [ADR-036 Save workspace layouts explicitly](036-explicit-workspace-saves.md) | Accepted |

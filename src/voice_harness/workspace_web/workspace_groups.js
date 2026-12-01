@@ -26,7 +26,6 @@ export function workspaceGroups(types, initial, theme) {
   indicator.setAttribute("aria-hidden", "true");
   document.body.append(indicator);
   let outer;
-  let changed = () => {};
 
   function clearDrop() {
     indicator.hidden = true;
@@ -86,6 +85,10 @@ export function workspaceGroups(types, initial, theme) {
     };
   }
 
+  function groupDocument(stored) {
+    return stored ? sanitize(stored, type => Object.hasOwn(types, type)) : emptyDocument();
+  }
+
   const groupType = {
     title: "Window group",
     icon: "▦",
@@ -99,11 +102,10 @@ export function workspaceGroups(types, initial, theme) {
       feedback.setAttribute("role", "status");
       root.append(content, hint, feedback);
       const entry = { id: view.id };
-      const stored = saved.get(view.id);
       entry.workspace = createWorkspace(content, {
         ...dragOptions(entry),
         types, theme, navigation: "free", label: view.title,
-        document: stored ? sanitize(stored, type => Object.hasOwn(types, type)) : emptyDocument(),
+        document: groupDocument(saved.get(view.id)),
       });
       mounted.set(view.id, entry);
       roots.set(entry.workspace.element, entry);
@@ -112,10 +114,8 @@ export function workspaceGroups(types, initial, theme) {
         saved.set(view.id, layout);
         hint.hidden = !!layout.root || !!layout.floating.length;
         feedback.textContent = "";
-        changed();
       }
       entry.workspace.on("change", record);
-      entry.workspace.on("navigate", record);
       entry.workspace.element.addEventListener("keydown", event => {
         if (event.key === "Escape" && !event.defaultPrevented && !entry.workspace.navigation.framed &&
             outer?.workspace.navigation.framed === view.panelId) {
@@ -153,15 +153,26 @@ export function workspaceGroups(types, initial, theme) {
 
   return {
     type: groupType,
-    attach(workspace, onChange) {
+    attach(workspace) {
       outer = { workspace };
-      changed = onChange;
       roots.set(workspace.element, outer);
       workspace.update({
         ...dragOptions(outer),
         allowTabDrop: (source, target) => ![...source.views, ...target?.views ?? []]
           .some(id => workspace.getDocument().views[id]?.type === GROUP_TYPE),
       });
+    },
+    restore(layout, groupLayouts) {
+      clearDrop();
+      const previous = new Map(mounted);
+      const next = new Map(Object.entries(groupLayouts ?? {}));
+      saved.clear();
+      for (const [id, document] of next) saved.set(id, document);
+      outer.workspace.setDocument(layout, { animate: false });
+      for (const [id, entry] of mounted) {
+        if (previous.get(id) === entry)
+          entry.workspace.setDocument(groupDocument(next.get(id)), { animate: false });
+      }
     },
     groups,
     create(name) {

@@ -121,6 +121,34 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(len({call[2].job_id for call in self.models.calls}), 3)
         self.assertEqual(self.worker.claims, {})
 
+    def test_synthesis_uses_separate_execution_and_result_time_limits(self):
+        release = Event()
+        execute = self.models.execute
+        request = self.client.request
+        readings = []
+
+        def delayed(*args, **kwargs):
+            release.wait(5)
+            return execute(*args, **kwargs)
+
+        def observe(method, path, payload=None, **options):
+            if method == "GET" and path.startswith("/jobs/") and not readings:
+                now = monotonic()
+                with self.worker.lock:
+                    claim = self.worker.claims[path.rsplit("/", 1)[1]]
+                    readings.append((claim.deadline - now, options["deadline"] - now, options["timeout"]))
+                release.set()
+            return request(method, path, payload, **options)
+
+        with patch.object(self.models, "execute", side_effect=delayed), \
+                patch.object(self.client, "request", side_effect=observe):
+            result = RemoteSynthesis(self.client, TTS, 0.3, self.scope).render("Fixture speech.", Event())
+        self.assertEqual(result.rate, 24000)
+        [(worker_budget, recovery, timeout)] = readings
+        self.assertAlmostEqual(worker_budget, 240, delta=3)
+        self.assertAlmostEqual(recovery, 30, delta=1)
+        self.assertEqual(timeout, 15)
+
     def test_worker_rejects_bad_key_identity_and_web_origin(self):
         with self.assertRaises(WorkerUnavailable):
             NodeClient(self.url, "0" * 64, self.identity.ident).status()

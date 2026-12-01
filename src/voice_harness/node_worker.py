@@ -20,7 +20,7 @@ from uuid import uuid4
 import numpy as np
 
 from .admission import available_memory
-from .completion import CompletionRequest, completion_job_seconds
+from .completion import CompletionRequest
 from .completion_runtime import CompletionRuntime
 from .model_discovery import DEFAULT_RAM, DEFAULT_VRAM
 from .contracts import CallInput, Message, ModelCleanupError, VoiceError
@@ -36,7 +36,7 @@ from .node_protocol import (
     API, CAPABILITIES, COMPLETION_HEADER, LABELS, MAX_COMPLETION_INPUT, MAX_INPUT, MAX_REPLY, MODEL_SETTINGS,
     MAX_WORKER_CLAIMS, MONITOR_HEADER, PORT, RECENT_OBSERVED_SPANS,
     ModelChoice, ModelDefaults,
-    NodeStatus, Offer, TtsChoice, TtsDefaults, node_id, private_address, valid_token,
+    NodeStatus, Offer, TtsChoice, TtsDefaults, node_id, private_address, valid_token, worker_job_seconds,
 )
 from .presets import OutputSettings, SynthesisSettings, VoiceLibrary
 from .recognizer import DictateRecognizer, recognition_key
@@ -547,7 +547,7 @@ class Worker:
                 if digest != claim.input_digest:
                     raise ValueError("Job input does not match the original submission.")
                 return self._receipt(claim)
-            limit = completion_job_seconds(payload) if claim.offer.kind == "completion" else 90
+            limit = worker_job_seconds(claim.offer.kind, payload)
             claim.input_digest = digest
             claim.state, claim.deadline = "running", monotonic() + limit
             self._stage(claim, "Starting")

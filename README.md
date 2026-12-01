@@ -11,13 +11,16 @@ Tailnet worker. Desktop text, desktop voice, and phone calls over private Tailsc
 1. Keep the existing Windows speech bundle in the sibling `kindroid/var` directory
    or restore it in this repository's `var` directory. Double-click
    **Start Voice Harness.bat**, or run `.\scripts\start.ps1 -Assets 'D:\voice-bundle'`
-   to specify a different bundle. In Monitor, click **Start harness**.
+   to specify a different bundle. In Monitor, click the red **Stopped** status
+   in the top bar to start the harness.
    On a new installation, run `.\scripts\setup-monitor.ps1` first.
    See [setup and operation](docs/operations.md) for the expected layout.
-2. Save a profile in **Chat → Local Model** or **Chat → Cloud Model**. The
+2. Open the workspace sidebar with the button at the top left. Save a profile
+   in **Chat → Local Model** or **Chat → Cloud Model**. The
    built-in Kindroid profile uses `KINDROID_AI_ID` and `KINDROID_API_KEY` from
-   the host’s local `.env`. Open **Chat → Sessions** to resume a conversation or
-   create one using a model profile and optional prompt profile.
+   the host’s local `.env`. Open **Chat → Profile** to select a conversation or
+   create one using a model profile and optional prompt profile. Open
+   **Chat → Sessions** for the conversation and call controls.
 3. Type a message and click **Send**, or click **Call** and speak when the status
    shows **Listening**. Pause to send the turn. The session saves both kinds of turns.
    The microphone stays open, and speech recognition loads on demand by default. During a
@@ -27,9 +30,9 @@ Tailnet worker. Desktop text, desktop voice, and phone calls over private Tailsc
    If the app asks you to check delivery, review the outcome with the provider used
    for that turn and click **I checked delivery** to enable a new call.
 
-Expand **Playback** in **Chat → Sessions** for live speed and EQ controls and mute for
-the next call. **Save playback settings** keeps those choices across restarts.
-The microphone and output meters stay visible. In Monitor, open **Voice → SST**,
+Open **Chat → Sound Control** for live speed and EQ controls and mute for the
+next call. **Save playback settings** keeps those choices across restarts.
+**Chat → dB Meters** shows microphone and output levels. In Monitor, open **Voice → SST**,
 clear **Load recognizer on demand and unload after silence** to load at call
 startup and keep the model warm after **Stop**. The tab also controls pause timing
 and interruption. Click **Save SST settings** to use the selected recognizer and
@@ -59,7 +62,11 @@ See [setup and operation](docs/operations.md) for the recording formats and stor
 Open **Start Voice Harness.bat** or **Start Monitor.bat**.
 The Trellis workspace opens in its own Windows window and connects to the
 running host. For first-time setup, run `.\scripts\setup-monitor.ps1`.
-Use Monitor's **Harness** panel to start and stop the headless host.
+Click the green **Connected** status in the top bar and choose **Yes** to stop
+the headless host.
+Open **Workspace Map** in the bottom status bar to arrange and enter your
+saved workspaces. Use **Save workspace** in the workspace name menu to keep
+an arrangement or **Save map** to keep your tile layout.
 Dock **Nodes**, **Timeline**, and **Log** beside each other or zoom into one.
 **Diagnostics** shows recent jobs, model readings, and call timings.
 **Routing** assigns SST, TTS,
