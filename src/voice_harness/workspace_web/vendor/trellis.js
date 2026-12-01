@@ -2208,7 +2208,7 @@ function createNavigator(host) {
     (e) => {
       if (!free()) return;
       const target = e.target;
-      if (target.closest?.(".trellis-menu")) return;
+      if (target.closest?.(".trellis") !== host.root || target.closest(".trellis-menu")) return;
       if (matchesChord(e, host.gestureKeys().step, held)) return step(e);
       const owner = host.gestureOwner(target);
       if (e.ctrlKey) {

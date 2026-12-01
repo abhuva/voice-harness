@@ -35,7 +35,7 @@ export const localModel = {
       [id, field(settings, label, "number", { min, max, step, required: true })]));
     const thinking = field(settings, "Thinking mode", "select");
     choiceList(thinking, [["off", "Off"], ["on", "On"], ["server", "Server default"]], "off");
-    thinking.addEventListener("change", () => { fields.thinking_limit.disabled = thinking.value !== "on"; });
+    thinking.addEventListener("change", updateThinkingLimit);
     const stream = field(settings, "Stream replies", "checkbox");
     const saveSettings = button(settings, "Save settings", async () => {
       if (valid() && await run("completion_settings", selection()) !== undefined)
@@ -96,6 +96,7 @@ export const localModel = {
     const reasonText = element("pre", "operator-pre");
     reasoning.append(reasonText);
     let data, completion, previousTarget, wanted;
+    let editable = false;
     for (const control of [catalogue, profiles, name, send, stop, clear, saveModel, saveSettings, reload])
       control.disabled = true;
 
@@ -106,10 +107,14 @@ export const localModel = {
       return { target: completion.target, offer, generation };
     }
     function valid() { return catalogue.value && Object.values(fields).every(input => input.reportValidity()); }
+    function updateThinkingLimit() {
+      fields.thinking_limit.disabled = !editable || thinking.value !== "on";
+    }
     function fill(settings) {
       if (!settings) return;
       for (const [id, input] of Object.entries(fields)) input.value = settings[id];
       thinking.value = settings.thinking;
+      updateThinkingLimit();
       stream.checked = settings.stream;
     }
     function loadSettings() {
@@ -140,7 +145,7 @@ export const localModel = {
       data = state.operator;
       completion = data?.completion;
       const active = completion?.result.id && !completion.result.complete;
-      const editable = !!(data && !state.operatorPending && !state.saving && !data.session.controls.busy);
+      editable = !!(data && !state.operatorPending && !state.saving && !data.session.controls.busy);
       for (const input of [catalogue, profiles, name, ...Object.values(fields), thinking, stream, context,
         system, user, load, reset, clear, send, saveSettings, saveModel]) input.disabled = !editable;
       stop.disabled = !active || state.operatorPending;
@@ -167,7 +172,7 @@ export const localModel = {
         wanted = null;
       }
       send.disabled = saveSettings.disabled = saveModel.disabled = !editable || !catalogue.value;
-      fields.thinking_limit.disabled = !editable || thinking.value !== "on";
+      updateThinkingLimit();
       const result = completion.result;
       const entries = [...(completion.recent ?? []).filter(entry => entry.id !== result.id),
         ...(result.id ? [result] : [])];

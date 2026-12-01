@@ -7,6 +7,10 @@ from threading import Lock
 from time import monotonic
 
 from .contracts import VoiceError
+from .windows_process import WindowsJob
+
+
+STARTUP_TIMEOUT = 30
 
 
 class WorkspaceHost:
@@ -16,37 +20,67 @@ class WorkspaceHost:
         self.exchange = exchange
         self.lock = Lock()
         self.process = None
+        self.job = None
         self.started = 0
         self.stopping = False
+        self.failure = ""
 
     def status(self):
         with self.lock:
             return self._status()
 
     def _status(self):
+        if self.job is not None and self.failure:
+            return self._clean_startup()
         try:
-            return self.exchange(self.root, "host_status")
+            return self._connected(self.exchange(self.root, "host_status"))
         except VoiceError:
             try:
                 self.exchange(self.root, "snapshot")
             except (OSError, VoiceError):
                 pass
             else:
-                return {"state": "running", "mode": "legacy"}
+                return self._connected({"state": "running", "mode": "legacy"})
         except OSError:
             pass
         if self.process is None:
-            return {"state": "stopped"}
+            return {"state": "failed", "message": self.failure} if self.failure else {"state": "stopped"}
         code = self.process.poll()
+        if self.job is not None:
+            if code is not None:
+                self.failure = f"The headless host exited before Monitor connected (code {code})."
+            elif monotonic() - self.started >= STARTUP_TIMEOUT:
+                self.failure = "The headless host did not open its Monitor connection in time."
+            if self.failure:
+                return self._clean_startup()
+            return {"state": "starting", "mode": "headless", "message": "Waiting for the local harness."}
         if code is None:
             if self.stopping:
                 return {"state": "stopping", "mode": "headless", "message": "Waiting for local workers to close."}
-            message = "Waiting for the local harness."
-            if monotonic() - self.started > 30:
-                message = "The process is still running. Waiting for its Monitor connection."
-            return {"state": "starting", "mode": "headless", "message": message}
-        return ({"state": "failed", "message": f"The headless host exited with code {code}."}
-                if code else {"state": "stopped"})
+            return {"state": "running", "mode": "headless", "message": "Waiting for its Monitor connection."}
+        self.process.close()
+        self.process = None
+        self.failure = f"The headless host exited with code {code}." if code else ""
+        return {"state": "failed", "message": self.failure} if self.failure else {"state": "stopped"}
+
+    def _connected(self, state):
+        if self.job is not None:
+            self.job.close()
+            self.job = None
+        return state
+
+    def _clean_startup(self):
+        try:
+            if self.job.active():
+                self.job.terminate()
+                if self.job.active():
+                    return {"state": "stopping", "mode": "headless", "message": "Cleaning up the failed startup."}
+        except OSError:
+            return {"state": "stopping", "mode": "headless", "message": "Waiting to clean up the failed startup."}
+        self.job.close()
+        self.process.close()
+        self.job = self.process = None
+        return {"state": "failed", "message": self.failure}
 
     def start(self):
         with self.lock:
@@ -64,11 +98,17 @@ class WorkspaceHost:
             powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             args = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script),
                     "-Root", str(self.root), "-Headless", "-Assets", str(assets)]
-            self.process = subprocess.Popen(args, cwd=self.root, stdin=subprocess.DEVNULL,
-                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+            job = WindowsJob()
+            try:
+                self.process = job.launch(args, cwd=self.root, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                job.close()
+                raise
+            self.job = job
             self.started = monotonic()
             self.stopping = False
+            self.failure = ""
             return {"state": "starting", "mode": "headless", "message": "Starting the headless harness."}
 
     def stop(self):
@@ -79,3 +119,12 @@ class WorkspaceHost:
                 return state
             except OSError:
                 return self._status()
+
+    def close(self):
+        with self.lock:
+            if self.job is not None:
+                self.job.close()
+                self.job = None
+            if self.process is not None:
+                self.process.close()
+                self.process = None

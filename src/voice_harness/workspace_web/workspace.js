@@ -252,7 +252,6 @@ async function start() {
     }
   }
   workspace ??= createWorkspace(host, options);
-  if (!workspace.views({ type: "host" }).length) workspace.open("host", { id: "host", placement: "side", focus: false });
   const persist = layoutPersistence(workspace, saved, theme, groups);
   let queued = false;
   function saveLayout() {
@@ -266,6 +265,8 @@ async function start() {
   groups.attach(workspace, saveLayout);
   workspace.on("change", saveLayout);
   workspace.on("navigate", saveLayout);
+  if (!groups.windows().some(view => view.type === "host"))
+    workspace.open("host", { id: "host", placement: "side", focus: false });
   theme.addEventListener("change", () => {
     document.documentElement.dataset.theme = theme.value;
     workspace.update({ theme: theme.value });

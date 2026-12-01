@@ -57,6 +57,43 @@ class WindowsProcess:
         self.api.CloseHandle(self.handle)
 
 
+class WindowsJob:
+    """Track a detached process tree that can be stopped during startup."""
+
+    def __init__(self):
+        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = wintypes.HANDLE
+        self.api.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        self.api.CreateJobObjectW.restype = handle
+        self.api.QueryInformationJobObject.argtypes = (
+            handle, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
+        self.api.TerminateJobObject.argtypes = (handle, wintypes.UINT)
+        self.api.CloseHandle.argtypes = (handle,)
+        self.handle = self.api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def launch(self, args, **options):
+        return launch_in_job(self.handle, args, **options)
+
+    def active(self):
+        class Accounting(ctypes.Structure):
+            _fields_ = [("times", ctypes.c_longlong * 4), ("page_faults", wintypes.DWORD),
+                        ("total", wintypes.DWORD), ("active", wintypes.DWORD), ("terminated", wintypes.DWORD)]
+
+        counts = Accounting()
+        if not self.api.QueryInformationJobObject(self.handle, 1, ctypes.byref(counts), ctypes.sizeof(counts), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return counts.active != 0
+
+    def terminate(self):
+        if not self.api.TerminateJobObject(self.handle, 1):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self):
+        self.api.CloseHandle(self.handle)
+
+
 def launch_in_job(job, command, *, stdin, stdout, stderr, env=None, cwd=None):
     import _winapi
     import msvcrt

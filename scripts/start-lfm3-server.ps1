@@ -32,6 +32,17 @@ function Test-Catalog {
 
 if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
     if (!(Test-Catalog)) { throw "Port $Port is already in use by a server without the installed LFM3 models." }
+    foreach ($id in $available) {
+        $contextSize = $null
+        try {
+            $model = [uri]::EscapeDataString($id)
+            $props = Invoke-RestMethod -UseBasicParsing -TimeoutSec 15 -Uri "$origin/props?model=$model"
+            $contextSize = $props.default_generation_settings.n_ctx -as [long]
+        } catch { }
+        if ($null -eq $contextSize -or $contextSize -lt $Context) {
+            throw "Could not verify at least $Context context tokens for $id on port $Port. Stop that LFM3 server and rerun with -Context $Context."
+        }
+    }
     return $available
 }
 

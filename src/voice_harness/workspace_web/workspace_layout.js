@@ -74,7 +74,10 @@ export function transferPanel(source, destination, lifted, sourceId, target) {
       return edge === "top" || edge === "left" ? split(incoming, panel, axis) : split(panel, incoming, axis);
     };
     into.root = mapTree(into.root, panel => panel.id === target?.panelId ? dock(panel) : panel);
-    if (!found) into.root = into.root ? dock(into.root) : incoming;
+    if (!found) {
+      if (target?.panelId) return null;
+      into.root = into.root ? dock(into.root) : incoming;
+    }
   }
   into = sanitize(into);
   if (!members.every(id => into.views[id])) return null;
@@ -85,22 +88,48 @@ export function dissolveGroup(layout, id, inner) {
   const group = layout.views[id];
   if (group?.type !== GROUP_TYPE || Object.keys(inner.views).some(member => layout.views[member])) return null;
   const isHolder = panel => panel.views.includes(id);
+  const retained = new Set();
+  mapPanels(layout, panel => {
+    if (!isHolder(panel) || panel.views.length > 1) retained.add(panel.id);
+    return panel;
+  });
+  const renamed = new Map();
+  const contents = mapPanels(inner, panel => {
+    if (!retained.has(panel.id)) return panel;
+    const next = panelId();
+    renamed.set(panel.id, next);
+    return { ...panel, id: next };
+  });
+  const removeGroup = panel => {
+    if (!isHolder(panel)) return panel;
+    const views = panel.views.filter(view => view !== id);
+    if (!views.length) return null;
+    return { ...panel, views, selected: panel.selected === id ? views[0] : panel.selected };
+  };
+  const keepTabs = entries => entries.map(entry => ({ ...entry, panel: removeGroup(entry.panel) }))
+    .filter(entry => entry.panel);
   let usedRoot = false;
   let root = mapTree(layout.root, panel => {
     if (!isHolder(panel)) return panel;
     usedRoot = true;
-    return inner.root;
+    const sibling = removeGroup(panel);
+    return sibling && contents.root ? split(sibling, contents.root, "x") : sibling ?? contents.root;
   });
   const holders = [...layout.floating, ...layout.hidden].filter(entry => isHolder(entry.panel));
   if (!usedRoot && !holders.length) return null;
-  if (!usedRoot && inner.root) root = root ? split(root, inner.root, "x") : inner.root;
+  if (!usedRoot && contents.root) root = root ? split(root, contents.root, "x") : contents.root;
   const views = { ...layout.views, ...inner.views };
   delete views[id];
-  const floating = layout.floating.filter(entry => !isHolder(entry.panel));
+  const floating = keepTabs(layout.floating);
   const top = Math.max(0, ...floating.map(entry => entry.z));
+  const hidden = contents.hidden.map(entry => {
+    const target = entry.restore.kind === "tab" ? "panel" : "beside";
+    const next = renamed.get(entry.restore[target]);
+    return next ? { ...entry, restore: { ...entry.restore, [target]: next } } : entry;
+  });
   return sanitize({
     ...layout, root, views,
-    floating: [...floating, ...inner.floating.map((entry, index) => ({ ...entry, z: top + index + 1 }))],
-    hidden: [...layout.hidden.filter(entry => !isHolder(entry.panel)), ...inner.hidden],
+    floating: [...floating, ...contents.floating.map((entry, index) => ({ ...entry, z: top + index + 1 }))],
+    hidden: [...keepTabs(layout.hidden), ...hidden],
   });
 }

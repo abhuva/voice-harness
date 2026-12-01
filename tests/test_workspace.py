@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt6 import sip
 from PyQt6.QtCore import QUrl
@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QApplication
 from voice_harness.contracts import VoiceError
 from voice_harness.monitor_ipc import MonitorServer
 from voice_harness.workspace_app import WorkspaceServer
+from voice_harness.workspace_host import STARTUP_TIMEOUT, WorkspaceHost
 
 try:
     from voice_harness.workspace_window import WorkspaceWindow
@@ -95,6 +96,22 @@ class WorkspaceTests(unittest.TestCase):
             while not future.done() and monotonic() < deadline:
                 QTest.qWait(10)
             return future.result(timeout=.1)
+
+    def test_failed_start_waits_for_its_owned_process_tree_before_enabling_retry(self):
+        host = WorkspaceHost(self.root, None, Mock(side_effect=ConnectionError))
+        job = host.job = Mock()
+        child = host.process = Mock()
+        child.poll.return_value = None
+        job.active.side_effect = (True, True, False)
+        host.started = 100
+        with patch("voice_harness.workspace_host.monotonic", return_value=100 + STARTUP_TIMEOUT):
+            self.assertEqual(host.status()["state"], "stopping")
+            job.terminate.assert_called_once()
+            job.close.assert_not_called()
+            self.assertEqual(host.status()["state"], "failed")
+        job.close.assert_called_once()
+        child.close.assert_called_once()
+        self.assertIsNone(host.process)
 
     def test_workspace_relays_the_existing_monitor_contract_and_commands(self):
         status, page = self.request("GET", "/", auth=False, raw=True)

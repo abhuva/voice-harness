@@ -19,6 +19,7 @@ class HermesChat(QWidget):
         layout = QVBoxLayout(self)
         split = QSplitter(Qt.Orientation.Horizontal)
         self.history = QPlainTextEdit(readOnly=True, accessibleName="Hermes chat history")
+        self.history_key = None
         self.activity = QPlainTextEdit(readOnly=True, accessibleName="Hermes run activity")
         self.activity.setMaximumBlockCount(100)
         for title, field in (("Chat history", self.history), ("Run activity", self.activity)):
@@ -134,15 +135,21 @@ class HermesChat(QWidget):
 
     def render(self):
         data = self.runtime
-        lines = []
-        for turn in data.turns:
-            lines.append("You\n" + turn["prompt"])
-            if turn.get("reply"):
-                lines.append("Hermes\n" + turn["reply"])
-            if turn.get("status") not in {"completed", "pending"}:
-                lines.append("System \u00b7 " + turn["status"].capitalize())
-        history = "\n\n".join(lines)
-        if self.history.toPlainText() != history:
+        data.refresh()
+        latest = data.turns[-1] if data.turns else {}
+        status = latest.get("status")
+        shown_status = "" if status in {"completed", "pending"} else status
+        key = len(data.turns), latest.get("prompt"), latest.get("reply", ""), shown_status
+        if self.history_key != key:
+            self.history_key = key
+            lines = []
+            for turn in data.turns:
+                lines.append("You\n" + turn["prompt"])
+                if turn.get("reply"):
+                    lines.append("Hermes\n" + turn["reply"])
+                if turn["status"] not in {"completed", "pending"}:
+                    lines.append("System \u00b7 " + turn["status"].capitalize())
+            history = "\n\n".join(lines)
             self.history.setPlainText(history)
             self.history.verticalScrollBar().setValue(self.history.verticalScrollBar().maximum())
         activity = "\n".join(data.activity)

@@ -201,7 +201,7 @@ export const sessions = {
       scores.hidden = !data?.decision.enabled;
       const enabled = !!(current && !state.operatorPending && !state.saving && !busy);
       for (const input of [select, text, submit, start, replay, review, mode, title, selected, apply,
-        savedPrompt, promptName, promptModel, promptText, savePrompt, savePlayback]) input.disabled = !enabled;
+        savedPrompt, promptName, promptModel, promptText, savePrompt, savePlayback, older, latest]) input.disabled = !enabled;
       for (const input of [speed, bass, mid, treble]) input.disabled = !current;
       mute.disabled = !enabled;
       stop.disabled = !current?.controls.can_stop || state.operatorPending;

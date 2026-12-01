@@ -50,17 +50,19 @@ export function workspaceGroups(types, initial, theme) {
     if (!destination || destination === source) return;
     const surface = returning ? null : hit.closest('[data-trellis-part="surface"]');
     let panel = returning ? null : hit.closest('[data-trellis-part="panel"]');
+    const tabbar = returning ? null : hit.closest('[data-trellis-part="tabbar"]');
     const views = destination.workspace.views();
     const surfaceView = views.find(view => view.id === surface?.dataset.view);
-    if (surfaceView) panel = destination.workspace.element.querySelector(
-      `[data-trellis-part="panel"][data-panel="${CSS.escape(surfaceView.panelId)}"]`);
+    const hitPanel = surfaceView?.panelId ?? tabbar?.dataset.panel;
+    if (hitPanel) panel = destination.workspace.element.querySelector(
+      `[data-trellis-part="panel"][data-panel="${CSS.escape(hitPanel)}"]`);
     const panelId = panel?.closest(".trellis") === destination.workspace.element ? panel.dataset.panel : null;
     const targetView = views.find(view => view.panelId === panelId);
     if (targetView?.type === GROUP_TYPE) return;
-    const tabbar = hit.closest('[data-trellis-part="tabbar"]');
     const target = panelId ? dropPosition(panel, tabbar, event) : {
       edge: "right", box: (returning ? returnZone : destination.workspace.element).getBoundingClientRect(),
     };
+    if (targetView?.placement === "floating" && target.edge !== "tabs") return;
     const { left, top, width, height } = target.box;
     Object.assign(indicator.style, { left: `${left}px`, top: `${top}px`,
       width: `${width}px`, height: `${height}px` });

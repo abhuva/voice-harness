@@ -291,6 +291,7 @@ def main():
             sip.delete(window)
             server.shutdown()
             listener.join()
+            server.host.close()
 
 
 if __name__ == "__main__":

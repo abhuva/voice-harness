@@ -59,7 +59,9 @@ agent run and includes up to eight recent completed exchanges within a
 tool outcomes, and any progress commentary Hermes publishes. **Stop run**
 requests cancellation. The run remains pending until Hermes reports its outcome.
 
-On Windows, run `.\scripts\start-hermes-local.ps1` to connect Hermes to the
+On Windows, install the native Hermes Agent CLI at
+`%LOCALAPPDATA%\hermes\bin\hermes.exe` before running
+`.\scripts\start-hermes-local.ps1` to connect Hermes to the
 installed `lfm3-local` model at `http://127.0.0.1:18770/v1`. The launcher
 starts or reuses the loopback inference server and starts a dedicated Hermes
 gateway on port 8642. It keeps the profile and its generated gateway key in
@@ -80,7 +82,10 @@ authorizes the run and the use of its supplied chat context by the configured
 Hermes profile.
 
 Voice Harness saves prompts, replies, and run receipts in the ignored
-`var/hermes-chat.json` file. Closing the window detaches monitoring. After
+`var/hermes-chat.json` file. A private `var/hermes-run-receipt.json` records
+the current run ID so it can be recovered if the transcript save fails.
+The host and legacy desktop share one pending submission.
+Closing the window detaches monitoring. After
 reopening, use **Check run** or **Stop run** to reconnect to a pending run.
 If the run ID or outcome is unavailable, check Hermes before acknowledging the
 uncertain result. Voice Harness keeps the original prompt in history.
@@ -509,8 +514,11 @@ Python package, install `voice-harness[monitor]` and run
 To run the host without desktop windows, start
 `Start Monitor.bat` and click **Start harness** in the **Harness** panel.
 The panel shows startup, running mode, shutdown, and startup failures.
+If the host fails to connect within 30 seconds, Monitor stops that startup
+and enables **Start harness** again after its processes exit.
 **Stop harness** requests graceful shutdown and cancels active work.
 You can also run `.\scripts\start.ps1 -Headless` in a separate terminal.
+Explicit phone options on the Windows launcher start the host directly.
 Closing Monitor leaves the host, calls, and background work running.
 The host owns calls, transcripts, model work, and delivery recovery. In
 **Chat → Sessions**, use **Call**, **Stop**, and **I checked delivery**.

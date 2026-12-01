@@ -18,6 +18,7 @@ from voice_harness.application import Application
 from voice_harness.contracts import Message, VoiceError
 from voice_harness.decisions import CAPABILITY, read_settings
 from voice_harness.harness import Harness, Outcome
+from voice_harness.hermes_run import HermesRun
 from voice_harness.monitor_voice import dispatch_voice, voice_snapshot
 from voice_harness.node_protocol import ModelChoice, ModelDefaults, NodeStatus, Offer, TtsChoice, TtsDefaults, TtsVoice
 from voice_harness.phone_audio import PhoneAudio
@@ -213,6 +214,54 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(chat.connection_key(), "0" * 64)
         chat.origin = "http://127.0.0.1:12345"
         self.assertEqual(chat.connection_key(), "fixture-key")
+
+    def test_hermes_recovers_admitted_receipt_and_coordinates_shared_turns(self):
+        primary = self.window.hermes.runtime
+        observer = HermesRun(self.settings)
+        self.addCleanup(observer.close)
+        with patch.object(primary, "connection_key", return_value="fixture-key"), \
+                patch.object(primary.api, "json") as submit, patch.object(primary, "attach"):
+            primary.send("First prompt")
+            with self.assertRaisesRegex(VoiceError, "previous Hermes run"):
+                observer.send("Concurrent prompt")
+            self.assertTrue(observer.acknowledge)
+            with self.assertRaisesRegex(VoiceError, "still accepting"):
+                observer.acknowledge_run()
+            with patch.object(primary, "persist", side_effect=VoiceError("Fixture transcript failure")):
+                submit.call_args.args[3](202, {"run_id": "run_fixture"})
+            self.assertNotIn("run_fixture", primary.path.read_text("utf-8"))
+            observer.close()
+            reopened = HermesRun(self.settings)
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.snapshot()["run_id"], "run_fixture")
+            reopened.finish("completed", "First answer")
+            primary.send("Second prompt")
+            self.assertEqual(submit.call_args.kwargs["body"]["conversation_history"], [
+                {"role": "user", "content": "First prompt"},
+                {"role": "assistant", "content": "First answer"},
+            ])
+            self.assertEqual([turn["prompt"] for turn in primary.turns], ["First prompt", "Second prompt"])
+
+    def test_hermes_retries_transient_status_errors_and_reattaches_closed_stream(self):
+        run = self.window.hermes.runtime
+        run.pending = {"run": "run_fixture"}
+        retired, active = object(), object()
+        run.stream, run.watched = active, run.run_id
+        run.stream_closed(retired)
+        self.assertIs(run.stream, active)
+        run.stream_closed(active)
+        self.assertIsNone(run.watched)
+        with patch.object(run, "connection_key", return_value="fixture-key"), \
+                patch.object(run.api, "events", return_value=None) as events:
+            run.attach()
+            events.assert_called_once()
+        for callback in (run.checked, run.cancelled):
+            for code in (0, 500, 503, 401, 403, 404):
+                run.poll.stop()
+                callback(code, {})
+                self.assertEqual(run.poll.isActive(), code in {0, 500, 503})
+                self.assertEqual(run.poll.interval(), 1500)
+        run.poll.stop()
 
     def test_compact_chat_fits_with_playback_open(self):
         window = self.window

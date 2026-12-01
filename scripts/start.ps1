@@ -15,7 +15,10 @@ $ErrorActionPreference = 'Stop'
 $code = Split-Path -Parent $PSScriptRoot
 if (!$Root) { $Root = $code }
 $root = (Resolve-Path -LiteralPath $Root).Path
-if (!$ClassicMonitor -and ($Monitor -or (!$Headless -and !$Phone))) {
+$explicitPhone = $Phone -or (!$PSBoundParameters.ContainsKey('Phone') -and (
+    $PSBoundParameters.ContainsKey('PhonePort') -or $PSBoundParameters.ContainsKey('PhoneOrigin') -or
+    $PSBoundParameters.ContainsKey('PhoneIceAddress')))
+if (!$ClassicMonitor -and !$explicitPhone -and ($Monitor -or !$Headless)) {
     $monitorPython = Join-Path $root 'var/monitor-runtime/Scripts/pythonw.exe'
     if (!(Test-Path -LiteralPath $monitorPython -PathType Leaf)) {
         throw 'Run scripts/setup-monitor.ps1 to install the Monitor window.'
@@ -58,6 +61,7 @@ if (!$PSBoundParameters.ContainsKey('Phone') -and (Test-Path -LiteralPath $phone
     if (!$PSBoundParameters.ContainsKey('PhoneOrigin')) { $PhoneOrigin = $localPhone.origin }
     if (!$PSBoundParameters.ContainsKey('PhoneIceAddress')) { $PhoneIceAddress = $localPhone.iceAddress }
 }
+if ($explicitPhone) { $Phone = $true }
 $bootstrap = "import runpy, sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]; phone_path = sys.argv.pop(1); sys.path[:0] = [phone_path] if '--phone' in sys.argv else []; runpy.run_module('voice_harness', run_name='__main__')"
 $appArgs = @('--root', $root, '--assets', $Assets)
 if ($Phone) {

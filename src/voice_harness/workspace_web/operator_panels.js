@@ -37,11 +37,12 @@ export const jevos = {
       target: data.route.target, revision: data.route.defaults.revision, choice: { offer: JSON.parse(workerModel.value) },
     }));
     const save = button(form, "Save Jevos settings", async () => {
-      const mode = data.route && routed.value ?
+      const mode = ready && data.route && routed.value ?
         (routed.value === WORKER_DEFAULT ? WORKER_DEFAULT : { offer: JSON.parse(routed.value) }) : null;
       const result = await run("decision_save", { enabled: enabled.checked, target: data.route?.target ?? null,
-        directory: directory.value, questions: questions.value.split("\n").map(line => line.trim()).filter(Boolean),
-        backend: backend.value, choice: mode });
+        directory: ready ? directory.value : data.directory,
+        questions: ready ? questions.value.split("\n").map(line => line.trim()).filter(Boolean) : data.questions,
+        backend: ready ? backend.value : data.backend, choice: mode });
       if (result !== undefined) error.textContent = "Jevos settings saved.";
     }, true);
     save.disabled = true;
@@ -51,12 +52,15 @@ export const jevos = {
     chart.setAttribute("aria-label", "Jevos score heatmap");
     chart.tabIndex = 0;
     root.append(h, chart);
-    let data, ready, baseline, workerBaseline, plotted;
+    let data, available, ready, baseline, workerBaseline, plotted;
     function fields() {
       if (!data) return;
       const remote = !!data.route;
       backend.parentElement.hidden = directory.parentElement.hidden = folderRow.hidden = remote;
       routed.parentElement.hidden = !remote;
+      enabled.disabled = !available || (!ready && !data.enabled);
+      save.disabled = !ready && !(available && data.enabled && !enabled.checked);
+      backend.disabled = routed.disabled = workerModel.disabled = !ready;
       directory.disabled = browse.disabled = !ready || !enabled.checked || backend.value !== "cpu";
       questions.disabled = restore.disabled = !ready || !enabled.checked;
     }
@@ -108,9 +112,9 @@ export const jevos = {
 
     return (_snapshot, state) => {
       data = state.operator?.decision;
-      ready = !!(data && !state.operator.session.controls.busy && !state.operatorPending && !state.saving);
-      form.disabled = !ready;
-      save.disabled = !ready;
+      available = !!(data && !state.operatorPending && !state.saving);
+      ready = available && !state.operator.session.controls.busy;
+      form.disabled = !available;
       if (!data) {
         stateLabel.textContent = "Start the harness to configure Jevos.";
         return;
@@ -170,10 +174,11 @@ export const hermesChat = {
     const pages = element("div", "voice-actions");
     root.append(pages);
     const older = button(pages, "Older messages", async () => {
+      const request = ++navigation;
       const data = await run("hermes_page", (page ?? hermes).before);
-      if (data) { page = data; renderHistory(); history.scrollTop = 0; }
+      if (data && hermes && request === navigation) { page = data; renderHistory(); history.scrollTop = 0; }
     });
-    const latest = button(pages, "Latest messages", () => { page = null; renderHistory(); });
+    const latest = button(pages, "Latest messages", () => { navigation++; page = null; renderHistory(); });
     const activity = details(root, "Run activity");
     activity.parentElement.open = true;
     const activityText = element("pre", "operator-pre");
@@ -186,6 +191,7 @@ export const hermesChat = {
       const draft = prompt.value;
       if (await run("hermes_send", draft) !== undefined) {
         if (prompt.value === draft) prompt.value = "";
+        navigation++;
         page = null;
         renderHistory();
       }
@@ -195,6 +201,7 @@ export const hermesChat = {
     const acknowledge = button(row, "I checked Hermes", () => run("hermes_ack"));
     button(row, "Hermes Settings", () => store.openPanel("hermesSettings"));
     let hermes, page, waiting;
+    let navigation = 0;
     for (const control of [send, stop, check, acknowledge, prompt, older, latest]) control.disabled = true;
     function enableSend() {
       send.disabled = !hermes?.editable || waiting || !prompt.value.trim();
