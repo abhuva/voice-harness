@@ -35,3 +35,4 @@ reviewed: 2026-11-26
 | [ADR-024 Host-owned SQLite chat sessions](024-sqlite-chat-sessions.md) | Accepted |
 | [ADR-025 Authorize browser clients with Tailscale Serve identity](025-phone-serve-identity.md) | Accepted |
 | [ADR-029 Standalone Monitor client](029-standalone-monitor.md) | Accepted |
+| [ADR-030 Trellis workspace](030-trellis-workspace.md) | Accepted |

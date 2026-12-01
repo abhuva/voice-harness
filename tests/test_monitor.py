@@ -10,8 +10,9 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QProgressBar
+from PyQt6.QtWidgets import QApplication, QDialog, QProgressBar, QTableWidget
 
 from voice_harness.application import Application
 from voice_harness.decision_view import DecisionHeatmap
@@ -102,6 +103,20 @@ class MonitorTests(unittest.TestCase):
                                 for span in reopened.timeline.activity))
             self.assertTrue(any(span["job"] == background.scope.job_id and span["outcome"] == "completed"
                                 for span in reopened.timeline.activity))
+            activity_tabs = reopened.tabs.widget(1)
+            self.assertEqual([activity_tabs.tabText(i).replace("&", "") for i in range(activity_tabs.count())],
+                             ["Timeline", "Log", "Diagnostics"])
+            self.assertEqual(reopened.timeline.findChildren(QTableWidget), [])
+            reopened.tabs.setCurrentWidget(activity_tabs)
+            activity_tabs.setCurrentWidget(reopened.activity_log)
+            log = reopened.activity_log
+            row = next(i for i in range(log.rowCount()) if log.item(i, 2).text() == "Loading speech recognition")
+            log.setCurrentCell(row, 2)
+            QTest.keyClick(log, Qt.Key.Key_Return)
+            details = log.findChild(QDialog)
+            self.assertIsNotNone(details)
+            self.assertTrue(details.isVisible())
+            details.close()
             application.stop()
             self.wait_for(lambda: application.stopped)
             self.wait_for(lambda: any(span["outcome"] == "cancelled" for span in reopened.timeline.activity))

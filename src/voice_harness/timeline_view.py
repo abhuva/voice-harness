@@ -1,4 +1,4 @@
-"""A live activity timeline and keyboard-accessible stage details."""
+"""Graphical timeline and text log for Monitor activity."""
 
 from collections import defaultdict
 from datetime import datetime
@@ -7,11 +7,11 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QPen
 from PyQt6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QSplitter, QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget,
 )
 
-from .nodes import local_time
 from .monitor_diagnostics import Table
+from .nodes import local_time
 
 
 COLORS = {"loading": "#a27bdb", "waiting": "#cf9c44", "running": "#4c8ed5",
@@ -27,6 +27,53 @@ def color(span):
     return COLORS["running"]
 
 
+def duration(span, now):
+    end = now if span["end"] is None else span["end"]
+    return f"{max(0, end - span['start']):.2f} s"
+
+
+def show_details(parent, span, now):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Activity details")
+    layout = QFormLayout(dialog)
+    for label, value in (
+        ("Machine", span["machine"]), ("Module", span["module"]), ("Stage", span["stage"]),
+        ("Started", local_time(span["start"])), ("Ended", local_time(span["end"])),
+        ("Duration", duration(span, now)), ("Outcome", span["outcome"] or (
+            "Active" if span["end"] is None else "Stage ended")), ("Model", span["model"]),
+        ("Job", span["job"]), ("Workflow", span["workflow"]), ("Turn", span["turn"]),
+    ):
+        field = QLabel(value or "—")
+        field.setTextFormat(Qt.TextFormat.PlainText)
+        field.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        field.setWordWrap(True)
+        layout.addRow(label, field)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+    buttons.rejected.connect(dialog.close)
+    layout.addRow(buttons)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.show()
+
+
+class ActivityLog(Table):
+    def __init__(self):
+        super().__init__("Activity log. Press Enter to open details.",
+                         ("Machine", "Module", "Stage", "Started", "Duration", "Outcome"))
+        self.spans = []
+        self.now = 0
+        self.cellActivated.connect(self.details)
+
+    def render(self, activity, now):
+        self.spans = sorted(activity, key=lambda span: span["start"], reverse=True)
+        self.now = now
+        self.load(tuple((span["machine"], span["module"], span["stage"], local_time(span["start"]),
+                         duration(span, now), span["outcome"] or ("Ended" if span["end"] is not None else "Active"))
+                        for span in self.spans))
+
+    def details(self, row, _column):
+        show_details(self, self.spans[row], self.now)
+
+
 class Chart(QGraphicsView):
     selected = pyqtSignal(object)
     resized = pyqtSignal()
@@ -35,7 +82,7 @@ class Chart(QGraphicsView):
         super().__init__()
         self.setScene(QGraphicsScene(self))
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.setAccessibleName("Activity timeline. Use the activity table to open details with the keyboard.")
+        self.setAccessibleName("Activity timeline. Use the Log tab to open details with the keyboard.")
 
     def mouseReleaseEvent(self, event):
         item = self.itemAt(event.position().toPoint())
@@ -52,7 +99,6 @@ class Timeline(QWidget):
     def __init__(self):
         super().__init__()
         self.activity = []
-        self.rows = []
         self.now = 0
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
@@ -78,17 +124,9 @@ class Timeline(QWidget):
             label.setStyleSheet(f"background: {COLORS[tag]}; color: #141a1e; padding: 2px 6px; border-radius: 3px;")
             controls.addWidget(label)
         self.chart = Chart()
-        self.table = Table("Activity stages. Press Enter to open details.",
-                           ("Machine", "Module", "Stage", "Started", "Duration", "Outcome"))
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self.chart)
-        splitter.addWidget(self.table)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        layout.addWidget(splitter, 1)
-        self.chart.selected.connect(self.details)
+        layout.addWidget(self.chart, 1)
+        self.chart.selected.connect(lambda span: show_details(self, span, self.now))
         self.chart.resized.connect(self.draw)
-        self.table.cellActivated.connect(lambda row, _: self.details(self.rows[row]))
         self.period.currentIndexChanged.connect(self.draw)
         self.machine.currentIndexChanged.connect(self.draw)
 
@@ -114,18 +152,13 @@ class Timeline(QWidget):
         seconds = self.period.currentData()
         start = self.now - seconds
         selected = self.machine.currentData()
-        self.rows = sorted((span for span in self.activity
-                            if (not selected or span["node"] == selected)
-                            and (span["end"] if span["end"] is not None else self.now) >= start),
-                           key=lambda span: span["start"], reverse=True)
-        self.table.load(tuple((span["machine"], span["module"], span["stage"], local_time(span["start"]),
-                               self.duration(span), span["outcome"] or ("Ended" if span["end"] else "Active"))
-                              for span in self.rows))
         width = max(760, self.chart.viewport().width() - 3)
         axis = 228
         lanes = defaultdict(list)
-        for span in reversed(self.rows):
-            lanes[(span["machine"], span["node"], span["module"])].append(span)
+        for span in sorted(self.activity, key=lambda span: span["start"]):
+            end = self.now if span["end"] is None else span["end"]
+            if (not selected or span["node"] == selected) and end >= start:
+                lanes[(span["machine"], span["node"], span["module"])].append(span)
         palette = self.chart.palette()
         text = palette.text().color()
         guide = palette.mid().color()
@@ -156,7 +189,7 @@ class Timeline(QWidget):
                         if span["outcome"] else QPen(Qt.PenStyle.NoPen))
                 bar = scene.addRect(x, top, length, 16, edge, QBrush(QColor(color(span))))
                 bar.setData(0, span)
-                bar.setToolTip(f"{span['stage']} · {self.duration(span)}")
+                bar.setToolTip(f"{span['stage']} · {duration(span, self.now)}")
                 bar.setZValue(1)
                 if length >= 45:
                     label = self.chart.fontMetrics().elidedText(span["stage"], Qt.TextElideMode.ElideRight, int(length) - 8)
@@ -177,29 +210,3 @@ class Timeline(QWidget):
             stamp = "Now" if tick == 5 else datetime.fromtimestamp(at).strftime("%H:%M:%S")
             caption(stamp, min(x + 2, width - 49), 0)
         scene.setSceneRect(0, 0, width, max(65, y + 3))
-
-    def duration(self, span):
-        end = self.now if span["end"] is None else span["end"]
-        return f"{max(0, end - span['start']):.2f} s"
-
-    def details(self, span):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Activity details")
-        layout = QFormLayout(dialog)
-        for label, value in (
-            ("Machine", span["machine"]), ("Module", span["module"]), ("Stage", span["stage"]),
-            ("Started", local_time(span["start"])), ("Ended", local_time(span["end"])),
-            ("Duration", self.duration(span)), ("Outcome", span["outcome"] or (
-                "Active" if span["end"] is None else "Stage ended")), ("Model", span["model"]),
-            ("Job", span["job"]), ("Workflow", span["workflow"]), ("Turn", span["turn"]),
-        ):
-            field = QLabel(value or "—")
-            field.setTextFormat(Qt.TextFormat.PlainText)
-            field.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            field.setWordWrap(True)
-            layout.addRow(label, field)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(dialog.close)
-        layout.addRow(buttons)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.show()

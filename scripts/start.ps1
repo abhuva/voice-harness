@@ -5,6 +5,7 @@ param(
     [switch]$Phone,
     [switch]$Headless,
     [switch]$Monitor,
+    [switch]$ClassicMonitor,
     [string]$PhoneOrigin,
     [int]$PhonePort = 8768,
     [string]$PhoneIceAddress
@@ -25,9 +26,10 @@ $python = Join-Path $Assets 'voice/runtime/python.exe'
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
     throw 'Restore the Windows voice bundle or supply its directory with -Assets.'
 }
-if ($Monitor) {
-    $bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('voice_harness.monitor_app', run_name='__main__')"
-    & $python -c $bootstrap (Join-Path $code 'src') --root $root
+if ($Monitor -or $ClassicMonitor) {
+    $module = if ($ClassicMonitor) { 'voice_harness.monitor_app' } else { 'voice_harness.workspace_app' }
+    $bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name='__main__')"
+    & $python -c $bootstrap (Join-Path $code 'src') $module --root $root
     if ($LASTEXITCODE) { throw 'Voice Harness Monitor did not start or close normally.' }
     return
 }

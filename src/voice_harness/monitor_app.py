@@ -12,7 +12,7 @@ from .monitor_diagnostics import Diagnostics
 from .nodes import NodesPanel
 from .phone_view import PhoneControls
 from .routing_view import RoutingControls
-from .timeline_view import Timeline
+from .timeline_view import ActivityLog, Timeline
 
 
 class MonitorWindow(QWidget):
@@ -34,9 +34,11 @@ class MonitorWindow(QWidget):
         network.addTab(self.routing, "&Routing")
         self.tabs.addTab(network, "&Network")
         self.timeline = Timeline()
+        self.activity_log = ActivityLog()
         self.diagnostics = Diagnostics()
         activity = QTabWidget()
         activity.addTab(self.timeline, "&Timeline")
+        activity.addTab(self.activity_log, "&Log")
         activity.addTab(self.diagnostics, "&Diagnostics")
         self.tabs.addTab(activity, "&Activity")
         self.phone = PhoneControls()
@@ -66,6 +68,7 @@ class MonitorWindow(QWidget):
         self.phone.render(snapshot["phone"])
         self.phone.save.setEnabled(self.saving is None and self.queued is None)
         self.timeline.render(snapshot["activity"], snapshot["at"])
+        self.activity_log.render(snapshot["activity"], snapshot["at"])
         self.diagnostics.render(snapshot["diagnostics"])
         if self.saving == "save_routing":
             self.routing.notice.setText("Routing saved for new work.")

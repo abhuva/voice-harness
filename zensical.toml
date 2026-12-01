@@ -45,6 +45,7 @@ nav = [
         { "024 · Host-owned SQLite chat sessions" = "adr/024-sqlite-chat-sessions.md" },
         { "025 · Tailscale Serve identity for phone access" = "adr/025-phone-serve-identity.md" },
         { "029 · Standalone Monitor client" = "adr/029-standalone-monitor.md" },
+        { "030 · Trellis workspace" = "adr/030-trellis-workspace.md" },
     ] },
 ]
 

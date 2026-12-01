@@ -48,7 +48,7 @@ def launch_monitor(root):
     process.setProgram(str(windowed if sys.platform == "win32" and windowed.is_file() else python))
     source = str(Path(__file__).resolve().parents[1])
     process.setArguments(["-c", "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
-                          "runpy.run_module('voice_harness.monitor_app', run_name='__main__')",
+                          "runpy.run_module('voice_harness.workspace_app', run_name='__main__')",
                           source, "--root", str(root)])
     environment = QProcessEnvironment.systemEnvironment()
     environment.remove("VOICE_HARNESS_TAILNET_TOKEN")

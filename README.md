@@ -56,9 +56,10 @@ In **Voice → Voice cloning**, import recordings, choose one to eight clips, an
 See [setup and operation](docs/operations.md) for the recording formats and storage paths.
 
 Open **Monitor** from the desktop or double-click **Start Monitor.bat**.
-Its **Network → Nodes** page shows Tailnet devices and CPU
-and GPU capacity. **Activity** shows a stage timeline, recent jobs, and call
-timings. **Network → Routing** assigns SST, TTS,
+The Trellis workspace opens in your browser and connects to the running host.
+Dock **Nodes**, **Timeline**, and **Log** beside each other or zoom into one.
+**Diagnostics** shows recent jobs, model readings, and call timings.
+**Routing** assigns SST, TTS,
 Jevos, and text completion to this machine, an approved worker on Tailscale, or
 **Automatic**.
 With a named worker selected, the SST, TTS, and Jevos tabs show its available
@@ -69,14 +70,14 @@ In the desktop's **Decision → JevOS**, set the yes/no questions and choose
 samples from three-message windows. See [Monitor](docs/operations.md#monitor)
 and [model routing](docs/operations.md#model-routing).
 
-Open Monitor's top-level **Settings** tab for phone links and playback settings.
+Open **Settings** in the Monitor workspace for phone links and playback settings.
 The phone can use **Push to talk** or **Hands-free · WebRTC**. The laptop hosts
 the gateway and coordinates the call. Approved workers process SST or TTS when
 those workloads are routed to them. The host can run without windows using
 `.\scripts\start.ps1 -Headless`. Add `-Phone` to enable the optional phone gateway.
 See [Phone calls](docs/operations.md#phone-calls).
 
-**Network → Routing** shows installed models and their availability on approved workers.
+**Routing** in Monitor shows installed models and their availability on approved workers.
 After saving the destination there, open **Chat → Local Model** to choose an
 advertised model, edit its generation settings, and send a test prompt.
 See [Local model testing](docs/operations.md#text-completion)

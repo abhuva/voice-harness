@@ -223,7 +223,7 @@ receive bounded model requests through the existing routing contract.
 
 ## Text completion
 
-In [Monitor](#monitor), open **Network → Routing** and set **Text completion** to **This machine**, **Automatic**,
+In [Monitor](#monitor), open **Routing** and set **Text completion** to **This machine**, **Automatic**,
 or a named approved worker, then click **Save routing**. Open **Chat → Local
 Model** to see the saved destination and choose one of its advertised
 models. **Automatic** looks for an available node with the selected model and
@@ -456,16 +456,25 @@ completions URL and type its model ID into **Model**.
 ## Monitor
 
 Click **Monitor** on the Voice Harness desktop, double-click **Start Monitor.bat**,
-or run `.\scripts\start.ps1 -Monitor` to open the independent app. It connects to
-the running host under the same Windows account. To run the host without
-desktop windows, start `.\scripts\start.ps1 -Headless` in a separate terminal.
-Monitor reconnects as the host becomes available. Closing Monitor leaves the
-host, calls, and background work running. Use `-Root <existing-installation>`
-when launching from a separate checkout against an existing host's state.
-With an embedded desktop host, closing
-the desktop still shuts down that host. See [ADR-029](adr/029-standalone-monitor.md).
+or run `.\scripts\start.ps1 -Monitor`. The Trellis workspace opens in the
+default browser and connects to the running host under the same Windows
+account. To run the host without desktop windows, start
+`.\scripts\start.ps1 -Headless` in a separate terminal.
+Closing Monitor leaves the host, calls, and background work running.
+The existing Qt desktop still shuts down its embedded host when it closes.
+Use `-Root <existing-installation>` when launching from a separate checkout
+against an existing host's state. `-ClassicMonitor` opens the Qt Monitor.
+See [ADR-029](adr/029-standalone-monitor.md) and
+[ADR-030](adr/030-trellis-workspace.md).
 
-**Network → Nodes** shows the local host, Tailnet devices including offline
+Use the toolbar to open a view. Drag a tab to dock, stack, or float it.
+Double-click a panel's tab bar to focus it, press **Esc** to step outward,
+or choose **Overview**. Views show fewer details as their visible size
+shrinks. Use **Focus view** on a compact view to expand it. The workspace
+saves its layout in `var/workspace-layout.json`. **Reset layout** restores
+the default arrangement.
+
+**Nodes** shows the local host, Tailnet devices including offline
 peers, and approved workers. For each machine reporting measurements, yellow
 shows used CPU or GPU capacity and green shows the remainder. The bar includes
 used, available, and total percentages. CPU also shows the logical processor
@@ -487,20 +496,21 @@ before launch. Use the tailnet identifier and a bearer credential with
 inventory about once a minute. Inventory-only devices show their last seen
 time when available and unknown live status. [Tailscale credential scopes](https://tailscale.com/docs/reference/trust-credentials)
 
-**Network → Routing** shows installed model offers and lets you save approved
+**Routing** shows installed model offers and lets you save approved
 destinations. **Settings** holds the phone gateway links, receiver launcher,
 and playback destination. You can save the destination before starting the
 gateway. The host applies changes for new work.
 
-**Activity → Timeline** shows work from the host and compatible approved
+**Timeline** shows work from the host and compatible approved
 workers. Bars run along a live time axis in lanes grouped by machine and module.
-Click a bar or select its row and press Enter to inspect the stage, duration,
-outcome, model, and originating IDs when available. Choose a time range or
-filter to a machine. Each process keeps a bounded stage history in memory, so
-reopening Monitor can show work that ran while it was closed. A worker software
-update is needed for remote stage and utilization readings.
+Choose a time range or filter to a machine, then click a bar for its details.
+**Log** shows the retained stage history, newest first.
+Open an entry to see the same stage, duration, outcome, model,
+and originating IDs when available. Each process keeps a bounded stage history
+in memory, so reopening Monitor can show work that ran while it was closed.
+A worker software update is needed for remote stage and utilization readings.
 
-**Activity → Diagnostics** includes local host and Python CPU, available RAM,
+**Diagnostics** includes local host and Python CPU, available RAM,
 loaded models, active modules, durable job claims, and call timings.
 **Models** shows each model's device, state,
 host RAM, CPU usage, GPU usage and dedicated VRAM. CPU is a percentage of the
@@ -523,6 +533,11 @@ The standalone playground has its own server and timing display.
 A blank milestone appears as an em dash. Muted or interrupted turns can leave
 the audio interval blank. The hardware readings are observations and the
 configured CPU and memory figures for admission are estimates.
+
+The workspace includes Trellis by Dan Fessler, version 0.3.0. Its browser
+assets are bundled for offline use. The original license files are in
+`src/voice_harness/workspace_web/vendor/`.
+[Trellis project](https://github.com/DanFessler/trellis) · [License terms](https://github.com/DanFessler/trellis/blob/main/LICENSE.md)
 
 ## Jevos
 
@@ -578,8 +593,8 @@ the selected reply profile.
 
 ## Model routing
 
-In Monitor, open **Network → Routing** to see the detected host, installed models, and the readiness
-of approved workers. **Network → Nodes** shows Tailscale presence separately from worker
+In Monitor, open **Routing** to see the detected host, installed models, and the readiness
+of approved workers. **Nodes** shows Tailscale presence separately from worker
 availability. Choose a location for **SST**, **TTS**, **Jevos**, and **Text
 completion**, then click **Save routing**.
 
@@ -1019,7 +1034,9 @@ recovery, and explicit scoring inputs.
 
 Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
-synthetic work. For installed-worker acceptance, use Monitor to check an
+synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
+browser adapter, its local access checks, settings forwarding, and restoring
+a saved layout while the host stays active. For installed-worker acceptance, use Monitor to check an
 approved worker's readings and activity with synthetic input. Close Monitor
 while the work runs, reopen it, and inspect the stages in the timeline.
 

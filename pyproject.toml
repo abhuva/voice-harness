@@ -20,10 +20,13 @@ dependencies = [
 
 [project.scripts]
 voice-harness = "voice_harness.__main__:main"
-voice-harness-monitor = "voice_harness.monitor_app:main"
+voice-harness-monitor = "voice_harness.workspace_app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-voice_harness = ["fluid-speech-pro.json", "review_tools.ts", "phone_web/*.html", "phone_web/*.css", "phone_web/*.js"]
+voice_harness = [
+    "fluid-speech-pro.json", "review_tools.ts", "phone_web/*.html", "phone_web/*.css", "phone_web/*.js",
+    "workspace_web/*.html", "workspace_web/*.css", "workspace_web/*.js", "workspace_web/vendor/*",
+]
