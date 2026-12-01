@@ -104,7 +104,7 @@ export function viewType(spec, store, selectInputs) {
   return {
     title: spec.title,
     singleton: true,
-    minSize: { width: Math.min(spec.fullWidth ?? 430, 400), height: 230 },
+    minSize: { width: Math.min(spec.fullWidth ?? 430, 400), height: spec.minHeight ?? 230 },
     icon: spec.icon,
     mount(root, view) {
       const full = element("section", "view-body");

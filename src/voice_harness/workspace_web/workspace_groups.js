@@ -86,6 +86,10 @@ export function workspaceGroups(types, initial, theme) {
     };
   }
 
+  function groupDocument(stored) {
+    return stored ? sanitize(stored, type => Object.hasOwn(types, type)) : emptyDocument();
+  }
+
   const groupType = {
     title: "Window group",
     icon: "▦",
@@ -99,11 +103,10 @@ export function workspaceGroups(types, initial, theme) {
       feedback.setAttribute("role", "status");
       root.append(content, hint, feedback);
       const entry = { id: view.id };
-      const stored = saved.get(view.id);
       entry.workspace = createWorkspace(content, {
         ...dragOptions(entry),
         types, theme, navigation: "free", label: view.title,
-        document: stored ? sanitize(stored, type => Object.hasOwn(types, type)) : emptyDocument(),
+        document: groupDocument(saved.get(view.id)),
       });
       mounted.set(view.id, entry);
       roots.set(entry.workspace.element, entry);
@@ -162,6 +165,18 @@ export function workspaceGroups(types, initial, theme) {
         allowTabDrop: (source, target) => ![...source.views, ...target?.views ?? []]
           .some(id => workspace.getDocument().views[id]?.type === GROUP_TYPE),
       });
+    },
+    restore(layout, groupLayouts) {
+      clearDrop();
+      const previous = new Map(mounted);
+      const next = new Map(Object.entries(groupLayouts ?? {}));
+      saved.clear();
+      for (const [id, document] of next) saved.set(id, document);
+      outer.workspace.setDocument(layout, { animate: false });
+      for (const [id, entry] of mounted) {
+        if (previous.get(id) === entry)
+          entry.workspace.setDocument(groupDocument(next.get(id)), { animate: false });
+      }
     },
     groups,
     create(name) {

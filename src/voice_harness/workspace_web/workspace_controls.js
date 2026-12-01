@@ -19,7 +19,8 @@ export function workspaceControls(workspace, specs, groups) {
   const overview = byId("workspace-overview");
   const overviewContents = byId("overview-contents");
   const sections = { sst: "voice", tts: "voice", cloning: "voice",
-    sessions: "chat", localModel: "chat", cloudModel: "chat", hermesChat: "hermes", hermesSettings: "hermes" };
+    sessions: "chat", dbMeters: "chat", profile: "chat", soundControl: "chat",
+    localModel: "chat", cloudModel: "chat", hermesChat: "hermes", hermesSettings: "hermes" };
   function openPanel(id) {
     const open = groups.windows().find(view => view.type === id);
     if (open) {

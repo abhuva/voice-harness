@@ -72,7 +72,7 @@ export function picker(root, event, attrs, selected) {
 
 const transcriptRows = new WeakMap();
 
-export function transcript(root, entries, key) {
+export function transcript(root, entries, key, { outgoing, renderBody } = {}) {
   if (root.dataset.rendered === key) return;
   const follow = root.scrollHeight - root.clientHeight - root.scrollTop < 36;
   const scroll = root.scrollTop;
@@ -80,14 +80,17 @@ export function transcript(root, entries, key) {
   if (!transcriptRows.has(root)) transcriptRows.set(root, new Map());
   reconcile(root, entries, transcriptRows.get(root), (entry, index) => entry.id ?? index, () => {
     const row = element("article", "operator-message");
-    row.append(element("strong"), element("span", "muted"), element("p"));
+    const body = renderBody ? element("div", "message-markdown") : element("p");
+    row.append(element("strong"), element("span", "muted"), body);
     return row;
-  }, (row, { speaker, body, origin, status: note }) => {
+  }, (row, message) => {
+    const { speaker, body, origin, status: note } = message;
+    if (outgoing) row.classList.toggle("outgoing", outgoing(message));
     const meta = row.children[1];
     setText(row.firstChild, speaker);
     setText(meta, [origin, note].filter(Boolean).join(" · "));
     setHidden(meta, !origin && !note);
-    setText(row.lastChild, body);
+    (renderBody ?? setText)(row.lastChild, body);
   });
   root.scrollTop = follow ? root.scrollHeight : scroll;
 }

@@ -5,27 +5,40 @@ import { timeline, log } from "./activity.js";
 import { diagnostics } from "./diagnostics.js";
 import { routing, settings } from "./configuration.js";
 import { workspaceControls } from "./workspace_controls.js";
+import { workspaceSwitcher } from "./workspace_switcher.js";
 import { GROUP_TYPE, migrateGroups } from "./workspace_layout.js";
 import { workspaceGroups } from "./workspace_groups.js";
-import { host } from "./host.js";
+import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
 import { sessions } from "./sessions.js";
+import { dbMeters, soundControl } from "./session_audio.js";
+import { profile } from "./session_profile.js";
 import { localModel } from "./local_model.js";
 import { cloudModel } from "./cloud_model.js";
 import { jevos, hermesChat, hermesSettings } from "./operator_panels.js";
 
-const specs = { host, nodes, timeline, log, diagnostics, routing, settings, sst, tts, cloning,
-  jevos, hermesChat, hermesSettings, sessions, localModel, cloudModel };
+const specs = { nodes, timeline, log, diagnostics, routing, settings, sst, tts, cloning,
+  jevos, hermesChat, hermesSettings, sessions, dbMeters, profile, soundControl, localModel, cloudModel };
 const panelInputs = {
-  host: state => [state.host, state.hostPending],
   nodes: state => [state.snapshot?.nodes, state.snapshot?.presence, state.snapshot?.inventory_error],
   timeline: state => [state.snapshot?.activity, state.snapshot?.at],
   log: state => [state.snapshot?.activity, state.snapshot?.at],
   diagnostics: state => [state.snapshot?.diagnostics],
   routing: state => [state.snapshot?.routing, state.connected, state.saving],
   settings: state => [state.snapshot?.phone, state.connected, state.saving],
-  sessions: state => [state.operator?.session, state.operator?.sessions, state.operator?.models,
-    state.operator?.prompts, state.operator?.playback, state.operator?.decision.enabled, state.operatorPending, state.saving],
+  sessions: state => {
+    const session = state.operator?.session;
+    return [session?.id, session?.title, session?.label, session?.provider, session?.model_id, session?.prompt_id,
+      session?.controls, session?.page, session?.operation, session?.startup_error, state.operatorPending, state.saving];
+  },
+  dbMeters: state => [state.operator?.session.mic, state.operator?.session.speaker, state.operator?.session.controls.busy],
+  profile: state => {
+    const session = state.operator?.session;
+    return [session?.id, session?.title, session?.model_id, session?.prompt_id, session?.label, session?.provider,
+      session?.controls.busy, state.operator?.sessions, state.operator?.models, state.operator?.prompts,
+      state.operatorPending, state.saving];
+  },
+  soundControl: state => [state.operator?.playback, state.operator?.session.controls.busy, state.operatorPending, state.saving],
   localModel: state => [state.operator?.completion, state.operator?.models, state.operator?.session.controls.busy,
     state.operator?.session.operation.stage, state.operatorPending, state.saving],
   cloudModel: state => [state.operator?.models, state.operator?.cloud_defaults, state.operator?.session.controls.busy,
@@ -35,8 +48,6 @@ const panelInputs = {
   hermesSettings: state => [state.operator?.hermes, state.operatorPending],
 };
 const voiceInputs = state => [state.snapshot?.voice, state.connected, state.saving];
-const status = document.getElementById("connection");
-const statusText = status.querySelector("span");
 const launchToken = location.hash.slice(1);
 let token = sessionStorage.getItem("monitor-session");
 if (/^[\w-]{43}$/.test(launchToken)) {
@@ -72,7 +83,7 @@ function retainUnchanged(previous, next) {
 
 class MonitorStore {
   state = { snapshot: null, connected: false, saving: false, host: null, hostPending: false,
-    operator: null, operatorPending: false };
+    connectionMessage: "Checking the local harness.", operator: null, operatorPending: false };
   listeners = new Set();
   reading = false;
   revision = 0;
@@ -109,9 +120,9 @@ class MonitorStore {
       ]);
       if (revision !== this.revision) return;
       const snapshot = observations.value?.snapshot;
-      const host = lifecycle.value?.host;
+      const host = lifecycle.value?.host ?? snapshot?.host ?? null;
       const change = { connected: Boolean(snapshot) };
-      if (host && !this.state.hostPending) change.host = host;
+      if (!this.state.hostPending) change.host = host;
       if (operator.status === "fulfilled") {
         this.operatorFailures = 0;
         change.operator = operator.value.snapshot;
@@ -120,12 +131,12 @@ class MonitorStore {
       }
       if (snapshot) {
         change.snapshot = snapshot;
-        setStatus("Connected", true);
+        change.connectionMessage = "Connected to the local harness.";
       } else if (observations.status === "fulfilled") {
-        setStatus("Waiting for runtime observations");
+        change.connectionMessage = "Waiting for runtime observations.";
       } else {
         const error = observations.reason;
-        setStatus(error instanceof TypeError ? "Workspace connection lost" : error.message);
+        change.connectionMessage = error instanceof TypeError ? "Workspace connection lost." : error.message;
       }
       this.update(change);
     } finally {
@@ -137,11 +148,15 @@ class MonitorStore {
 
   async hostCommand(command) {
     if (this.state.hostPending) return;
+    const previous = this.state.host;
     this.revision++;
-    this.update({ hostPending: true, host: { ...this.state.host, state: command === "start" ? "starting" : "stopping" } });
+    this.update({ hostPending: true, host: { state: command === "start" ? "starting" : "stopping" } });
     try {
       const { host } = await request("/api/host", command);
       this.update({ host });
+    } catch (error) {
+      this.update({ host: previous });
+      throw error;
     } finally {
       this.update({ hostPending: false });
       this.refresh();
@@ -180,79 +195,61 @@ class MonitorStore {
   }
 }
 
-function setStatus(message, connected = false) {
-  if (status.dataset.live !== String(connected)) status.dataset.live = String(connected);
-  if (statusText.textContent !== message) statusText.textContent = message;
-}
-
-function layoutPersistence(workspace, saved, theme, groups) {
-  let writing = false;
-  let latest = saved ? JSON.stringify(saved) : "";
-  let pending;
-  async function persist() {
-    const current = { ...workspace.getDocument(), monitorTheme: theme.value, monitorGroups: groups.serialize() };
-    const serialized = JSON.stringify(current);
-    if (serialized !== latest) {
-      latest = serialized;
-      pending = current;
-    }
-    if (writing || !pending) return;
-    writing = true;
-    try {
-      while (pending) {
-        const next = pending;
-        pending = null;
-        await request("/api/layout", next, true);
-      }
-      status.removeAttribute("title");
-    } catch {
-      latest = "";
-      status.title = "Could not save the workspace layout";
-    } finally {
-      writing = false;
-    }
-  }
-  return persist;
+function savedDocument(layout) {
+  return layout?.version === 1 && layout?.schema === 1 ? migrateGroups(layout) : null;
 }
 
 async function start() {
   if (!token) {
-    setStatus("Open Monitor from the launcher to connect");
+    showConnectionError("Open Monitor from the launcher to connect.");
     return;
   }
   let saved;
   try {
-    ({ layout: saved } = await request("/api/layout"));
+    saved = await request("/api/workspaces");
   } catch {
     // The workspace can open with its default arrangement.
   }
   const store = new MonitorStore();
+  bindHostControl(store);
   const types = Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
     [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)]));
   const view = id => L.view(id, { id });
   const initial = createDocument(L.row([
-    L.column([L.panel(view("host")), L.panel(view("nodes")), L.panel(view("timeline"))], [0.23, 0.36, 0.41]),
+    L.column([L.panel(view("nodes")), L.panel(view("timeline"))], [0.47, 0.53]),
     L.column([L.panel(view("sessions")), L.panel({ id: "details-group" }, view("log"))], [0.72, 0.28]),
   ], [0.67, 0.33]), { version: 1 });
   const theme = document.getElementById("theme");
-  theme.value = saved?.monitorTheme === "light" ? "light" : "dark";
+  theme.value = saved?.layout?.monitorTheme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = theme.value;
-  const restored = saved?.version === 1 && saved?.schema === 1 ? migrateGroups(saved) : null;
+  const restored = savedDocument(saved?.layout);
   const groups = workspaceGroups(types, restored?.monitorGroups, theme.value);
   const options = { types: { ...types, [GROUP_TYPE]: groups.type }, theme: theme.value,
-    navigation: "free", defaultLayout: initial };
+    navigation: "free", defaultLayout: initial, onMissingType: type => type === "host" ? "drop" : "placeholder" };
   const host = document.getElementById("workspace");
   let workspace;
   if (restored) {
     try {
       workspace = createWorkspace(host, { ...options, document: restored });
     } catch {
-      saved = null;
       host.replaceChildren();
     }
   }
   workspace ??= createWorkspace(host, options);
-  const persist = layoutPersistence(workspace, saved, theme, groups);
+  function applyTheme(value) {
+    theme.value = value === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = theme.value;
+    workspace.update({ theme: theme.value });
+    groups.setTheme(theme.value);
+  }
+  const persist = workspaceSwitcher(request, saved, {
+    capture: () => ({ ...workspace.getDocument(), monitorTheme: theme.value, monitorGroups: groups.serialize() }),
+    restore(layout) {
+      const document = savedDocument(layout);
+      applyTheme(document?.monitorTheme);
+      groups.restore(document ?? initial, document?.monitorGroups);
+    },
+  });
   let queued = false;
   function saveLayout() {
     if (queued) return;
@@ -265,18 +262,15 @@ async function start() {
   groups.attach(workspace, saveLayout);
   workspace.on("change", saveLayout);
   workspace.on("navigate", saveLayout);
-  if (!groups.windows().some(view => view.type === "host"))
-    workspace.open("host", { id: "host", placement: "side", focus: false });
   theme.addEventListener("change", () => {
-    document.documentElement.dataset.theme = theme.value;
-    workspace.update({ theme: theme.value });
-    groups.setTheme(theme.value);
+    applyTheme(theme.value);
     saveLayout();
   });
   theme.disabled = false;
   store.openPanel = workspaceControls(workspace, specs, groups);
+  saveLayout();
   document.addEventListener("visibilitychange", () => store.refresh());
   store.refresh();
 }
 
-start().catch(() => setStatus("Could not open the Monitor workspace"));
+start().catch(() => showConnectionError("Could not open the Monitor workspace."));

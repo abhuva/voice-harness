@@ -32,6 +32,8 @@ panel moves its layout together. A drag across workspace boundaries transfers
 the panel or tab in one saved layout update. The workspace document carries
 inner layouts and theme across Monitor launches. Saved tabbed groups are
 restored as containers with their original tabs inside.
+See [ADR-034](034-named-workspaces.md) for named snapshots and the autosaved
+working layout.
 
 Each view defines useful **full**, **compact**, and **icon** presentations.
 The view uses its on-screen size and zoom to switch between them. The full

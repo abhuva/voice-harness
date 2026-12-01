@@ -36,20 +36,26 @@ Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` an
 
 Use the standard Windows controls to resize or maximize Monitor. Open a
 panel from the workspace menu. The docked layout, named groups, and theme
-are saved across launches.
+are saved across launches. Use the workspace name in the bottom status bar
+to save or switch [named layouts](#named-workspaces).
 Monitor updates live readings in place so polling preserves the focused
 control and visible panel.
 
 | Group | Pages |
 |---|---|
-| Chat | Sessions, Local Model, Cloud Model |
+| Chat | Sessions, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
-| Main menu | Harness, Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
+| Main menu | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
 
-**Chat → Sessions** contains the conversation, call controls, and audio
-meters. Use **Older messages** to page back and **Latest messages** to return
-to the current turns. **Jevos scores** opens the heatmap when scoring is enabled.
+**Chat → Sessions** contains the conversation and call controls. Your turns
+are on the right, and replies and system messages are on the left. Use **Older
+messages** to page back and **Latest messages** to return to the current turns.
+Message bodies display Markdown headings, bold, italics, lists, quotes, and
+code. Raw HTML is displayed as text.
+Open **dB Meters** for microphone and output levels, **Profile** to select a
+session or edit its profiles, and **Sound Control** for playback settings.
+Open **JevOS** from the workspace menu to see the score heatmap.
 
 ## Hermes chat
 
@@ -134,7 +140,7 @@ the handset's recovery and replay behavior.
   speaker output. Use **SST → Interrupt Kindroid replies by speaking** to
   disable interruption if your audio setup triggers it unexpectedly. The label
   mentions Kindroid and the setting applies to all desktop reply profiles.
-- Expand **Playback** in the chat tab to adjust speed, EQ and mute. Speed and EQ
+- Open **Chat → Sound Control** to adjust speed, EQ and mute. Speed and EQ
   affect playback as it runs. Mute applies to the next call. Click **Save playback
   settings** to persist those controls. Click **Save SST settings** in **SST**
   to apply recognizer and dictation changes to the next call.
@@ -206,15 +212,17 @@ and input. A GPU startup or decode failure appears in the call status. Select
 
 ### Sessions and prompts
 
-1. In **Chat → Sessions**, click **New session** and name the conversation.
+1. In **Chat → Profile**, choose **New session** under **Session profiles** and
+   name the conversation.
    Choose a saved model profile directly, or choose a prompt profile.
    Use **Prompt profiles** to save a named system prompt with a local or cloud model.
-2. Open the conversation from the session picker. Click **Send** for a typed
+2. Select the conversation under **Saved session** and open **Chat → Sessions**.
+   Click **Send** for a typed
    turn, or **Call** for dictated turns and spoken replies. **Stop** ends the
    current generation, call, or playback. End the call to resume typing in the
    same session. **Play last reply** speaks the
    newest completed response again using the current TTS route and voice.
-3. Use **Change profile** to apply different settings or the latest edits to a
+3. Use **Change session profile** in **Profile** to apply different settings or the latest edits to a
    saved profile. Each session pins the effective model and prompt at creation
    or explicit change. Subsequent edits to reusable profiles apply when you
    choose them again. The first turn with different settings is labeled in history.
@@ -281,7 +289,7 @@ edit the form and send a one-off request. Enter a profile name and click
 **Save model profile** to reuse the selected model and settings in **Sessions**.
 Select **New local model profile** in the picker to save another. The test
 prompt, system prompt, and output in this tab are for the playground. Save a
-system prompt for conversations through **Sessions → Prompt profiles**.
+system prompt for conversations through **Profile → Prompt profiles**.
 The tab uses the shared interactive
 job slot, so finish the current call, preview, or generation before starting one.
 
@@ -511,12 +519,12 @@ under the same Windows account. On a new installation, run
 `var/monitor-runtime` separately from the speech bundle. For an installed
 Python package, install `voice-harness[monitor]` and run
 `voice-harness-monitor --root <installation>` from that environment.
-To run the host without desktop windows, start
-`Start Monitor.bat` and click **Start harness** in the **Harness** panel.
-The panel shows startup, running mode, shutdown, and startup failures.
-If the host fails to connect within 30 seconds, Monitor stops that startup
-and enables **Start harness** again after its processes exit.
-**Stop harness** requests graceful shutdown and cancels active work.
+To start the headless host, open `Start Monitor.bat` and click the red
+**Stopped** status in the top bar. The status shows **Starting…** until
+Monitor connects. To stop the host, click the green **Connected** status and
+choose **Yes**. This requests graceful shutdown and cancels active work.
+If the host fails to connect within 30 seconds, Monitor cleans up the startup
+and lets you retry by clicking **Start failed**.
 You can also run `.\scripts\start.ps1 -Headless` in a separate terminal.
 Explicit phone options on the Windows launcher start the host directly.
 Closing Monitor leaves the host, calls, and background work running.
@@ -549,9 +557,22 @@ To move a panel out, drag it to an outer panel or to the **Drop to move to the
 outer workspace** target at the top. **Ungroup** in Overview moves the group's
 layout back into the outer workspace. Moving a panel across the group boundary
 reopens its views in the destination, so save pending settings edits before
-moving it. The workspace saves layouts, groups,
-and theme in `var/workspace-layout.json`. **Reset layout** restores the
-default panels and clears groups while keeping the selected theme.
+moving it. **Reset layout** restores the default panels and clears groups in
+the working layout while keeping the selected theme.
+
+### Named workspaces
+
+Click the workspace name in the bottom status bar and choose **Save workspace
+as…**. Enter a unique name and click **Save workspace**. The new name appears
+in the status bar. Arrange the panels for another task and save that setup
+under a second name. Click the name again and choose any saved workspace to
+open its panels, groups, focus, and theme.
+
+Monitor reopens the last selected workspace and its working layout after a
+restart. Switching loads the saved snapshot for the destination. Use **Save
+workspace as…** before switching to keep an arrangement you have edited.
+Existing layouts appear as **Default**. Monitor keeps this data in
+`var/workspace-layout.json`. See [ADR-034](adr/034-named-workspaces.md).
 
 **Nodes** shows the local host, Tailnet devices including offline
 peers, and approved workers. For each machine reporting measurements, yellow
@@ -725,6 +746,10 @@ The call host keeps microphone capture, interruption, playback, and external
 reply delivery. A remote recognizer receives bounded audio chunks. A remote
 synthesizer receives short text segments and returns PCM for local playback.
 The worker only receives the selected capability's input after reserving it.
+Each synthesis job gets up to 240 seconds on the worker, with 30 extra
+seconds for the host to receive the result. A synthesis result request can
+take up to 15 seconds, with a 30-second recovery window for a failed read.
+Recognition and model warm-up jobs keep their 90-second worker limit.
 SST respects the saved idle or keep-warm setting on its execution node.
 Jevos stays warm after scoring. A worker keeps a healthy Jevos model through
 brief reconnects and discards cancelled scoring results. Local speech work
@@ -876,7 +901,7 @@ The phone supplies the microphone and plays the reply. The laptop runs the
 call, uses the saved SST and TTS choices, and sends the turn through the saved
 reply profile. The phone page
 shows the current call and its messages. The laptop and phone share one call
-slot, and either can end the phone call. Unmute **Playback** on the host PC
+slot, and either can end the phone call. Unmute playback in **Sound Control** on the host PC
 to hear replies. In Monitor's **Settings** tab, choose **Smartphone** or
 **Work PC default audio output** under **Play phone call replies on** and click
 **Save playback destination**. The choice applies when the next phone call starts.
@@ -1010,7 +1035,7 @@ files into its existing recording library.
    original clone if present, and saved clones. English 7M REFL supports its
    own Alba voice. **Speak preview** synthesizes on the selected TTS route and
    plays on the host with the saved speed and EQ settings. Playback mute is
-   controlled in **Chat → Sessions**. **Save TTS settings**
+   controlled in **Chat → Sound Control**. **Save TTS settings**
    saves the model, voice, temperature, and device for future calls. The panel shows
    which choice is saved and flags unsaved changes.
 
@@ -1133,8 +1158,8 @@ Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
 synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
 workspace adapter, its local access checks, one-use recording selections,
-headless lifecycle commands, settings forwarding, and restoring
-a saved layout while the host stays active. For installed-worker acceptance, use Monitor to check an
+headless lifecycle commands, settings forwarding, and saving and switching
+layouts while the host stays active. For installed-worker acceptance, use Monitor to check an
 approved worker's readings and activity with synthetic input. Close Monitor
 while the work runs, reopen it, and inspect the stages in the timeline.
 

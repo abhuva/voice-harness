@@ -8,10 +8,11 @@ reviewed: 2026-12-01
 # ADR-032 Manage the headless host and voice settings from Monitor
 
 The Trellis Monitor window owns the host launch control and the SST, TTS,
-and voice cloning views. It starts the Windows headless launcher and observes
-the host through the same-user Monitor socket. Stop requests graceful host
-shutdown over that socket. The host keeps its existing state and bundle
-locks, and closing Monitor leaves it running.
+and voice cloning views. Its top-bar status starts the Windows headless
+launcher when stopped. When connected, the same control confirms a stop
+request before asking the host to shut down over the same-user Monitor
+socket. The host keeps its existing state and bundle locks, and closing
+Monitor leaves it running.
 
 Voice settings and jobs use commands on the host's application controller.
 The controller retains admission, routed worker defaults, progress,

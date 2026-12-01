@@ -11,6 +11,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from .completion import completion_job_seconds
 from .contracts import VoiceError
 from .http_stream import CancellableResponseStream
 from .presets import SynthesisSettings
@@ -29,6 +30,8 @@ MAX_OBSERVED_SPANS = RECENT_OBSERVED_SPANS + MAX_WORKER_CLAIMS
 MAX_INPUT = 768 * 1024
 MAX_COMPLETION_INPUT = 8 * 1024 * 1024
 MAX_REPLY = 16 * 1024 * 1024
+REQUEST_SECONDS = 2
+RECOVERY_SECONDS = 12
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -44,9 +47,19 @@ class WorkerBusy(WorkerUnavailable):
     pass
 
 
-def retry_worker(action, stop, *, deadline=None, retry=(WorkerTransportError,), on_retry=None):
+def worker_job_seconds(kind, payload):
+    if kind == "completion":
+        return completion_job_seconds(payload)
+    if kind == "tts" and payload != {"warm": True}:
+        # Allow a cold engine's 45-second load and 180-second render, plus cleanup.
+        return 240
+    return 90
+
+
+def retry_worker(action, stop, *, deadline=None, recovery_seconds=RECOVERY_SECONDS,
+                 retry=(WorkerTransportError,), on_retry=None):
     """Give an idempotent exchange time to recover, or stop when its job is cancelled."""
-    expires = monotonic() + 12
+    expires = monotonic() + recovery_seconds
     if deadline is not None:
         expires = min(expires, deadline)
     interval, delay = Event(), 0.15
@@ -327,7 +340,7 @@ class NodeClient:
             raise ValueError("Invalid worker key.")
         self._token = token
 
-    def request(self, method, path, payload=None, *, timeout=2, stop=None, deadline=None, monitoring=False):
+    def request(self, method, path, payload=None, *, timeout=REQUEST_SECONDS, stop=None, deadline=None, monitoring=False):
         end = monotonic() + timeout
         if deadline is not None:
             end = min(end, deadline)

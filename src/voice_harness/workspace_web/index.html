@@ -16,7 +16,12 @@
       <div><h1>Voice Harness</h1><p>Monitor workspace</p></div>
     </div>
     <div class="workspace-actions">
-      <div id="connection" class="connection" role="status"><i></i><span>Connecting to the harness</span></div>
+      <div class="host-control">
+        <button id="connection" class="connection" type="button" disabled>
+          <i aria-hidden="true"></i><span aria-live="polite">Connecting…</span>
+        </button>
+        <p id="host-control-error" role="alert" hidden></p>
+      </div>
       <select id="group-jump" aria-label="Jump to a window group" hidden></select>
       <select id="theme" aria-label="Theme" disabled>
         <option value="dark">Dark</option>
@@ -26,6 +31,16 @@
         aria-label="Workspace menu" title="Workspace menu" disabled><span aria-hidden="true"></span></button>
     </div>
   </header>
+  <dialog id="stop-harness" aria-labelledby="stop-harness-title" aria-describedby="stop-harness-detail">
+    <form method="dialog" class="dialog-stack">
+      <header class="dialog-header"><h2 id="stop-harness-title">Stop the harness?</h2></header>
+      <p id="stop-harness-detail">This ends active calls and cancels work on the host.</p>
+      <footer class="dialog-actions">
+        <button value="no" class="quiet" autofocus>No</button>
+        <button value="yes" class="primary">Yes</button>
+      </footer>
+    </form>
+  </dialog>
   <nav id="workspace-menu" popover aria-label="Workspace menu">
     <div id="launchers" class="action-list"></div>
     <div class="menu-commands">
@@ -47,6 +62,29 @@
     </div>
   </nav>
   <main id="workspace" aria-label="Monitor workspace"></main>
+  <footer class="workspace-status-bar">
+    <button id="workspace-name" type="button" popovertarget="saved-workspaces" disabled>
+      <span class="truncate">Default</span>
+    </button>
+    <span id="workspace-save-status" role="status"></span>
+  </footer>
+  <nav id="saved-workspaces" popover aria-label="Saved workspaces">
+    <div id="workspace-choices" class="action-list"></div>
+    <div class="action-list workspace-save-action">
+      <button id="save-workspace-as" type="button">Save workspace as…</button>
+    </div>
+  </nav>
+  <dialog id="workspace-editor" aria-labelledby="workspace-save-title">
+    <form class="dialog-stack">
+      <header class="dialog-header"><h2 id="workspace-save-title">Save workspace as</h2></header>
+      <label class="field">Workspace name <input id="workspace-name-input" maxlength="40" required autofocus></label>
+      <p id="workspace-name-error" class="feedback" data-kind="error" role="status"></p>
+      <footer class="dialog-actions">
+        <button id="cancel-workspace-save" type="button" class="quiet">Cancel</button>
+        <button id="save-workspace" type="submit" class="primary">Save workspace</button>
+      </footer>
+    </form>
+  </dialog>
   <div id="return-panel" hidden>Drop to move to the outer workspace</div>
   <dialog id="group-editor" aria-labelledby="group-title">
     <form id="group-form" class="dialog-stack">

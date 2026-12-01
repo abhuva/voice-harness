@@ -9,23 +9,23 @@ from secrets import token_urlsafe
 import sys
 from threading import Lock, Thread
 from time import monotonic
-from uuid import uuid4
 
 from PyQt6.QtNetwork import QLocalSocket
 
 from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
 from .workspace_host import WorkspaceHost
+from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 
 
 WEB = Path(__file__).with_name("workspace_web")
-LAYOUT_LIMIT = 128 * 1024
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/workspace.css": ("workspace.css", "text/css"),
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_layout.js": ("workspace_layout.js", "text/javascript"),
+    "/workspace_switcher.js": ("workspace_switcher.js", "text/javascript"),
     "/workspace_groups.js": ("workspace_groups.js", "text/javascript"),
     "/view.js": ("view.js", "text/javascript"),
     "/nodes.js": ("nodes.js", "text/javascript"),
@@ -35,6 +35,9 @@ ASSETS = {
     "/host.js": ("host.js", "text/javascript"),
     "/operator_forms.js": ("operator_forms.js", "text/javascript"),
     "/sessions.js": ("sessions.js", "text/javascript"),
+    "/session_audio.js": ("session_audio.js", "text/javascript"),
+    "/session_markdown.js": ("session_markdown.js", "text/javascript"),
+    "/session_profile.js": ("session_profile.js", "text/javascript"),
     "/local_model.js": ("local_model.js", "text/javascript"),
     "/cloud_model.js": ("cloud_model.js", "text/javascript"),
     "/operator_panels.js": ("operator_panels.js", "text/javascript"),
@@ -85,8 +88,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.root = root
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = token_urlsafe(32)
-        self.layout = root / "var" / "workspace-layout.json"
-        self.layout_lock = Lock()
+        self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.import_lock = Lock()
         self.import_selection = None
@@ -125,32 +127,6 @@ class WorkspaceServer(ThreadingHTTPServer):
                 raise VoiceError("Select the recordings again to import them.")
             self.import_selection = None
             return selection[1]
-
-    def read_layout(self):
-        try:
-            with self.layout.open("rb") as file:
-                data = file.read(LAYOUT_LIMIT + 1)
-            if len(data) <= LAYOUT_LIMIT:
-                return json.loads(data)
-        except (OSError, ValueError, RecursionError):
-            pass
-        return None
-
-    def save_layout(self, layout):
-        if not isinstance(layout, dict) or layout.get("schema") != 1:
-            raise ValueError
-        data = json.dumps(layout, separators=(",", ":"), allow_nan=False).encode()
-        if len(data) > LAYOUT_LIMIT:
-            raise ValueError
-        with self.layout_lock:
-            self.layout.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.layout.with_name(f".workspace-{uuid4().hex}.tmp")
-            try:
-                temporary.write_bytes(data)
-                temporary.replace(self.layout)
-            finally:
-                temporary.unlink(missing_ok=True)
-
 
 class WorkspaceHandler(BaseHTTPRequestHandler):
     def setup(self):
@@ -194,12 +170,19 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if self.path in ASSETS:
             path, mime = ASSETS[self.path]
             return self.send(200, (WEB / path).read_bytes(), mime)
-        if self.path not in ("/api/state", "/api/layout", "/api/host", "/api/operator", "/api/prompt-file"):
+        if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
+                             "/api/prompt-file"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
-        if self.path == "/api/layout":
-            return self.json(200, {"layout": self.server.read_layout()})
+        if self.path in ("/api/layout", "/api/workspaces"):
+            try:
+                workspaces = self.server.layouts.read()
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except OSError:
+                return self.json(500, {"error": "Could not read the saved workspaces."})
+            return self.json(200, {"layout": workspaces["layout"]} if self.path == "/api/layout" else workspaces)
         if self.path == "/api/host":
             return self.json(200, {"host": self.server.host.status()})
         if self.path == "/api/operator":
@@ -216,10 +199,11 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
         voice = self.path.removeprefix("/api/voice/") if self.path.startswith("/api/voice/") else None
         operator = self.path.removeprefix("/api/operator/") if self.path.startswith("/api/operator/") else None
-        if (self.path not in ("/api/layout", "/api/host") and self.path not in COMMANDS
+        layout_request = self.path in ("/api/layout", "/api/workspaces")
+        if (not layout_request and self.path != "/api/host" and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
-        limit = LAYOUT_LIMIT if self.path == "/api/layout" else MAX_REQUEST if operator else 64 * 1024
+        limit = REQUEST_LIMIT if layout_request else MAX_REQUEST if operator else 64 * 1024
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
@@ -227,8 +211,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 raise ValueError
             data = json.loads(self.rfile.read(size))
             if self.path == "/api/layout":
-                self.server.save_layout(data)
+                if isinstance(data, dict) and data.keys() == {"revision", "layout"}:
+                    if type(data["revision"]) is not int:
+                        raise ValueError
+                    self.server.layouts.save_draft(data["layout"], data["revision"])
+                else:
+                    self.server.layouts.save_draft(data)
                 return self.json(200, {"saved": True})
+            if self.path == "/api/workspaces":
+                return self.json(200, self.server.layouts.change(data))
             if self.path == "/api/host":
                 if data not in ("start", "stop"):
                     raise ValueError

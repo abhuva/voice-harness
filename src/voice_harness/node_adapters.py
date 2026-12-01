@@ -9,19 +9,22 @@ from uuid import uuid4
 
 import numpy as np
 
-from .completion import completion_job_seconds
 from .contracts import PCM, VoiceError
-from .node_protocol import MAX_COMPLETION_INPUT, LABELS, WorkerBusy, WorkerTransportError, WorkerUnavailable, retry_worker
+from .node_protocol import (
+    LABELS, MAX_COMPLETION_INPUT, RECOVERY_SECONDS, REQUEST_SECONDS,
+    WorkerBusy, WorkerTransportError, WorkerUnavailable, retry_worker, worker_job_seconds,
+)
+
+
+SYNTHESIS_REQUEST_SECONDS = 15
+SYNTHESIS_RECOVERY_SECONDS = 30
 
 
 def run_job(client, offer, options, scope, payload, stop, stage=None, *, progress=None):
     if stop.is_set():
         return None
-    seconds = 94
-    if offer.kind == "completion":
-        seconds = completion_job_seconds(payload) + 4
-        if len(json.dumps(payload).encode()) > MAX_COMPLETION_INPUT:
-            raise VoiceError("The routed completion exceeds 8 MiB. Shorten the prompt, system prompt, or history.")
+    if offer.kind == "completion" and len(json.dumps(payload).encode()) > MAX_COMPLETION_INPUT:
+        raise VoiceError("The routed completion exceeds 8 MiB. Shorten the prompt, system prompt, or history.")
     scope = replace(scope, job_id=uuid4().hex, turn_id=scope.turn_id or scope.job_id)
     ticket = scope.job_id
     label = LABELS[offer.kind]
@@ -29,7 +32,10 @@ def run_job(client, offer, options, scope, payload, stop, stage=None, *, progres
     operation = "model preparation" if payload == {"warm": True} else {
         "stt": "transcription", "tts": "synthesis", "decision": "scoring", "completion": "generation",
     }[offer.kind]
+    synthesis = operation == "synthesis"
+    seconds = worker_job_seconds(offer.kind, payload) + (SYNTHESIS_RECOVERY_SECONDS if synthesis else 4)
     phase = "reserving job"
+    deadline = None
 
     def check(value):
         if (value.get("id"), value.get("job"), value.get("node")) != (ticket, scope.job_id, client.ident):
@@ -76,12 +82,16 @@ def run_job(client, offer, options, scope, payload, stop, stage=None, *, progres
             if receipt is None:
                 return None
             state = check(receipt)
+            if synthesis:
+                deadline = monotonic() + seconds
         phase = "reading result"
+        request_seconds = SYNTHESIS_REQUEST_SECONDS if synthesis else REQUEST_SECONDS
+        recovery_seconds = SYNTHESIS_RECOVERY_SECONDS if synthesis else RECOVERY_SECONDS
         interval = Event()
         while state == "running" and not stop.is_set() and monotonic() < deadline:
             interval.wait(0.15)
-            receipt = retry_worker(lambda **limits: client.request("GET", path, **limits), stop, deadline=deadline,
-                                   on_retry=recovering)
+            receipt = retry_worker(lambda **limits: client.request("GET", path, timeout=request_seconds, **limits),
+                                   stop, deadline=deadline, recovery_seconds=recovery_seconds, on_retry=recovering)
             if receipt is None:
                 return None
             state = check(receipt)
@@ -98,9 +108,14 @@ def run_job(client, offer, options, scope, payload, stop, stage=None, *, progres
             if isinstance(detail, str) and detail.isprintable() and len(detail) <= 240:
                 message += " " + detail
             raise VoiceError(message.rstrip())
+        if state == "running" and monotonic() >= deadline:
+            raise WorkerTransportError("The worker job deadline elapsed.")
         raise WorkerUnavailable("The worker did not complete the job.")
     except VoiceError as exc:
-        raise type(exc)(f"{label} on {name} · {operation} · {phase}. {exc}") from None
+        detail = str(exc)
+        if isinstance(exc, WorkerTransportError) and deadline is not None and monotonic() >= deadline:
+            detail = f"The job exceeded the host's {seconds}-second deadline."
+        raise type(exc)(f"{label} on {name} · {operation} · {phase}. {detail}") from None
     finally:
         try:
             client.request("DELETE", "/jobs/" + ticket, timeout=0.5)

@@ -118,8 +118,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"/vendor/trellis.css", page)
         self.assertIn(b'popovertarget="workspace-menu"', page)
+        self.assertIn(b'popovertarget="saved-workspaces"', page)
+        self.assertIn(b'<dialog id="stop-harness"', page)
         self.assertEqual(self.request("GET", "/vendor/trellis.js", auth=False, raw=True)[0], 200)
-        for module in ("workspace_controls.js", "workspace_layout.js", "workspace_groups.js"):
+        for module in ("workspace_controls.js", "workspace_layout.js", "workspace_groups.js", "workspace_switcher.js",
+                       "session_audio.js", "session_profile.js", "session_markdown.js"):
             self.assertEqual(self.request("GET", f"/{module}", auth=False, raw=True)[0], 200)
         status, reply = self.request("GET", "/api/state")
         self.assertEqual((status, reply["snapshot"]["at"]), (200, 1))
@@ -188,6 +191,36 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/layout"), (200, {"layout": layout}))
         self.assertEqual(self.request("GET", "/api/state")[0], 200)
         self.assertEqual(self.monitor.commands, [("snapshot", None)])
+
+    def test_named_workspaces_preserve_snapshots_and_reopen_the_working_layout(self):
+        layout = {"schema": 1, "version": 1, "monitorTheme": "light"}
+        revised = {**layout, "monitorTheme": "dark"}
+        legacy = self.server.layouts.path
+        legacy.parent.mkdir()
+        legacy.write_text(json.dumps(layout), encoding="utf-8")
+        endpoint = "/api/workspaces"
+        self.assertEqual(self.request("GET", endpoint), (200, {
+            "active": "Default", "revision": 0, "layout": layout, "names": ["Default"],
+        }))
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "name": "  Calls  ", "layout": layout}),
+                         (200, {"active": "Calls", "revision": 1, "layout": layout, "names": ["Default", "Calls"]}))
+        self.assertEqual(self.request("PUT", "/api/layout", {"revision": 1, "layout": revised})[0], 200)
+        self.server.shutdown()
+        self.server = self.launch()
+        self.assertEqual(self.request("GET", endpoint)[1], {
+            "active": "Calls", "revision": 1, "layout": revised, "names": ["Default", "Calls"],
+        })
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 1, "name": "calls", "layout": revised})[0], 409)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 1, "name": "Monitor", "layout": revised})[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 2, "select": "Calls"}), (200, {
+            "active": "Calls", "revision": 3, "layout": layout, "names": ["Default", "Calls", "Monitor"],
+        }))
+        self.assertEqual(self.request("PUT", "/api/layout", {"revision": 1, "layout": revised})[0], 409)
+        self.assertEqual(self.request("GET", "/api/layout"), (200, {"layout": layout}))
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 3, "select": "Monitor"})[1]["layout"], revised)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 4, "select": "Default"})[1]["layout"], layout)
+        self.assertTrue(self.monitor.active)
+        self.assertEqual(self.monitor.commands, [])
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_trellis_runs_inside_the_native_monitor_window(self):
@@ -261,16 +294,32 @@ class WorkspaceTests(unittest.TestCase):
         wait_for("document.querySelector('[data-view=log] .view-compact')?.textContent.includes('Completed')")
         self.assertTrue(javascript("window.fixtureFocus === document.querySelector('[data-view=log] .focus-view')"))
 
-        self.assertTrue(javascript("document.querySelector('#launchers').textContent.includes('Harness')"))
+        wait_for("document.querySelector('#connection').dataset.state === 'online'")
+        javascript("document.querySelector('#connection').click(); true")
+        wait_for("document.querySelector('#stop-harness').open")
+        javascript("document.querySelector('#stop-harness button[value=no]').click(); true")
+        wait_for("!document.querySelector('#stop-harness').open")
+        self.assertNotIn(("stop_host", None), self.monitor.commands)
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#voice-launchers button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
-        expected = ["Harness", "Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
-                    "Sessions", "Local Model", "Cloud Model", "SST", "TTS", "Voice cloning",
+        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
+                    "Sessions", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model", "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-menu .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
         for name in expected:
             self.assertTrue(open_panel(name), name)
+        markdown = json.dumps("# Heading\n\n**Bold and *italic***\n\n<img src=x>\n\n- One\n- Two")
+        javascript(
+            "import('/session_markdown.js').then(({renderMarkdown}) => {"
+            "const bubble = document.createElement('div');"
+            f"renderMarkdown(bubble, {markdown});"
+            "window.fixtureMarkdown = bubble.querySelector('h1')?.textContent === 'Heading'"
+            " && bubble.querySelector('strong em')?.textContent === 'italic'"
+            " && bubble.querySelectorAll('li').length === 2"
+            " && bubble.textContent.includes('<img src=x>') && !bubble.querySelector('img');"
+            "}); true")
+        wait_for("window.fixtureMarkdown === true")
         self.assertEqual(page.url(), QUrl(self.server.origin + "/"))
         self.assertTrue(window.profile.isOffTheRecord())
         self.assertFalse(page.acceptNavigationRequest(QUrl("https://example.test/"), None, True))
@@ -283,4 +332,6 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/state", headers={"Host": "example.test"})[0], 403)
         self.assertEqual(self.request("PUT", "/api/stop", {})[0], 404)
         self.assertEqual(self.request("PUT", "/api/layout", {})[0], 400)
+        self.assertEqual(self.request("GET", "/api/workspaces", auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", "/api/workspaces", {}, auth=False)[0], 403)
         self.assertEqual(self.monitor.commands, [])
