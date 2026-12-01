@@ -18,8 +18,13 @@ dependencies = [
     "pywebrtc-audio==0.2.0",
 ]
 
+[project.optional-dependencies]
+monitor = ["PyQt6-WebEngine>=6.8,<7"]
+
 [project.scripts]
 voice-harness = "voice_harness.__main__:main"
+
+[project.gui-scripts]
 voice-harness-monitor = "voice_harness.workspace_app:main"
 
 [tool.setuptools.packages.find]

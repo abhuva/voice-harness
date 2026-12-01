@@ -2,17 +2,23 @@
 
 from dataclasses import replace
 
-from PyQt6.QtCore import QSignalBlocker, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGroupBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .decisions import DEVICES
 from .jevos import MODEL
 from .node_protocol import LABELS, ModelChoice
 from .recognizer import STT_MODELS
-from .routed_tts_view import plain_label
 from .settings import WORKER_DEFAULT
+
+
+def plain_label(text=""):
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    return label
 
 
 class ModelForm(QWidget):

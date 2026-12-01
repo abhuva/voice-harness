@@ -15,16 +15,57 @@
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       <div><h1>Voice Harness</h1><p>Monitor workspace</p></div>
     </div>
-    <div id="connection" class="connection" role="status"><i></i><span>Connecting to the harness</span></div>
-  </header>
-  <header class="workspace-bar">
-    <nav id="launchers" aria-label="Monitor views"></nav>
     <div class="workspace-actions">
-      <button id="overview" type="button" title="Return to the full workspace">Overview</button>
-      <button id="reset" type="button" title="Restore the default workspace layout">Reset layout</button>
+      <div id="connection" class="connection" role="status"><i></i><span>Connecting to the harness</span></div>
+      <select id="group-jump" aria-label="Jump to a window group" hidden></select>
+      <select id="theme" aria-label="Theme" disabled>
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select>
+      <button id="workspace-menu-button" class="icon-button" type="button" popovertarget="workspace-menu"
+        aria-label="Workspace menu" title="Workspace menu" disabled><span aria-hidden="true"></span></button>
     </div>
   </header>
+  <nav id="workspace-menu" popover aria-label="Workspace menu">
+    <div id="launchers" class="action-list"></div>
+    <div class="menu-commands">
+      <h2 class="menu-section-title">Chat</h2>
+      <div id="chat-launchers" class="action-list"></div>
+    </div>
+    <div class="menu-commands">
+      <h2 class="menu-section-title">Voice</h2>
+      <div id="voice-launchers" class="action-list"></div>
+    </div>
+    <div class="menu-commands">
+      <h2 class="menu-section-title">Hermes</h2>
+      <div id="hermes-launchers" class="action-list"></div>
+    </div>
+    <div class="action-list menu-commands">
+      <button id="new-group" type="button">New group</button>
+      <button id="overview" type="button">Overview</button>
+      <button id="reset" type="button">Reset layout</button>
+    </div>
+  </nav>
   <main id="workspace" aria-label="Monitor workspace"></main>
+  <div id="return-panel" hidden>Drop to move to the outer workspace</div>
+  <dialog id="group-editor" aria-labelledby="group-title">
+    <form id="group-form" class="dialog-stack">
+      <header class="dialog-header"><h2 id="group-title">New group</h2></header>
+      <label class="field">Group name <input id="group-name" maxlength="40" required autofocus></label>
+      <p id="group-feedback" class="feedback" data-kind="error" role="status"></p>
+      <footer class="dialog-actions">
+        <button id="cancel-group" type="button" class="quiet">Cancel</button>
+        <button id="save-group" type="submit" class="primary">Create group</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="workspace-overview" aria-labelledby="overview-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="overview-title">Workspace overview</h2>
+      <button type="submit" class="quiet" autofocus>Close</button>
+    </form>
+    <div id="overview-contents"></div>
+  </dialog>
   <dialog id="details" aria-labelledby="detail-title">
     <form method="dialog" class="dialog-header">
       <h2 id="detail-title">Activity details</h2>

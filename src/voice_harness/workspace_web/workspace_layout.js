@@ -1,0 +1,106 @@
+﻿import { emptyDocument, sanitize } from "./vendor/trellis.js";
+
+export const GROUP_TYPE = "window-group";
+
+function mapTree(node, transform) {
+  if (!node) return node;
+  if (node.kind === "panel") return transform(node);
+  if (node.kind === "stage") return { ...node, child: mapTree(node.child, transform) };
+  return { ...node, children: node.children.map(child => mapTree(child, transform)) };
+}
+
+function mapPanels(layout, transform) {
+  return {
+    ...layout,
+    root: mapTree(layout.root, transform),
+    floating: layout.floating.map(entry => ({ ...entry, panel: transform(entry.panel) })),
+    hidden: layout.hidden.map(entry => ({ ...entry, panel: transform(entry.panel) })),
+  };
+}
+
+function panelId() {
+  return `monitor-${crypto.randomUUID()}`;
+}
+
+function split(before, after, axis) {
+  return { kind: "split", id: panelId(), axis, weights: [1, 1], children: [before, after] };
+}
+
+export function migrateGroups(layout) {
+  if (!layout?.views || !Array.isArray(layout.floating) || !Array.isArray(layout.hidden)) return layout;
+  const views = { ...layout.views };
+  const monitorGroups = { ...layout.monitorGroups };
+  const outer = mapPanels(layout, panel => {
+    if (typeof panel.monitorGroup !== "string" || !panel.monitorGroup.trim()) return panel;
+    const { monitorGroup, ...original } = panel;
+    const id = `group-view-${panel.id}`;
+    const members = Object.fromEntries(panel.views.map(member => [member, views[member]]));
+    for (const member of panel.views) delete views[member];
+    monitorGroups[id] = sanitize({ ...emptyDocument(), root: original, views: members });
+    views[id] = { type: GROUP_TYPE, title: monitorGroup };
+    return { kind: "panel", id: panel.id, views: [id], selected: id };
+  });
+  return { ...outer, views, monitorGroups };
+}
+
+export function transferPanel(source, destination, lifted, sourceId, target) {
+  const members = lifted.views;
+  if (!members.length || members.some(id => !source.views[id] || destination.views[id])) return null;
+  let foundSource = false;
+  const from = sanitize(mapPanels(source, panel => {
+    if (panel.id !== sourceId || !members.every(id => panel.views.includes(id))) return panel;
+    foundSource = true;
+    return { ...panel, views: panel.views.filter(id => !members.includes(id)) };
+  }));
+  if (!foundSource) return null;
+  const incoming = { kind: "panel", id: panelId(), views: [...members], selected: lifted.selected };
+  const views = { ...destination.views };
+  for (const id of members) views[id] = source.views[id];
+  let into = { ...destination, views };
+  if (target?.edge === "tabs") {
+    let found = false;
+    into = mapPanels(into, panel => {
+      if (panel.id !== target.panelId) return panel;
+      found = true;
+      return { ...panel, views: [...panel.views, ...members], selected: incoming.selected };
+    });
+    if (!found) return null;
+  } else {
+    let found = false;
+    const dock = panel => {
+      found = true;
+      const edge = target?.edge ?? "right";
+      const axis = edge === "top" || edge === "bottom" ? "y" : "x";
+      return edge === "top" || edge === "left" ? split(incoming, panel, axis) : split(panel, incoming, axis);
+    };
+    into.root = mapTree(into.root, panel => panel.id === target?.panelId ? dock(panel) : panel);
+    if (!found) into.root = into.root ? dock(into.root) : incoming;
+  }
+  into = sanitize(into);
+  if (!members.every(id => into.views[id])) return null;
+  return { from, into, selected: incoming.selected };
+}
+
+export function dissolveGroup(layout, id, inner) {
+  const group = layout.views[id];
+  if (group?.type !== GROUP_TYPE || Object.keys(inner.views).some(member => layout.views[member])) return null;
+  const isHolder = panel => panel.views.includes(id);
+  let usedRoot = false;
+  let root = mapTree(layout.root, panel => {
+    if (!isHolder(panel)) return panel;
+    usedRoot = true;
+    return inner.root;
+  });
+  const holders = [...layout.floating, ...layout.hidden].filter(entry => isHolder(entry.panel));
+  if (!usedRoot && !holders.length) return null;
+  if (!usedRoot && inner.root) root = root ? split(root, inner.root, "x") : inner.root;
+  const views = { ...layout.views, ...inner.views };
+  delete views[id];
+  const floating = layout.floating.filter(entry => !isHolder(entry.panel));
+  const top = Math.max(0, ...floating.map(entry => entry.z));
+  return sanitize({
+    ...layout, root, views,
+    floating: [...floating, ...inner.floating.map((entry, index) => ({ ...entry, z: top + index + 1 }))],
+    hidden: [...layout.hidden.filter(entry => !isHolder(entry.panel)), ...inner.hidden],
+  });
+}

@@ -1,0 +1,95 @@
+"""Host the Trellis workspace in an independent Qt window."""
+
+import json
+
+from PyQt6.QtCore import QUrl
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtWidgets import QFileDialog, QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+
+from .contracts import VoiceError
+
+
+class WorkspacePage(QWebEnginePage):
+    def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None):
+        super().__init__(profile, parent)
+        self.origin = origin
+        self.choose_recordings = choose_recordings
+        self.choose_prompt = choose_prompt
+        self.newWindowRequested.connect(self.open_link)
+        self.settings().setAttribute(QWebEngineSettings.WebAttribute.NavigateOnDropEnabled, False)
+
+    def acceptNavigationRequest(self, url, _kind, _main_frame):
+        return (url.scheme(), url.host(), url.port(), url.userInfo()) == (
+            self.origin.scheme(), self.origin.host(), self.origin.port(), "")
+
+    def chooseFiles(self, mode, old_files, mime_types):
+        if mode == self.FileSelectionMode.FileSelectUploadFolder:
+            path = QFileDialog.getExistingDirectory(self.parent(), "Choose the Jevos installation")
+            self.publish_selection("jevos-folder", {"path": path})
+            return []
+        if mode == self.FileSelectionMode.FileSelectOpen and self.choose_prompt is not None:
+            path, _ = QFileDialog.getOpenFileName(self.parent(), "Load system prompt", "",
+                                                  "Markdown and text (*.md *.txt);;All files (*)")
+            if path:
+                self.choose_prompt(path)
+            self.publish_selection("completion-prompt-file", {"selected": bool(path)})
+            return []
+        if self.choose_recordings is None:
+            return super().chooseFiles(mode, old_files, mime_types)
+        paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Import voice recordings", "",
+                                                "Audio recordings (*.wav *.mp3 *.flac *.ogg)")
+        detail = {}
+        if paths:
+            try:
+                detail = {"token": self.choose_recordings(paths)}
+            except VoiceError as exc:
+                detail = {"error": str(exc)}
+        self.publish_selection("voice-import", detail)
+        return []
+
+    def publish_selection(self, event, detail):
+        self.runJavaScript(f"window.dispatchEvent(new CustomEvent({json.dumps(event)}, {{detail: {json.dumps(detail)}}}))")
+
+    @staticmethod
+    def open_link(request):
+        url = request.requestedUrl()
+        if request.isUserInitiated() and url.scheme() in ("http", "https") and url.host() and not url.userInfo():
+            QDesktopServices.openUrl(url)
+
+
+class WorkspaceWindow(QMainWindow):
+    def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None):
+        super().__init__()
+        self.setWindowTitle("Voice Harness Monitor")
+        self.resize(1240, 800)
+        self.profile = QWebEngineProfile(app)
+        self.web_view = QWebEngineView(self)
+        self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt))
+        self.url = QUrl(origin)
+        self.url.setPath("/")
+        self.url.setFragment(token)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.web_view)
+        failure = QWidget()
+        failure_layout = QVBoxLayout(failure)
+        failure_layout.addStretch()
+        message = QLabel("The Monitor workspace could not load.")
+        retry = QPushButton("Reload workspace")
+        failure_layout.addWidget(message)
+        failure_layout.addWidget(retry)
+        failure_layout.addStretch()
+        self.stack.addWidget(failure)
+        self.setCentralWidget(self.stack)
+        retry.clicked.connect(self.load_workspace)
+        self.web_view.loadFinished.connect(self.loaded)
+        self.web_view.renderProcessTerminated.connect(lambda *_: self.loaded(False))
+
+    def load_workspace(self):
+        self.stack.setCurrentIndex(0)
+        self.web_view.load(self.url)
+
+    def loaded(self, success):
+        self.stack.setCurrentIndex(0 if success else 1)

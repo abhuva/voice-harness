@@ -11,8 +11,9 @@ Tailnet worker. Desktop text, desktop voice, and phone calls over private Tailsc
 1. Keep the existing Windows speech bundle in the sibling `kindroid/var` directory
    or restore it in this repository's `var` directory. Double-click
    **Start Voice Harness.bat**, or run `.\scripts\start.ps1 -Assets 'D:\voice-bundle'`
-   to specify a different bundle. See [setup and operation](docs/operations.md) for
-   the expected layout.
+   to specify a different bundle. In Monitor, click **Start harness**.
+   On a new installation, run `.\scripts\setup-monitor.ps1` first.
+   See [setup and operation](docs/operations.md) for the expected layout.
 2. Save a profile in **Chat → Local Model** or **Chat → Cloud Model**. The
    built-in Kindroid profile uses `KINDROID_AI_ID` and `KINDROID_API_KEY` from
    the host’s local `.env`. Open **Chat → Sessions** to resume a conversation or
@@ -28,7 +29,7 @@ Tailnet worker. Desktop text, desktop voice, and phone calls over private Tailsc
 
 Expand **Playback** in **Chat → Sessions** for live speed and EQ controls and mute for
 the next call. **Save playback settings** keeps those choices across restarts.
-The microphone and output meters stay visible. In **Voice → SST**,
+The microphone and output meters stay visible. In Monitor, open **Voice → SST**,
 clear **Load recognizer on demand and unload after silence** to load at call
 startup and keep the model warm after **Stop**. The tab also controls pause timing
 and interruption. Click **Save SST settings** to use the selected recognizer and
@@ -43,7 +44,7 @@ Fluid Speech Pro also offers **CPU** and **GPU (Vulkan)** in **SST → Recogniti
 device**. The GPU option uses the optional local Windows Vulkan bundle.
 See [Fluid Speech Pro on Vulkan](docs/operations.md#fluid-speech-pro-on-vulkan).
 
-In **Voice → TTS**, choose Pocket TTS 18M REFL, Pocket TTS 7M REFL, or Silencio-2 English, a compatible voice,
+In Monitor's **Voice → TTS**, choose Pocket TTS 18M REFL, Pocket TTS 7M REFL, or Silencio-2 English, a compatible voice,
 and a **Synthesis device**. **Speak preview** uses the current selection. Click
 **Save TTS settings** to use it for calls and across restarts. The tab shows
 the saved call voice and device alongside any unsaved changes. When TTS is
@@ -51,12 +52,14 @@ routed to an approved worker, the worker synthesizes the preview and the host
 plays the audio. The tab shows the worker’s installed voices and settings. See
 [model routing](docs/operations.md#model-routing) and the
 [CUDA setup and per-model readings](docs/operations.md#pocket-tts-on-cuda).
-In **Voice → Voice cloning**, import recordings, choose one to eight clips, and click
+In Monitor's **Voice → Voice cloning**, import recordings, choose one to eight clips, and click
 **Clone and save new preset**. Cloning runs locally, and your clone appears in the 18M voice list.
 See [setup and operation](docs/operations.md) for the recording formats and storage paths.
 
-Open **Monitor** from the desktop or double-click **Start Monitor.bat**.
-The Trellis workspace opens in your browser and connects to the running host.
+Open **Start Voice Harness.bat** or **Start Monitor.bat**.
+The Trellis workspace opens in its own Windows window and connects to the
+running host. For first-time setup, run `.\scripts\setup-monitor.ps1`.
+Use Monitor's **Harness** panel to start and stop the headless host.
 Dock **Nodes**, **Timeline**, and **Log** beside each other or zoom into one.
 **Diagnostics** shows recent jobs, model readings, and call timings.
 **Routing** assigns SST, TTS,
@@ -64,9 +67,9 @@ Jevos, and text completion to this machine, an approved worker on Tailscale, or
 **Automatic**.
 With a named worker selected, the SST, TTS, and Jevos tabs show its available
 choices and let authorized clients edit its defaults.
-In the desktop's **Decision → JevOS**, set the yes/no questions and choose
+In **JevOS**, set the yes/no questions and choose
 **CPU (OpenVINO)** or **GPU (Vulkan)**. **Save Jevos settings** applies the
-**Enable Jevos decision scoring** switch. The chat heatmap shows up to 100 scored
+**Enable Jevos decision scoring** switch. The JevOS heatmap shows up to 100 scored
 samples from three-message windows. See [Monitor](docs/operations.md#monitor)
 and [model routing](docs/operations.md#model-routing).
 

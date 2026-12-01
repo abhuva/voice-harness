@@ -1,6 +1,6 @@
 """Cancellable, direct HTTP for loopback inference and metadata."""
 
-from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from http.client import HTTPConnection, HTTPSConnection, HTTPException, HTTPResponse
 import json
 from socket import SHUT_RDWR
 from threading import Event, Thread
@@ -8,6 +8,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 from .contracts import VoiceError
+from .http_stream import CancellableResponseStream
 
 
 class CompletionHttpError(VoiceError):
@@ -26,7 +27,7 @@ def loopback_url(value):
     raise VoiceError("Use a loopback endpoint on the execution node.")
 
 
-def packets(method, endpoint, payload, stop, deadline):
+def packets(method, endpoint, payload, stop, deadline, *, accepted=(200,)):
     if stop.is_set():
         return
     url = loopback_url(endpoint)
@@ -34,6 +35,11 @@ def packets(method, endpoint, payload, stop, deadline):
     connection = connection_type(url.hostname, url.port, timeout=max(0.1, min(3, deadline - monotonic())))
     finished = Event()
     watcher = None
+
+    def check():
+        if stop.is_set() or monotonic() >= deadline:
+            raise TimeoutError
+
     try:
         connection.connect()
         wire = connection.sock
@@ -48,8 +54,12 @@ def packets(method, endpoint, payload, stop, deadline):
                         pass
                     break
 
-        watcher = Thread(target=watch, name="completion-cancellation", daemon=True)
-        watcher.start()
+        if url.scheme == "http":
+            connection.response_class = lambda sock, **options: HTTPResponse(
+                CancellableResponseStream(sock, check), **options)
+        else:
+            watcher = Thread(target=watch, name="completion-cancellation", daemon=True)
+            watcher.start()
         path = url.path + ("?" + url.query if url.query else "")
         body = json.dumps(payload).encode() if payload is not None else None
         if stop.is_set():
@@ -58,7 +68,7 @@ def packets(method, endpoint, payload, stop, deadline):
             raise CompletionHttpError("Text completion exceeded its deadline.")
         connection.request(method, path, body, {"Content-Type": "application/json", "Accept-Encoding": "identity"})
         with connection.getresponse() as response:
-            if response.status != 200:
+            if response.status not in accepted:
                 raise CompletionHttpError(f"The local completion server returned HTTP {response.status}.")
             while not stop.is_set() and monotonic() < deadline:
                 piece = response.read1(8192)

@@ -36,6 +36,7 @@ from voice_harness.settings import Settings
 from voice_harness.state import State
 from voice_harness.telemetry import TurnTiming
 from voice_harness.work_types import Lineage, ResourceProfile, WorkRequest
+from voice_harness.workspace_app import monitor_exchange
 
 
 class MonitorTests(unittest.TestCase):
@@ -250,6 +251,24 @@ sys.exit(host.main())
                 self.wait_for(lambda: monitor.phone.saved == "desktop")
                 monitor.close()
                 self.assertIsNone(child.poll())
+                self.assertEqual(monitor_exchange(root, "host_status"),
+                                 {"state": "running", "mode": "headless", "phone": False})
+                operator = monitor_exchange(root, "operator_state")
+                self.assertEqual(operator["session"]["title"], "Conversation")
+                self.assertEqual(operator["hermes"]["origin"], "http://127.0.0.1:8642")
+                profile = monitor_exchange(root, "save_model_profile", {"profile": {
+                    "name": "Fixture profile", "provider": "kindroid", "settings": {
+                        "key": "FIXTURE_KEY", "ai_id": "FIXTURE_AI_ID",
+                    },
+                }})
+                monitor_exchange(root, "session_configure", {"title": "Fixture session", "model_id": profile["profile_id"]})
+                operator = monitor_exchange(root, "operator_state")
+                self.assertEqual(operator["session"]["title"], "Fixture session")
+                session = operator["session"]["id"]
+                page = monitor_exchange(root, "session_page", {"id": session})["page"]
+                self.assertEqual((page["id"], page["messages"]), (session, []))
+                self.assertEqual(monitor_exchange(root, "stop_host")["state"], "stopping")
+                self.wait_for(lambda: child.poll() is not None)
             finally:
                 monitor.close()
                 (root / "stop-fixture").touch()

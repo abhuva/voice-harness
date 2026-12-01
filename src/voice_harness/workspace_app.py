@@ -7,16 +7,15 @@ import json
 from pathlib import Path
 from secrets import token_urlsafe
 import sys
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from uuid import uuid4
-import webbrowser
 
-from PyQt6.QtCore import QCoreApplication
 from PyQt6.QtNetwork import QLocalSocket
 
 from .contracts import VoiceError
-from .monitor_ipc import MAX_REPLY, MAX_REQUEST, decode, encode, socket_name
+from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
+from .workspace_host import WorkspaceHost
 
 
 WEB = Path(__file__).with_name("workspace_web")
@@ -25,10 +24,20 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/workspace.css": ("workspace.css", "text/css"),
     "/workspace.js": ("workspace.js", "text/javascript"),
+    "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
+    "/workspace_layout.js": ("workspace_layout.js", "text/javascript"),
+    "/workspace_groups.js": ("workspace_groups.js", "text/javascript"),
     "/view.js": ("view.js", "text/javascript"),
     "/nodes.js": ("nodes.js", "text/javascript"),
     "/activity.js": ("activity.js", "text/javascript"),
     "/configuration.js": ("configuration.js", "text/javascript"),
+    "/voice.js": ("voice.js", "text/javascript"),
+    "/host.js": ("host.js", "text/javascript"),
+    "/operator_forms.js": ("operator_forms.js", "text/javascript"),
+    "/sessions.js": ("sessions.js", "text/javascript"),
+    "/local_model.js": ("local_model.js", "text/javascript"),
+    "/cloud_model.js": ("cloud_model.js", "text/javascript"),
+    "/operator_panels.js": ("operator_panels.js", "text/javascript"),
     "/diagnostics.js": ("diagnostics.js", "text/javascript"),
     "/vendor/trellis.js": ("vendor/trellis.js", "text/javascript"),
     "/vendor/trellis.css": ("vendor/trellis.css", "text/css"),
@@ -71,14 +80,51 @@ def monitor_exchange(root, command, argument=None):
 
 
 class WorkspaceServer(ThreadingHTTPServer):
-    def __init__(self, root):
+    def __init__(self, root, assets=None):
         super().__init__(("127.0.0.1", 0), WorkspaceHandler)
         self.root = root
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = token_urlsafe(32)
-        self.last_request = monotonic()
         self.layout = root / "var" / "workspace-layout.json"
         self.layout_lock = Lock()
+        self.host = WorkspaceHost(root, assets, monitor_exchange)
+        self.import_lock = Lock()
+        self.import_selection = None
+        self.prompt_file = None
+
+    def select_prompt_file(self, path):
+        with self.import_lock:
+            self.prompt_file = Path(path)
+
+    def read_prompt_file(self):
+        with self.import_lock:
+            path = self.prompt_file
+        if path is None:
+            raise VoiceError("Choose a system prompt file first.")
+        try:
+            with path.open("rb") as file:
+                data = file.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                raise VoiceError("Use a system prompt file of up to 1 MiB.")
+            return {"name": path.name, "text": data.decode("utf-8-sig")}
+        except (OSError, UnicodeError):
+            raise VoiceError("Could not read the selected UTF-8 prompt file.") from None
+
+    def select_recordings(self, paths):
+        if len(encode({"command": "import_recordings", "argument": paths})) >= 64 * 1024:
+            raise VoiceError("Choose fewer recordings per import.")
+        token = token_urlsafe(24)
+        with self.import_lock:
+            self.import_selection = (token, paths, monotonic() + 60)
+        return token
+
+    def take_recordings(self, token):
+        with self.import_lock:
+            selection = self.import_selection
+            if selection is None or token != selection[0] or monotonic() > selection[2]:
+                raise VoiceError("Select the recordings again to import them.")
+            self.import_selection = None
+            return selection[1]
 
     def read_layout(self):
         try:
@@ -131,7 +177,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             pass
 
     def json(self, code, data):
-        self.send(code, json.dumps(data, separators=(",", ":")).encode(), "application/json")
+        self.send(code, json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode(), "application/json")
 
     def local(self):
         return (self.headers.get_all("Host") == [f"127.0.0.1:{self.server.server_port}"]
@@ -148,22 +194,32 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if self.path in ASSETS:
             path, mime = ASSETS[self.path]
             return self.send(200, (WEB / path).read_bytes(), mime)
-        if self.path not in ("/api/state", "/api/layout"):
+        if self.path not in ("/api/state", "/api/layout", "/api/host", "/api/operator", "/api/prompt-file"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
-        self.server.last_request = monotonic()
         if self.path == "/api/layout":
             return self.json(200, {"layout": self.server.read_layout()})
+        if self.path == "/api/host":
+            return self.json(200, {"host": self.server.host.status()})
+        if self.path == "/api/operator":
+            return self.exchange("operator_state")
+        if self.path == "/api/prompt-file":
+            try:
+                return self.json(200, self.server.read_prompt_file())
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
         return self.exchange("snapshot")
 
     def do_PUT(self):
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
-        if self.path != "/api/layout" and self.path not in COMMANDS:
+        voice = self.path.removeprefix("/api/voice/") if self.path.startswith("/api/voice/") else None
+        operator = self.path.removeprefix("/api/operator/") if self.path.startswith("/api/operator/") else None
+        if (self.path not in ("/api/layout", "/api/host") and self.path not in COMMANDS
+                and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
-        self.server.last_request = monotonic()
-        limit = LAYOUT_LIMIT if self.path == "/api/layout" else MAX_REQUEST
+        limit = LAYOUT_LIMIT if self.path == "/api/layout" else MAX_REQUEST if operator else 64 * 1024
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
@@ -173,7 +229,20 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if self.path == "/api/layout":
                 self.server.save_layout(data)
                 return self.json(200, {"saved": True})
+            if self.path == "/api/host":
+                if data not in ("start", "stop"):
+                    raise ValueError
+                host = self.server.host
+                return self.json(200, {"host": host.start() if data == "start" else host.stop()})
+            if voice in VOICE_COMMANDS:
+                if voice == "import_recordings":
+                    data = self.server.take_recordings(data)
+                return self.exchange(voice, data)
+            if operator in OPERATOR_COMMANDS:
+                return self.exchange(operator, data)
             return self.exchange(COMMANDS[self.path], data)
+        except VoiceError as exc:
+            return self.json(409, {"error": str(exc)})
         except (ValueError, RecursionError):
             return self.json(400, {"error": "Invalid workspace request."})
         except OSError:
@@ -194,19 +263,34 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description="Open the Voice Harness Monitor workspace.")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory used by the running harness")
+    parser.add_argument("--assets", type=Path, help="Windows speech bundle for a host started from Monitor")
     args = parser.parse_args()
-    app = QCoreApplication([sys.argv[0]])
-    with WorkspaceServer(args.root.resolve()) as server:
-        server.timeout = 1
-        if not webbrowser.open(f"{server.origin}/#{server.token}", new=1):
-            print("Could not open the workspace in the default browser.", file=sys.stderr)
-            return 1
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    try:
+        from .workspace_window import WorkspaceWindow
+    except ImportError:
+        app = QApplication([sys.argv[0]])
+        QMessageBox.critical(None, "Voice Harness Monitor",
+                             "The Monitor window requires Qt WebEngine. Run scripts/setup-monitor.ps1.")
+        return 1
+
+    app = QApplication([sys.argv[0]])
+    app.setApplicationDisplayName("Voice Harness Monitor")
+    with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
+        window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
+                                 choose_prompt=server.select_prompt_file)
+        listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+        listener.start()
         try:
-            while monotonic() - server.last_request < 120:
-                server.handle_request()
-        except KeyboardInterrupt:
-            pass
-    return 0
+            window.show()
+            window.load_workspace()
+            return app.exec()
+        finally:
+            sip.delete(window)
+            server.shutdown()
+            listener.join()
 
 
 if __name__ == "__main__":

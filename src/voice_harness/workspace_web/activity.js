@@ -1,4 +1,4 @@
-import { choiceList, element, localTime, seconds, summary } from "./view.js";
+import { choiceList, element, localTime, reconcile, seconds, setHidden, setText, summary } from "./view.js";
 
 const periods = [15, 60, 300, 900, 3600];
 const periodNames = ["15 seconds", "1 minute", "5 minutes", "15 minutes", "1 hour"];
@@ -52,52 +52,85 @@ function toolbar() {
   return { filters, period, machine };
 }
 
-function timelineGrid(snapshot, period, machine) {
-  const end = snapshot.at;
-  const start = end - period;
-  const axis = element("div", "timeline-axis");
-  for (let i = 0; i <= 4; i++) {
-    axis.append(element("span", "", i === 4 ? "Now" : localTime(start + period * i / 4)));
-  }
+function timelineGrid() {
   const grid = element("div", "timeline-grid");
-  const scale = at => Math.max(0, Math.min(1, (at - start) / period)) * 100;
-  const laneMap = new Map();
-  for (const span of [...snapshot.activity].sort((a, b) => a.start - b.start)) {
-    if ((machine && span.node !== machine) || (span.end ?? end) < start) continue;
-    const key = `${span.machine} · ${span.module}`;
-    if (!laneMap.has(key)) laneMap.set(key, []);
-    laneMap.get(key).push(span);
-  }
-  const rows = [...laneMap].sort(([a], [b]) => a.localeCompare(b)).map(([label, spans]) => {
+  const axis = element("div", "timeline-axis");
+  const ticks = Array.from({ length: 5 }, () => element("span"));
+  const lanes = element("div");
+  const empty = element("p", "empty", "No activity in this time window.");
+  axis.append(...ticks);
+  grid.append(axis, lanes, empty);
+  const rows = new Map();
+  const bars = new WeakMap();
+  const observed = new WeakMap();
+
+  function makeLane() {
     const row = element("div", "timeline-lane");
-    const laneLabel = element("span", "lane-label truncate", label);
-    laneLabel.title = label;
-    const track = element("div", "timeline-track");
-    const occupied = [];
-    for (const span of spans) {
-      const stop = span.end ?? end;
-      const x = scale(span.start);
-      const finish = Math.max(x + 0.9, scale(stop));
-      let level = occupied.findIndex(right => right <= x);
-      if (level < 0) level = occupied.length;
-      occupied[level] = finish;
-      const bar = element("button", `timeline-bar ${phase(span)}`, finish - x >= 12 ? span.stage : "");
-      bar.type = "button";
-      bar.dataset.span = span.id;
-      bar.style.left = `${Math.min(x, 99.1)}%`;
-      bar.style.width = `${Math.min(finish - x, 100 - Math.min(x, 99.1))}%`;
-      bar.style.top = `${level * 23 + 4}px`;
-      bar.title = `${span.stage} · ${elapsed(span, end)} · ${outcome(span)}`;
-      bar.setAttribute("aria-label", `${label}: ${bar.title}`);
-      bar.addEventListener("click", () => details(span, end));
-      track.append(bar);
-    }
-    track.style.minHeight = `${occupied.length * 23 + 6}px`;
-    row.append(laneLabel, track);
+    row.append(element("span", "lane-label truncate"), element("div", "timeline-track"));
+    bars.set(row, new Map());
     return row;
-  });
-  grid.append(axis, ...(rows.length ? rows : [element("p", "empty", "No activity in this time window.")]));
-  return grid;
+  }
+
+  function makeBar() {
+    const bar = element("button");
+    bar.type = "button";
+    bar.addEventListener("click", () => {
+      const { span, end } = observed.get(bar);
+      details(span, end);
+    });
+    return bar;
+  }
+
+  function style(node, property, value) {
+    if (node.style[property] !== value) node.style[property] = value;
+  }
+
+  function update(snapshot, period, machine) {
+    const end = snapshot.at;
+    const start = end - period;
+    for (let i = 0; i <= 4; i++) {
+      setText(ticks[i], i === 4 ? "Now" : localTime(start + period * i / 4));
+    }
+    const scale = at => Math.max(0, Math.min(1, (at - start) / period)) * 100;
+    const laneMap = new Map();
+    for (const span of [...snapshot.activity].sort((a, b) => a.start - b.start)) {
+      if ((machine && span.node !== machine) || (span.end ?? end) < start) continue;
+      const key = `${span.machine} · ${span.module}`;
+      if (!laneMap.has(key)) laneMap.set(key, []);
+      laneMap.get(key).push(span);
+    }
+    const ordered = [...laneMap].sort(([a], [b]) => a.localeCompare(b));
+    setHidden(empty, Boolean(ordered.length));
+    reconcile(lanes, ordered, rows, ([label]) => label, makeLane, (row, [label, spans]) => {
+      const laneLabel = row.firstChild;
+      setText(laneLabel, label);
+      if (laneLabel.title !== label) laneLabel.title = label;
+      const track = row.lastChild;
+      const occupied = [];
+      reconcile(track, spans, bars.get(row), span => span.id, makeBar, (bar, span) => {
+        const stop = span.end ?? end;
+        const x = scale(span.start);
+        const finish = Math.max(x + 0.9, scale(stop));
+        let level = occupied.findIndex(right => right <= x);
+        if (level < 0) level = occupied.length;
+        occupied[level] = finish;
+        const appearance = `timeline-bar ${phase(span)}`;
+        if (bar.className !== appearance) bar.className = appearance;
+        setText(bar, finish - x >= 12 ? span.stage : "");
+        style(bar, "left", `${Number(Math.min(x, 99.1).toFixed(3))}%`);
+        style(bar, "width", `${Number(Math.min(finish - x, 100 - Math.min(x, 99.1)).toFixed(3))}%`);
+        style(bar, "top", `${level * 23 + 4}px`);
+        const title = `${span.stage} · ${elapsed(span, end)} · ${outcome(span)}`;
+        if (bar.title !== title) {
+          bar.title = title;
+          bar.setAttribute("aria-label", `${label}: ${title}`);
+        }
+        observed.set(bar, { span, end });
+      });
+      style(track, "minHeight", `${occupied.length * 23 + 6}px`);
+    });
+  }
+  return { grid, update };
 }
 
 export const timeline = {
@@ -109,6 +142,8 @@ export const timeline = {
   mount(root) {
     const { filters, period, machine } = toolbar();
     const display = element("div", "timeline-display");
+    const { grid, update } = timelineGrid();
+    display.append(grid);
     root.append(filters, display);
     let snapshot;
     function render() {
@@ -117,9 +152,7 @@ export const timeline = {
       const options = [...new Map(snapshot.activity.map(span => [span.node, span.machine]))];
       options.sort((a, b) => a[1].localeCompare(b[1]));
       choiceList(machine, [["", "All machines"], ...options], options.some(([id]) => id === selection) ? selection : "");
-      const focused = display.contains(document.activeElement) ? document.activeElement.dataset.span : null;
-      display.replaceChildren(timelineGrid(snapshot, Number(period.value), machine.value));
-      if (focused) display.querySelector(`[data-span="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+      update(snapshot, Number(period.value), machine.value);
     }
     period.addEventListener("change", render);
     machine.addEventListener("change", render);

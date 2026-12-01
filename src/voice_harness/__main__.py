@@ -1,4 +1,4 @@
-"""Compose the Windows desktop application."""
+"""Compose the headless Windows host or open its Monitor workspace."""
 
 import argparse
 from ipaddress import IPv4Address
@@ -41,15 +41,21 @@ def headless_loop(app, application, origin):
         timer.stop()
 
 
-def launch_monitor(root):
+def launch_monitor(root, assets):
     process = QProcess()
     python = Path(sys.executable)
     windowed = python.with_name("pythonw.exe")
-    process.setProgram(str(windowed if sys.platform == "win32" and windowed.is_file() else python))
+    isolated = root / "var" / "monitor-runtime" / "Scripts" / "pythonw.exe"
+    if sys.platform == "win32":
+        if isolated.is_file():
+            python = isolated
+        elif windowed.is_file():
+            python = windowed
+    process.setProgram(str(python))
     source = str(Path(__file__).resolve().parents[1])
     process.setArguments(["-c", "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
                           "runpy.run_module('voice_harness.workspace_app', run_name='__main__')",
-                          source, "--root", str(root)])
+                          source, "--root", str(root), "--assets", str(assets)])
     environment = QProcessEnvironment.systemEnvironment()
     environment.remove("VOICE_HARNESS_TAILNET_TOKEN")
     process.setProcessEnvironment(environment)
@@ -58,7 +64,7 @@ def launch_monitor(root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run Voice Harness with a desktop window or headless.")
+    parser = argparse.ArgumentParser(description="Open Monitor or run the headless Voice Harness host.")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory for .env and local state")
     parser.add_argument("--assets", type=Path, help="Directory containing voice/ and pocket-tts/")
     parser.add_argument("--phone", action="store_true", help="Enable the private phone server")
@@ -83,12 +89,9 @@ def main():
             parser.error("--phone-origin must be an HTTPS origin, such as https://laptop.example.ts.net")
     root = args.root.resolve()
     settings = Settings(root, (args.assets or root / "var").resolve())
-    if args.headless:
-        app = QCoreApplication([sys.argv[0]])
-    else:
-        from PyQt6.QtWidgets import QApplication, QMessageBox
-
-        app = QApplication([sys.argv[0]])
+    app = QCoreApplication([sys.argv[0]])
+    if not (args.headless or args.phone):
+        return 0 if launch_monitor(root, settings.assets) else 1
 
     application = None
     phone = None
@@ -113,21 +116,11 @@ def main():
                                 sessions=application.phone_sessions)
             application.attach_phone(phone.gateway)
             phone.start()
-        monitor = MonitorServer(root, MonitorService(application, origin if phone else None))
-        if args.headless:
-            return headless_loop(app, application, origin if phone else None)
-
-        from .window import Window
-
-        window = Window(application, open_monitor=lambda: launch_monitor(root))
-        window.show()
-        return app.exec()
+        monitor = MonitorServer(root, MonitorService(application, origin if phone else None, headless=True))
+        return headless_loop(app, application, origin if phone else None)
     except (OSError, StateError, VoiceError) as exc:
         error = str(exc) if isinstance(exc, VoiceError) else "Could not open the local voice state or bundle."
-        if args.headless:
-            print(error, file=sys.stderr)
-        else:
-            QMessageBox.critical(None, "Voice Harness", error)
+        print(error, file=sys.stderr)
         return 1
     finally:
         if monitor is not None:

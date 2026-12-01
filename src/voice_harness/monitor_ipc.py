@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import logging
 import os
+from sqlite3 import Error as DatabaseError
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtNetwork import QAbstractSocket, QLocalServer, QLocalSocket
@@ -12,8 +13,19 @@ from .contracts import VoiceError
 
 
 VERSION = 1
-MAX_REQUEST = 8192
+MAX_REQUEST = 12 * 1024 * 1024
 MAX_REPLY = 8 * 1024 * 1024
+VOICE_COMMANDS = frozenset({
+    "save_sst", "save_tts", "preview_voice", "import_recordings", "clone_voice", "stop_voice",
+    "read_worker_sst", "save_worker_sst", "read_worker_tts", "save_worker_tts",
+})
+OPERATOR_COMMANDS = frozenset({
+    "session_page", "session_select", "session_configure", "session_send", "session_play", "session_call",
+    "session_stop", "acknowledge_delivery", "save_model_profile", "save_prompt_profile",
+    "tune_playback", "save_playback", "completion_settings", "completion_start", "completion_stop", "completion_clear",
+    "decision_save", "decision_worker_read", "decision_worker_save", "hermes_send", "hermes_cancel",
+    "hermes_check", "hermes_ack", "hermes_save", "hermes_test", "hermes_page",
+})
 
 
 def socket_name(root):
@@ -22,7 +34,7 @@ def socket_name(root):
 
 
 def encode(body):
-    return json.dumps({"version": VERSION, **body}, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    return json.dumps({"version": VERSION, **body}, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode() + b"\n"
 
 
 def decode(data):
@@ -100,7 +112,7 @@ class MonitorServer(QLocalServer):
             reply = encode({"error": str(exc)})
         except (ValueError, KeyError, TypeError, RecursionError):
             reply = encode({"error": "Invalid Monitor request."})
-        except OSError:
+        except (OSError, DatabaseError):
             reply = encode({"error": "Could not save the requested settings."})
         if len(reply) > MAX_REPLY:
             reply = encode({"error": "The Monitor snapshot exceeds its size limit."})

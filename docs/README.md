@@ -17,7 +17,8 @@ the session workflow. Office Pi review handles selected committed files separate
 ## Get started
 
 - [Install and make a call](operations.md#windows-bundle) with the Windows speech bundle.
-- [Find the grouped desktop tabs](operations.md#desktop-window).
+- [Find the workspace panels and their controls](operations.md#desktop-window).
+- [Connect and monitor Hermes chat](operations.md#hermes-chat).
 - [Choose a TTS model or clone a voice](operations.md#tts-and-voice-cloning) using local recordings.
 - [Adjust voice interruption](operations.md#during-a-call) or recover an uncertain delivery.
 - [Monitor nodes, resources, and live work](operations.md#monitor) or [configure Jevos](operations.md#jevos).

@@ -26,6 +26,13 @@ and sends explicit commands. A Trellis **panel** contains one or more
 tabbed views. The **workspace** owns the arrangement, focus, and saved
 layout.
 
+Named window groups are outer panels with their own Trellis workspace inside.
+The inner workspace owns its docked splits, tabs, and focus. Moving the outer
+panel moves its layout together. A drag across workspace boundaries transfers
+the panel or tab in one saved layout update. The workspace document carries
+inner layouts and theme across Monitor launches. Saved tabbed groups are
+restored as containers with their original tabs inside.
+
 Each view defines useful **full**, **compact**, and **icon** presentations.
 The view uses its on-screen size and zoom to switch between them. The full
 presentation can offer filters and controls. The compact presentation shows
@@ -35,8 +42,10 @@ do not issue workflow commands.
 
 We chose Monitor as the first set of views. The workspace uses the existing
 same-user Monitor socket through a local browser adapter. The browser
-adapter owns only the browser session and saved layout. The application
+adapter owns only the workspace session and saved layout. The application
 controller continues to validate and apply routing and phone settings.
+[ADR-031](031-embedded-monitor-window.md) defines the window that now hosts
+the frontend.
 
 The desktop call target is a headless host that starts, runs, and stops a
 local call independently of all windows. A client can disconnect and

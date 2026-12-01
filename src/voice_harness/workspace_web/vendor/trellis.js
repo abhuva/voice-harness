@@ -1252,6 +1252,8 @@ function createDragController(host) {
     pickupFrame = host.lifetime.frame(tick);
   }
   function retarget(d, e) {
+    d.external = host.externalDrop?.(d.lifted, d.excludedHost ?? d.lifted.id, e);
+    if (d.external) return settle(d, null);
     const viewport = host.viewport();
     const p = d.pointer;
     const point = host.fromScreen(p);
@@ -1402,6 +1404,7 @@ function createDragController(host) {
     const stage = findStage(doc.root);
     const inStage = (id) => !!stage?.child && id !== stage.id && containsNode(stage.child, id);
     if (next.kind === "tab") {
+      if (host.allowTabDrop?.(d.lifted, locatePanel(doc, next.panel)?.panel) === false) return null;
       const float = doc.floating.find((f) => f.panel.id === next.panel);
       return host.allowed(views, float ? "floating" : inStage(next.panel) ? "stage" : "side") ? next : null;
     }
@@ -1583,6 +1586,7 @@ function createDragController(host) {
   function end(commit) {
     const d = session;
     if (!d) return;
+    host.clearExternalDrop?.();
     host.lifetime.clearTimeout(d.targetTimer);
     if (commit && d.active) apply(d, d.candidate);
     host.lifetime.cancelFrame(pickupFrame);
@@ -1604,6 +1608,11 @@ function createDragController(host) {
     from.set(lifted.id, { ...d.floating });
     const target = commit ? d.target : null;
     const base = host.doc();
+    if (commit && d.external) {
+      host.commit(restoreLiftedTab(d, base), from, lifted.id);
+      d.external();
+      return;
+    }
     if (!target) {
       host.commit(restoreLiftedTab(d, base), from, lifted.id);
       return;
@@ -3321,6 +3330,7 @@ function createWorkspace(host, initialOptions) {
     panelDoms.set(panelId, dom);
     const d = dom;
     const onPointerDown = (e) => {
+      if (e.target.closest(".trellis") !== root) return;
       const panel = findPanel(d.id);
       if (panel) focusView(panel.selected, false);
       if (doc.floating.some((f) => f.panel.id === d.id)) {
@@ -3356,6 +3366,7 @@ function createWorkspace(host, initialOptions) {
       openPanelMenu(d.id, menuButton);
     });
     lifetime.listen(tabbar, "contextmenu", (e) => {
+      if (e.target.closest(".trellis") !== root) return;
       const target = e.target;
       if (target.closest("[data-trellis-part=accessory]")) return;
       e.preventDefault();
@@ -5037,6 +5048,15 @@ function createWorkspace(host, initialOptions) {
       };
     },
     floatingLayer,
+    externalDrop(panel, sourceId, event) {
+      return options.externalDrop?.(panel, sourceId, event);
+    },
+    allowTabDrop(source, target) {
+      return options.allowTabDrop?.(source, target);
+    },
+    clearExternalDrop() {
+      options.clearExternalDrop?.();
+    },
     panelDom: (id) => panelDoms.get(id),
     frameOnly: (id) => !!panelDoms.get(id)?.el.hasAttribute("data-frame-only"),
     layoutMetrics,

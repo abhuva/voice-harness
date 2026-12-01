@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([ValidateRange(1024, 65535)][int]$Port = 18770)
+param(
+    [ValidateRange(1024, 65535)][int]$Port = 18770,
+    [ValidateRange(4096, 262144)][int]$Context = 4096
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -42,7 +45,7 @@ $lines | Set-Content -LiteralPath $presets -Encoding Ascii
 $llamaArgs = @(
     '--models-preset', ('"{0}"' -f $presets), '--models-max', '1', '--host', '127.0.0.1', '--port', $Port,
     '--device', 'Vulkan0', '--n-gpu-layers', 'all', '--fit', 'off',
-    '--ctx-size', '4096', '--parallel', '1', '--threads', '2', '--threads-batch', '2',
+    '--ctx-size', [string]$Context, '--parallel', '1', '--threads', '2', '--threads-batch', '2',
     '--batch-size', '128', '--ubatch-size', '64', '--no-warmup',
     '--reasoning', 'off', '--temp', '0.1', '--top-k', '50', '--repeat-penalty', '1.1',
     '--no-webui', '--no-slots', '--no-cache-prompt', '--cache-ram', '0',

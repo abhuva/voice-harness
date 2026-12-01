@@ -2,104 +2,20 @@
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLayout,
-    QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget,
+    QFrame, QHBoxLayout, QLabel, QLayout, QProgressBar, QPushButton, QScrollArea, QSplitter,
     QVBoxLayout, QWidget,
 )
 
 from .chat_view import ChatView
 from .cloud_model_view import CloudModelControls
-from .contracts import CallInput, VoiceError
+from .contracts import VoiceError
 from .decision_view import DecisionControls, DecisionHeatmap
+from .hermes_view import HermesChat
 from .level_meter import LevelMeter
 from .lfm3_playground import Playground
 from .playback_controls import PlaybackControls
-from .routed_model_view import RoutedModelControls
-from .routed_tts_view import RoutedTtsControls
 from .session_view import SessionControls
 from .tab_navigation import TabNavigation
-from .voice_controls import CloningControls, TtsControls
-from .recognizer import STT_MODELS
-
-
-class DictationControls(QWidget):
-    changed = pyqtSignal()
-
-    def __init__(self):
-        super().__init__()
-        form = self.form = QFormLayout(self)
-        self.model = QComboBox()
-        for ident, label in STT_MODELS.items():
-            self.model.addItem(label, ident)
-        self.stt_backend = QComboBox()
-        self.stt_backend.addItem("CPU", "cpu")
-        self.stt_backend.addItem("GPU (Vulkan)", "vulkan")
-        self.stt_backend.setToolTip("GPU is available for Fluid Speech Pro with the optional Windows Vulkan bundle.")
-        self.model.currentIndexChanged.connect(self.update_backend)
-        self.update_backend()
-        self.threads = QSpinBox()
-        self.threads.setRange(1, 16)
-        self.threshold = QSpinBox()
-        self.threshold.setRange(-80, -5)
-        self.threshold.setSuffix(" dBFS")
-        self.stt_on_demand = QCheckBox("Load recognizer on demand and unload after silence")
-        self.stt_on_demand.setToolTip("Clear to load when a call starts and keep the model warm after Stop.")
-        self.stt_idle = QSpinBox()
-        self.stt_idle.setRange(1, 3600)
-        self.stt_idle.setSuffix(" s")
-        self.chunk, self.paragraph, self.finish, self.barge_in = (QDoubleSpinBox() for _ in range(4))
-        for field in (self.chunk, self.paragraph, self.finish, self.barge_in):
-            field.setRange(0.1, 10.0)
-            field.setDecimals(1)
-            field.setSingleStep(0.1)
-            field.setSuffix(" s")
-        for text, control in (
-            ("&Recognizer", self.model), ("Recognition &device", self.stt_backend), ("CPU &threads", self.threads),
-            ("Speech thres&hold", self.threshold), ("Pause to transcribe a chun&k", self.chunk),
-            ("Pause for a new p&aragraph", self.paragraph), ("Pause to &finish", self.finish),
-        ):
-            form.addRow(text, control)
-        form.addRow(self.stt_on_demand)
-        form.addRow("Unload after &silence", self.stt_idle)
-        self.stt_on_demand.toggled.connect(self.stt_idle.setEnabled)
-        form.addRow("&Speech needed to interrupt", self.barge_in)
-        self.interrupt = QCheckBox("Interrupt Kindroid replies by speaking")
-        form.addRow(self.interrupt)
-        self.interrupt.toggled.connect(self.barge_in.setEnabled)
-        for field in (self.threads, self.threshold, self.chunk, self.paragraph, self.finish, self.stt_idle, self.barge_in):
-            field.valueChanged.connect(self.changed)
-        for field in (self.model, self.stt_backend):
-            field.currentIndexChanged.connect(self.changed)
-        for field in (self.interrupt, self.stt_on_demand):
-            field.toggled.connect(self.changed)
-
-    def load(self, settings):
-        self.model.setCurrentIndex(self.model.findData(settings.model))
-        self.stt_backend.setCurrentIndex(self.stt_backend.findData(settings.stt_backend))
-        self.interrupt.setChecked(settings.interrupt)
-        self.barge_in.setEnabled(settings.interrupt)
-        self.stt_on_demand.setChecked(settings.stt_on_demand)
-        self.stt_idle.setEnabled(settings.stt_on_demand)
-        for name in ("threads", "threshold", "chunk", "paragraph", "finish", "stt_idle", "barge_in"):
-            getattr(self, name).setValue(getattr(settings, name))
-
-    def settings(self):
-        model = self.model.currentData()
-        return CallInput(model, self.threads.value(), self.threshold.value(),
-                         self.chunk.value(), self.paragraph.value(), self.finish.value(),
-                         self.interrupt.isChecked(), self.stt_idle.value(), self.barge_in.value(),
-                         stt_on_demand=self.stt_on_demand.isChecked(),
-                         stt_backend=self.stt_backend.currentData() if model == "fluid-speech-pro" else "cpu")
-
-    def update_backend(self):
-        fluid = self.model.currentData() == "fluid-speech-pro"
-        self.stt_backend.setEnabled(fluid)
-        if not fluid:
-            self.stt_backend.setCurrentIndex(self.stt_backend.findData("cpu"))
-
-    def show_local_model(self, visible):
-        for field in (self.model, self.stt_backend, self.threads):
-            self.form.setRowVisible(field, visible)
 
 
 class Window(QWidget):
@@ -121,7 +37,7 @@ class Window(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         pages = QVBoxLayout()
-        self.navigation = TabNavigation(("Chat", "Voice", "Decision"), pages)
+        self.navigation = TabNavigation(("Chat", "Decision", "Hermes"), pages)
         outer.addWidget(self.navigation)
         self.content_scroll = QScrollArea()
         self.content_scroll.setAccessibleName("Voice Harness content")
@@ -168,60 +84,22 @@ class Window(QWidget):
         chat_layout.addWidget(self.playback)
         chat_layout.addStretch()
 
-        settings_page = QWidget()
-        self.sst_page = settings_page
-        settings_layout = QVBoxLayout(settings_page)
-        self.routed_sst = RoutedModelControls("stt")
-        settings_layout.addWidget(self.routed_sst)
-        self.dictation = DictationControls()
-        settings_layout.addWidget(self.dictation)
-        self.strict_memory = QCheckBox("Wait for estimated RAM before starting speech work")
-        self.strict_memory.setToolTip(
-            "Uses measurements from previous jobs. Leave unchecked to start when the harness is idle."
-        )
-        settings_layout.addWidget(self.strict_memory)
-        self.sst_status = QLabel()
-        self.sst_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.sst_status.setAccessibleName("Saved SST settings")
-        self.sst_status.setWordWrap(True)
-        settings_layout.addWidget(self.sst_status)
-        self.save = QPushButton("Sa&ve SST settings")
-        self.save.clicked.connect(self.save_sst)
-        settings_layout.addWidget(self.save)
-        settings_layout.addStretch()
-        library = application.library
-        recipes = library.recipes()
-        self.tts = TtsControls(library, recipes)
-        self.tts.preview_requested.connect(self.start_preview)
-        self.tts.save_requested.connect(self.save_tts)
-        self.routed_tts = RoutedTtsControls()
-        self.routed_tts.preview_requested.connect(self.start_preview)
-        self.routed_tts.save_requested.connect(self.save_tts)
-        self.routed_tts.worker_save_requested.connect(application.save_worker_tts)
-        self.routed_tts.worker_reload_requested.connect(application.reload_worker_tts)
-        self.tts_page = QStackedWidget()
-        self.tts_page.addWidget(self.tts)
-        self.tts_page.addWidget(self.routed_tts)
         self.cloud = CloudModelControls(application)
         self.cloud.test_session.connect(self.show_test_session)
         self.completion = Playground(application=application)
-        self.cloning = CloningControls(library, recipes)
-        self.cloning.import_requested.connect(application.start_import)
-        self.cloning.clone_requested.connect(application.start_clone)
         self.decision_controls = DecisionControls(application.decisions.settings, application.save_decisions)
         self.routed_jevos = self.decision_controls.routed_model
-        self.model_editors = {"stt": self.routed_sst, "decision": self.routed_jevos}
-        for kind, editor in self.model_editors.items():
-            editor.worker_save.connect(lambda target, revision, choice, kind=kind:
-                                       application.worker_model_settings(kind, target, revision, choice))
-            editor.worker_reload.connect(lambda target, kind=kind: application.worker_model_settings(kind, target))
+        self.routed_jevos.worker_save.connect(lambda target, revision, choice:
+                                             application.worker_model_settings("decision", target, revision, choice))
+        self.routed_jevos.worker_reload.connect(lambda target: application.worker_model_settings("decision", target))
         self.decision_controls.saved.connect(self.refresh_decisions)
         self.decision_controls.saved.connect(self.refresh_model_settings)
+        self.hermes = HermesChat(application.settings)
         for group, name, page in (
             ("Chat", "Sessions", self.chat_page), ("Chat", "Local Model", self.completion),
-            ("Chat", "Cloud Model", self.cloud), ("Voice", "SST", self.sst_page),
-            ("Voice", "TTS", self.tts_page), ("Voice", "Voice cloning", self.cloning),
+            ("Chat", "Cloud Model", self.cloud),
             ("Decision", "JevOS", self.decision_controls),
+            ("Hermes", "Chat", self.hermes), ("Hermes", "Settings", self.hermes.settings_page),
         ):
             self.navigation.add_page(group, name, page)
 
@@ -273,19 +151,10 @@ class Window(QWidget):
         self.decision_poll.timeout.connect(self.refresh_decisions)
         self.refresh_decisions()
 
-        self.tts.load(application.voice)
-        self.tts.show_saved(application.voice)
-        self.tts_poll = QTimer(self, interval=1000)
-        self.tts_poll.timeout.connect(self.refresh_visible_tts)
-        self.tts_poll.timeout.connect(self.refresh_visible_model_settings)
-        self.tts_poll.start()
+        self.model_poll = QTimer(self, interval=1000)
+        self.model_poll.timeout.connect(self.refresh_visible_model_settings)
+        self.model_poll.start()
         self.navigation.page_changed.connect(self.on_page_changed)
-        self.refresh_tts()
-        self.dictation.load(application.call_input)
-        self.strict_memory.setChecked(application.strict_memory)
-        self.dictation.changed.connect(self.show_saved_sst)
-        self.strict_memory.toggled.connect(self.show_saved_sst)
-        self.show_saved_sst()
         self.refresh_model_settings()
         self.playback.load(application.output)
         if application.startup_error:
@@ -334,9 +203,7 @@ class Window(QWidget):
         self.review.setEnabled(not state.busy)
         self.delivery.setVisible(pending)
         self.delivery.setText(state.delivery_review)
-        for control in (self.dictation, self.routed_sst, self.routed_jevos.worker_panel, self.strict_memory,
-                        self.tts_page, self.cloning,
-                        self.save, self.playback.mute, self.playback.save):
+        for control in (self.routed_jevos.worker_panel, self.playback.mute, self.playback.save):
             control.setEnabled(not state.busy)
         self.cloud.setEnabled(not state.busy)
         self.sessions.enable(state.busy)
@@ -350,47 +217,14 @@ class Window(QWidget):
     def on_page_changed(self):
         self.content_scroll.verticalScrollBar().setValue(0)
         self.content_scroll.horizontalScrollBar().setValue(0)
-        self.refresh_visible_tts()
         self.refresh_visible_model_settings()
 
-    def start_preview(self):
-        editor = self.tts_page.currentWidget()
-        self.application.start_preview(editor.settings(), editor.text.toPlainText())
-
-    def save_tts(self):
-        try:
-            self.application.save_tts(self.tts_page.currentWidget().settings())
-        except (OSError, VoiceError) as exc:
-            self.status.setText(str(exc) if isinstance(exc, VoiceError) else "Could not save TTS settings.")
-        else:
-            self.tts.show_saved(self.application.voice)
-            self.refresh_tts()
-            self.status.setText("TTS settings saved for the next call.")
-
-    def refresh_tts(self):
-        view = self.application.routed_tts()
-        self.routed_tts.render(view)
-        self.tts_page.setCurrentWidget(self.tts if view is None else self.routed_tts)
-
-    def refresh_visible_tts(self):
-        if self.navigation.current_page is self.tts_page:
-            self.refresh_tts()
-
     def refresh_visible_model_settings(self):
-        if self.navigation.current_page in (self.sst_page, self.decision_controls):
+        if self.navigation.current_page is self.decision_controls:
             self.refresh_model_settings()
 
     def refresh_model_settings(self):
-        sst = self.application.routed_model("stt")
-        self.dictation.show_local_model(sst is None)
-        self.routed_sst.render(sst)
-        self.show_saved_sst()
         self.decision_controls.show_model_settings(self.application.routed_model("decision"))
-
-    def show_clone(self, ident):
-        recipes = self.application.library.recipes()
-        self.cloning.refresh_recipes(recipes, ident)
-        self.tts.select_clone(ident, recipes)
 
     def show_notification(self, kind, values):
         self.completion.notification(kind, values)
@@ -422,10 +256,6 @@ class Window(QWidget):
             case "session_saved":
                 if self.sessions.current and values[0] == self.sessions.current.id:
                     self.sessions.update_saved()
-            case "imported":
-                self.cloning.refresh_clips(*values)
-            case "cloned":
-                self.show_clone(*values)
             case "mic_level":
                 self.microphone.set_levels(*values)
             case "speaker_level":
@@ -435,15 +265,13 @@ class Window(QWidget):
             case "route":
                 self.route_status.setText(*values)
                 self.route_status.show()
-            case "worker_tts_settings":
-                self.routed_tts.show_worker_defaults(*values)
             case "worker_model_settings":
                 kind, target, defaults = values
-                self.model_editors[kind].accept_defaults(target, defaults)
+                if kind == "decision":
+                    self.routed_jevos.accept_defaults(target, defaults)
             case "decision":
                 self.refresh_decisions()
             case "routing_saved":
-                self.refresh_tts()
                 self.refresh_model_settings()
                 self.completion.refresh_catalogue()
 
@@ -499,24 +327,6 @@ class Window(QWidget):
         self.speaker.reset()
         self.update_controls()
 
-    def show_saved_sst(self):
-        saved = self.application.call_input
-        device = self.dictation.stt_backend.itemText(self.dictation.stt_backend.findData(saved.stt_backend))
-        message = ("Call capture settings" if self.routed_sst.view is not None
-                   else f"Saved for calls · {STT_MODELS[saved.model]} · {device}")
-        if self.dictation.settings() != saved or self.strict_memory.isChecked() != self.application.strict_memory:
-            message += "\nUnsaved SST changes"
-        self.sst_status.setText(message)
-
-    def save_sst(self):
-        try:
-            self.application.save_sst(self.dictation.settings(), self.strict_memory.isChecked(), self.routed_sst.settings())
-        except (OSError, VoiceError) as exc:
-            self.status.setText(str(exc) if isinstance(exc, VoiceError) else "Could not save SST settings.")
-        else:
-            self.refresh_model_settings()
-            self.status.setText("SST settings saved for the next call.")
-
     def save_playback(self):
         try:
             self.application.save_output(self.playback.settings())
@@ -526,6 +336,7 @@ class Window(QWidget):
             self.status.setText("Playback settings saved.")
 
     def closeEvent(self, event):
+        self.hermes.close_monitoring()
         self.application.close()
         self.decision_poll.stop()
         if not self.application.stopped:
