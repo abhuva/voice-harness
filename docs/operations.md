@@ -111,6 +111,102 @@ reopening, and that a second run reports cancellation after **Stop run**.
 
 [hermes-api]: https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server
 
+## Codex sessions
+
+Install Python 3.11 or newer and a Codex CLI with the App Server v2 methods
+used by this integration (developed against 0.172.0). Run `codex login` on
+each machine under the Windows account that will run Codex there.
+Opening a local Codex panel makes Monitor check the service and run
+`.\scripts\start-codex.ps1` if needed. The service stays running after
+Monitor closes and has its own lifecycle. If startup fails, use **Refresh hosts
+and models** to retry. Monitor writes launcher output to
+`var/codex-startup.log`. The launcher looks for the native CLI on PATH and in
+the current account's standard npm and Scoop Node.js installations, including
+cached npx installations of Codex. The script accepts `-Python` and `-Codex`
+for explicit executable paths. Use the same Windows account and Codex profile
+for CLI sign-in and the service. Monitor displays sign-in status.
+
+1. In Monitor's sidebar, open **Codex → New Codex panel**. Choose the machine, a
+   root folder on that machine, a Codex model, reasoning effort, and access.
+   **Restricted** uses Codex workspace-write with approval prompts. Choose
+   **Full access** explicitly to use Codex's unsandboxed mode under the service
+   account. Complete any required Windows sandbox setup in the Codex CLI under
+   the same account.
+2. Click **Create session**. Enter sends, and Shift+Enter puts a line break in
+   the message. Use **Send shortcut** to select Ctrl+Enter instead. Each session
+   admits one active turn. Open another panel to run a different session.
+   Sessions pointed at the same folder share its working tree. Choose separate
+   worktrees if you want to isolate edits.
+3. Expand activity rows for available reasoning summaries, command output, and
+   file changes. Respond to command, file, and turn permission approvals in the
+   panel. **Stop** interrupts the displayed turn. Machine, working directory,
+   and detected Git branch appear above the conversation.
+4. Close Monitor or switch layouts while a turn is running. To reconnect,
+   select the machine and a **Saved session**, then choose **Open session**.
+   **Save workspace** also remembers which sessions its Codex panels display.
+   Monitor shows up to eight recent turns and limits oversized activity details.
+   Codex keeps the full conversations in its CLI profile.
+
+A lost connection reconnects to the same session. If the service itself
+stopped during a turn, reopen the saved session and check its outcome before
+sending again. The service records interrupted submissions and never replays
+a prompt automatically. Session references and keys live in the ignored
+`var` directory. Keep access to that directory restricted to your operator
+account.
+
+### Run Codex on Office PC
+
+Use compatible Voice Harness checkouts on the laptop and Office PC. On Office
+PC, create `var/codex-service.json` with the project folders to offer remotely.
+The names appear in Monitor's project selector. Codex reads and edits the
+Office PC checkout, so check out the desired branch there.
+
+```json
+{
+  "roots": { "Voice Harness": "D:\\Github\\voice-harness" },
+  "allow_full": false
+}
+```
+
+On Office PC, launch the service with `-Remote` before connecting from the laptop
+and make its loopback port
+available through private Tailscale Serve on a free HTTPS port. Grant the
+operator's Tailnet devices access to that port. The service keeps separate
+local and remote listeners, keys, and session lists. Serve the remote listener.
+Set `allow_full` to `true` only if you intend to offer remote Full access to
+holders of the remote key.
+
+```powershell
+.\scripts\start-codex.ps1 -Remote
+# In a second terminal
+tailscale serve --bg --https=8443 http://127.0.0.1:18774
+```
+
+On the laptop, create `var/codex-peers.json`. Use the HTTPS URL shown by
+Tailscale Serve and transfer the contents of Office PC's
+`var/codex-remote.key` into `key` using a private channel.
+
+```json
+{
+  "office": {
+    "name": "Office PC",
+    "url": "https://office-pc.example.ts.net:8443",
+    "key": "REPLACE_WITH_OFFICE_PC_REMOTE_KEY"
+  }
+}
+```
+
+Choose **Office PC** in the Codex panel. For a live acceptance check, start a
+read-only prompt in a disposable project on each machine, verify that each panel
+shows the selected host's working directory and activity, then close and reopen
+the Office PC panel while its turn is active. The offline fixture exercises
+concurrent sessions, reconnection, approval, cancellation, and remote authorization.
+
+See [Codex App Server](https://learn.chatgpt.com/docs/app-server),
+[Codex Windows sandbox setup](https://learn.chatgpt.com/docs/windows/windows-sandbox),
+[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), and
+[Tailnet grants](https://tailscale.com/docs/features/access-control/grants).
+
 ## During a call
 
 These controls describe the desktop call. See [Phone calls](#phone-calls) for

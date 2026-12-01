@@ -1,0 +1,131 @@
+"""Relay authenticated Monitor requests to configured Codex service endpoints."""
+
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+import json
+import os
+import re
+from urllib.parse import urlsplit
+
+from .codex_service import FRAME_LIMIT, KEY, PORT, SESSION_ROUTE
+from .codex_startup import CodexStartup
+from .contracts import VoiceError
+from .windows_process import windows_listener_pids
+
+
+HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+TAILNET_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*\.ts\.net")
+
+
+class CodexBridge:
+    def __init__(self, directory):
+        self.directory = directory
+        self.startup = CodexStartup(directory.parent, self.local_state)
+
+    def local_key(self):
+        key = (self.directory / "codex-service.key").read_text(encoding="ascii").strip()
+        if not KEY.fullmatch(key):
+            raise ValueError
+        return key
+
+    def local_state(self):
+        if os.name == "nt" and windows_listener_pids(PORT) == set():
+            return "absent"
+        http = HTTPConnection("127.0.0.1", PORT, timeout=1.5)
+        try:
+            try:
+                http.connect()
+            except ConnectionRefusedError:
+                return "absent"
+            http.request("GET", "/v1/sessions", headers={"Authorization": f"Bearer {self.local_key()}"})
+            with http.getresponse() as response:
+                if response.status == 200 and response.headers.get_content_type() == "application/json":
+                    reply = json.loads(response.read(FRAME_LIMIT + 1))
+                    if isinstance(reply, dict) and isinstance(reply.get("sessions"), list):
+                        return "ready"
+        except (OSError, ValueError, HTTPException, RecursionError):
+            pass
+        finally:
+            http.close()
+        return "occupied"
+
+    def peers(self):
+        try:
+            data = json.loads((self.directory / "codex-peers.json").read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {}
+        try:
+            if not isinstance(data, dict):
+                raise ValueError
+            peers = {}
+            for ident, peer in data.items():
+                if not HOST_ID.fullmatch(ident) or ident == "local" or not isinstance(peer, dict):
+                    raise ValueError
+                name, url, key = (peer.get(field) for field in ("name", "url", "key"))
+                if not all(isinstance(value, str) for value in (name, url, key)):
+                    raise ValueError
+                address = urlsplit(url)
+                if not (0 < len(name) <= 120 and KEY.fullmatch(key) and address.scheme == "https"
+                        and TAILNET_NAME.fullmatch(address.hostname or "") and address.username is None
+                        and not address.query and not address.fragment and address.path in ("", "/")):
+                    raise ValueError
+                peers[ident] = (name, address.hostname, address.port or 443, key)
+            return peers
+        except ValueError as exc:
+            raise VoiceError("Check the remote Codex entries in var/codex-peers.json.") from exc
+
+    def relay(self, handler, data=None):
+        if handler.path == "/api/codex/local/start" and handler.command == "PUT":
+            return handler.json(200, self.startup.ensure())
+        try:
+            peers = self.peers()
+        except (VoiceError, OSError, ValueError):
+            if handler.path == "/api/codex/hosts":
+                return handler.json(200, {"hosts": [{"id": "local", "name": "This machine"}],
+                                          "notice": "Check the remote Codex entries in var/codex-peers.json."})
+            peers = {}
+        if handler.path == "/api/codex/hosts" and handler.command == "GET":
+            return handler.json(200, {"hosts": [{"id": "local", "name": "This machine"},
+                                              *({"id": ident, "name": peer[0]} for ident, peer in peers.items())]})
+        ident, separator, path = handler.path.removeprefix("/api/codex/").partition("/")
+        endpoint = "/v1/" + path
+        route = SESSION_ROUTE.fullmatch(endpoint)
+        watch = bool(route and route[2] == "events")
+        allowed = (endpoint in ("/v1/catalog", "/v1/sessions") or watch) if handler.command == "GET" else (
+            endpoint == "/v1/sessions" or route and not watch)
+        if not separator or not allowed or ident != "local" and ident not in peers:
+            return handler.json(404, {"error": "Unknown Codex host or route."})
+        http = None
+        streaming = False
+        try:
+            if ident == "local":
+                key = self.local_key()
+                http = HTTPConnection("127.0.0.1", PORT, timeout=16)
+            else:
+                _, host, port, key = peers[ident]
+                http = HTTPSConnection(host, port, timeout=16)
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None
+            http.request(handler.command, endpoint, body=body, headers=headers)
+            with http.getresponse() as response:
+                if watch and response.status == 200 and response.headers.get_content_type() == "application/x-ndjson":
+                    streaming = True
+                    handler.send_response(200)
+                    handler.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                    handler.send_header("Cache-Control", "no-store")
+                    handler.send_header("X-Content-Type-Options", "nosniff")
+                    handler.end_headers()
+                    while frame := response.readline(FRAME_LIMIT + 1):
+                        if len(frame) > FRAME_LIMIT:
+                            break
+                        handler.wfile.write(frame)
+                        handler.wfile.flush()
+                    return
+                if response.headers.get_content_type() == "application/json" and 200 <= response.status <= 599:
+                    return handler.json(response.status, json.loads(response.read(FRAME_LIMIT + 1)))
+        except (OSError, ValueError, HTTPException):
+            pass
+        finally:
+            if http:
+                http.close()
+        if not streaming:
+            handler.json(503, {"error": "Codex service unavailable on the selected machine. Check that it is running."})

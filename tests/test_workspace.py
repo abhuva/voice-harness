@@ -125,7 +125,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/vendor/trellis.js", auth=False, raw=True)[0], 200)
         for module in ("workspace_controls.js", "workspace_layout.js", "workspace_groups.js", "workspace_switcher.js",
                        "workspace_map.js", "workspace_themes.js", "workspace_ui.js",
-                       "session_audio.js", "session_profile.js", "session_markdown.js"):
+                       "session_audio.js", "session_profile.js", "session_markdown.js", "codex_panel.js", "codex.css"):
             self.assertEqual(self.request("GET", f"/{module}", auth=False, raw=True)[0], 200)
         status, reply = self.request("GET", "/api/state")
         self.assertEqual((status, reply["snapshot"]["at"]), (200, 1))
@@ -309,6 +309,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_trellis_runs_inside_the_native_monitor_window(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        self.enterContext(patch.object(self.server.codex.startup, "ensure",
+                                       side_effect=VoiceError("No Codex fixture for this test.")))
         endpoint = "/api/workspaces"
         fixture = {"schema": 1, "version": 1, "floating": [], "hidden": []}
         room = {"kind": "panel", "id": "nodes-room", "views": ["nodes"], "selected": "nodes"}
@@ -364,7 +366,7 @@ class WorkspaceTests(unittest.TestCase):
                 "const button = Array.from(sidebar.querySelectorAll('.launcher'))"
                 ".find(item => item.lastChild.textContent === name); button.click();"
                 "return Array.from(document.querySelectorAll('[data-trellis-part=tab-title]'))"
-                ".some(tab => tab.textContent === name); })()")
+                ".some(tab => tab.textContent === (name === 'New Codex panel' ? 'Codex' : name)); })()")
 
         node = {"name": "Fixture PC", "local": True, "state": "Online", "telemetry": "live",
                 "sample": {"at": 1000, "cpu": {"name": "Fixture CPU", "used": 12}, "gpus": []}}
@@ -434,11 +436,13 @@ class WorkspaceTests(unittest.TestCase):
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
                     "Sessions", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model", "SST", "TTS", "Voice cloning",
-                    "Hermes Chat", "Hermes Settings", "Monitor Settings", "Color Themes"]
+                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Monitor Settings", "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
         for name in expected:
             self.assertTrue(open_panel(name), name)
+        self.assertTrue(open_panel("New Codex panel"))
+        self.assertEqual(javascript("document.querySelectorAll('.codex-panel').length"), 2)
         markdown = json.dumps("# Heading\n\n**Bold and *italic***\n\n<img src=x>\n\n- One\n- Two")
         javascript(
             "import(new URL('/session_markdown.js', location.href).href).then(({renderMarkdown}) => {"

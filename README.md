@@ -80,6 +80,11 @@ In **JevOS**, set the yes/no questions and choose
 samples from three-message windows. See [Monitor](docs/operations.md#monitor)
 and [model routing](docs/operations.md#model-routing).
 
+Open **Codex → New Codex panel** in Monitor for an independent coding session.
+Monitor starts the local Codex service on demand.
+Open the panel again to run multiple sessions or reconnect to a saved one.
+See [Codex sessions](docs/operations.md#codex-sessions) for local and Office PC setup.
+
 Open **Settings** in the Monitor workspace for phone links and playback settings.
 The phone can use **Push to talk** or **Hands-free · WebRTC**. The laptop hosts
 the gateway and coordinates the call. Approved workers process SST or TTS when

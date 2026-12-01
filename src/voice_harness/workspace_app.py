@@ -12,6 +12,7 @@ from time import monotonic
 
 from PyQt6.QtNetwork import QLocalSocket
 
+from .codex_bridge import CodexBridge
 from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
 from .workspace_host import WorkspaceHost
@@ -25,6 +26,8 @@ ASSETS = {
     "/workspace.css": ("workspace.css", "text/css"),
     "/workspace_palettes.css": ("workspace_palettes.css", "text/css"),
     "/workspace.js": ("workspace.js", "text/javascript"),
+    "/codex_panel.js": ("codex_panel.js", "text/javascript"),
+    "/codex.css": ("codex.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_layout.js": ("workspace_layout.js", "text/javascript"),
     "/workspace_map.js": ("workspace_map.js", "text/javascript"),
@@ -96,6 +99,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
+        self.codex = CodexBridge(root / "var")
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
@@ -176,6 +180,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if self.path in ASSETS:
             path, mime = ASSETS[self.path]
             return self.send(200, (WEB / path).read_bytes(), mime)
+        if self.path.startswith("/api/codex/"):
+            if not self.authorized():
+                return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+            return self.server.codex.relay(self)
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings"):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -213,7 +221,9 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         voice = self.path.removeprefix("/api/voice/") if self.path.startswith("/api/voice/") else None
         operator = self.path.removeprefix("/api/operator/") if self.path.startswith("/api/operator/") else None
         layout_request = self.path == "/api/workspaces"
-        if (not layout_request and self.path not in ("/api/host", "/api/ui-settings") and self.path not in COMMANDS
+        codex_request = self.path.startswith("/api/codex/")
+        if (not layout_request and not codex_request
+                and self.path not in ("/api/host", "/api/ui-settings") and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
         limit = REQUEST_LIMIT if layout_request else MAX_REQUEST if operator else 64 * 1024
@@ -223,6 +233,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     or len(lengths) != 1 or not 0 < (size := int(lengths[0])) <= limit):
                 raise ValueError
             data = json.loads(self.rfile.read(size))
+            if codex_request:
+                if not isinstance(data, dict):
+                    raise ValueError
+                return self.server.codex.relay(self, data)
             if self.path == "/api/workspaces":
                 return self.json(200, self.server.layouts.change(data))
             if self.path == "/api/ui-settings":

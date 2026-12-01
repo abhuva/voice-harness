@@ -43,3 +43,4 @@ reviewed: 2026-11-26
 | [ADR-034 Save and switch named workspaces](034-named-workspaces.md) | Accepted |
 | [ADR-035 Spatial navigation between workspaces](035-workspace-map.md) | Accepted |
 | [ADR-036 Save workspace layouts explicitly](036-explicit-workspace-saves.md) | Accepted |
+| [ADR-037 Run Codex sessions on the selected machine](037-headless-codex-sessions.md) | Accepted |
