@@ -458,6 +458,7 @@ class Application:
             return self._refuse("Could not start the operation. Check the local state folder.", phone)
         run = RunningOperation(job, operation, phone, receiver, muted, session_id)
         self.active = run
+        self.harness.telemetry.activity.stage(job.id, job.label, stage, job.work.scope)
         if receiver is not None:
             receiver.bind_call(job.stop)
         if phone is not None:
@@ -482,6 +483,7 @@ class Application:
                                         waiting=lambda message: report("stage", message))
         except Exception:
             text = "Could not record the operation result. Check the local state folder."
+            self.harness.telemetry.activity.finish(run.job.id, "interrupted")
         with self._lock:
             if isinstance(run.operation, TypedTurn):
                 try:
@@ -521,6 +523,9 @@ class Application:
                 return
             if (kind in ("stage", "progress") or kind.startswith("completion_")) and run.job.stop.is_set():
                 return
+            if kind == "stage":
+                self.harness.telemetry.activity.stage(run.job.id, run.job.label, values[0], run.job.work.scope,
+                                                      existing=True)
             if run.phone is not None:
                 if kind == "stage":
                     run.phone.say(values[0])
@@ -725,6 +730,7 @@ class Application:
             self.placement.save(routes)
             if before != routes["decision"]:
                 self.decisions.clear_context()
+            self._publish("routing_saved")
 
     def acknowledge_delivery(self):
         with self._lock:

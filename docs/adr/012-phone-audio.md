@@ -8,6 +8,9 @@ reviewed: 2026-11-27
 # ADR-012 Phone audio over a private connection
 
 [ADR-025](025-phone-serve-identity.md) replaced the pairing PIN described below.
+See the [operator guide](../operations.md#phone-calls) for the current gateway
+setup and playback controls, and [ADR-029](029-standalone-monitor.md) for the
+settings boundary.
 
 ## Context
 

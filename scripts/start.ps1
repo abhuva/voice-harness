@@ -1,22 +1,19 @@
 [CmdletBinding()]
 param(
+    [string]$Root,
     [string]$Assets,
     [switch]$Phone,
     [switch]$Headless,
+    [switch]$Monitor,
     [string]$PhoneOrigin,
     [int]$PhonePort = 8768,
     [string]$PhoneIceAddress
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-$phoneConfig = Join-Path $root 'var/phone-launch.json'
-if (!$PSBoundParameters.ContainsKey('Phone') -and (Test-Path -LiteralPath $phoneConfig -PathType Leaf)) {
-    $localPhone = Get-Content -LiteralPath $phoneConfig -Raw | ConvertFrom-Json
-    $Phone = $true
-    if (!$PSBoundParameters.ContainsKey('PhoneOrigin')) { $PhoneOrigin = $localPhone.origin }
-    if (!$PSBoundParameters.ContainsKey('PhoneIceAddress')) { $PhoneIceAddress = $localPhone.iceAddress }
-}
+$code = Split-Path -Parent $PSScriptRoot
+if (!$Root) { $Root = $code }
+$root = (Resolve-Path -LiteralPath $Root).Path
 if (!$Assets) {
     $Assets = Join-Path $root 'var'
     if (!(Test-Path -LiteralPath (Join-Path $Assets 'voice/runtime/python.exe'))) {
@@ -27,6 +24,19 @@ $Assets = (Resolve-Path -LiteralPath $Assets).Path
 $python = Join-Path $Assets 'voice/runtime/python.exe'
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
     throw 'Restore the Windows voice bundle or supply its directory with -Assets.'
+}
+if ($Monitor) {
+    $bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('voice_harness.monitor_app', run_name='__main__')"
+    & $python -c $bootstrap (Join-Path $code 'src') --root $root
+    if ($LASTEXITCODE) { throw 'Voice Harness Monitor did not start or close normally.' }
+    return
+}
+$phoneConfig = Join-Path $root 'var/phone-launch.json'
+if (!$PSBoundParameters.ContainsKey('Phone') -and (Test-Path -LiteralPath $phoneConfig -PathType Leaf)) {
+    $localPhone = Get-Content -LiteralPath $phoneConfig -Raw | ConvertFrom-Json
+    $Phone = $true
+    if (!$PSBoundParameters.ContainsKey('PhoneOrigin')) { $PhoneOrigin = $localPhone.origin }
+    if (!$PSBoundParameters.ContainsKey('PhoneIceAddress')) { $PhoneIceAddress = $localPhone.iceAddress }
 }
 $bootstrap = "import runpy, sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]; phone_path = sys.argv.pop(1); sys.path[:0] = [phone_path] if '--phone' in sys.argv else []; runpy.run_module('voice_harness', run_name='__main__')"
 $appArgs = @('--root', $root, '--assets', $Assets)
@@ -43,5 +53,5 @@ if ($Phone) {
 }
 if ($Headless) { $appArgs += '--headless' }
 $phonePath = Join-Path $root 'var/phone-runtime'
-& $python -c $bootstrap (Join-Path $root 'src') (Join-Path $root 'var/webrtc-audio-0.2.0') $phonePath @appArgs
+& $python -c $bootstrap (Join-Path $code 'src') (Join-Path $root 'var/webrtc-audio-0.2.0') $phonePath @appArgs
 if ($LASTEXITCODE) { throw 'Voice Harness did not start or close normally.' }

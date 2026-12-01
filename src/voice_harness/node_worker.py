@@ -26,13 +26,15 @@ from .model_discovery import DEFAULT_RAM, DEFAULT_VRAM
 from .contracts import CallInput, Message, ModelCleanupError, VoiceError
 from .events import EventBus
 from .fluid_vulkan import COLD_VRAM_BYTES, DEVICE, FluidVulkan, fluid_adapter
-from .hardware import ProcessMemory, available_nvidia_vram
+from .activity import Activity
+from .hardware import HardwareReadings, ProcessMemory, available_nvidia_vram
 from .jevos import Jevos
 from .jevos_vulkan import JevosVulkan, VULKAN_DIRECTORY
 from .local_llama import LlamaProfile
 from .node_inventory import decision_offer, identity, inventory, stt_offer, tts_catalogue
 from .node_protocol import (
-    API, CAPABILITIES, COMPLETION_HEADER, MAX_COMPLETION_INPUT, MAX_INPUT, MAX_REPLY, MODEL_SETTINGS, PORT,
+    API, CAPABILITIES, COMPLETION_HEADER, LABELS, MAX_COMPLETION_INPUT, MAX_INPUT, MAX_REPLY, MODEL_SETTINGS,
+    MONITOR_HEADER, PORT,
     ModelChoice, ModelDefaults,
     NodeStatus, Offer, TtsChoice, TtsDefaults, node_id, private_address, valid_token,
 )
@@ -146,9 +148,14 @@ class NativeModels:
                 recheck()
             yield not stop.is_set()
 
-        with self.models.borrow(key, create, stop, lambda _stage: None, scope, before_load=before_load) as model:
+        def loading(stage):
+            if progress is not None:
+                progress("stage", stage)
+
+        with self.models.borrow(key, create, stop, loading, scope, before_load=before_load) as model:
             if model is None or stop.is_set() or warm:
                 return {}
+            loading("Executing")
             pid = getattr(model, "process_id", None)
             if pid:
                 resident((pid,))
@@ -188,6 +195,7 @@ class Claim:
     observed: tuple[int, int] = (0, 0)
     voice_vram_reserve: int = 0
     target: object = None
+    observer: str | None = None
 
 
 class Busy(Exception):
@@ -240,6 +248,8 @@ class Worker:
         self.read_ram, self.read_vram = read_ram, read_vram
         self.read_stt_vram = read_stt_vram
         self.process_memory = ProcessMemory()
+        self.hardware = HardwareReadings(interval=10)
+        self.activity = Activity()
         self.read_usage = self.process_memory.read if read_usage is None else read_usage
         self.tts = tts
         self.model_settings = model_settings or {}
@@ -263,6 +273,7 @@ class Worker:
             self._refresh_catalogue(initial=True)
 
     def start(self):
+        self.hardware.poll()
         self._sample()
         self.janitor.start()
         if self.completion is not None:
@@ -287,6 +298,7 @@ class Worker:
     def _maintain(self):
         try:
             while not self.closing.wait(1):
+                self.hardware.poll()
                 self._sample()
                 self._expire(monotonic())
         finally:
@@ -331,6 +343,7 @@ class Worker:
                     if claim.state == "running":
                         claim.stop.set()
                     else:
+                        self.activity.finish(ident, "expired")
                         del self.claims[ident]
             busy = self._busy()
             expired = {kind: offer for kind, (offer, deadline) in self.warm.items()
@@ -409,7 +422,16 @@ class Worker:
             defaults = config.save(payload["revision"], choice_type.decode(payload["choice"]))
         return {"node": self.identity.ident, "defaults": asdict(defaults)}
 
-    def reserve(self, payload):
+    def observe(self, address):
+        readings = self.hardware.poll()
+        return {"version": 1, "resources": readings[2] if readings else None,
+                "activity": self.activity.snapshot(address, limit=80)}
+
+    def _stage(self, claim, stage):
+        self.activity.stage(claim.id, LABELS[claim.offer.kind], stage, claim.scope,
+                            model=f"{claim.offer.model} · {claim.offer.backend}", audience=claim.observer)
+
+    def reserve(self, payload, *, observer=None):
         offer, options = Offer(**payload["offer"]), payload["options"]
         if not isinstance(options, dict):
             raise ValueError("The selected model is unavailable.")
@@ -425,18 +447,18 @@ class Worker:
         if idle is not None and (type(idle) is not int or not 1 <= idle <= 3600):
             raise ValueError("Invalid worker idle limit.")
         while True:
-            receipt, decision = self._reserve(offer, selection, scope, requested, idle)
+            receipt, decision = self._reserve(offer, selection, scope, requested, idle, observer)
             if decision is None:
                 return receipt
             self._finish_eviction(decision)
             self._sample()
 
-    def _reserve(self, offer, selection, scope, requested, idle):
+    def _reserve(self, offer, selection, scope, requested, idle, observer):
         with self.lock:
             existing = self.claims.get(requested)
             if existing is not None:
-                if (existing.scope, existing.offer, existing.selection, existing.idle_seconds) != (
-                        scope, offer, selection, idle):
+                if (existing.scope, existing.offer, existing.selection, existing.idle_seconds, existing.observer) != (
+                        scope, offer, selection, idle, observer):
                     raise ValueError("Reservation settings do not match.")
                 return self._receipt(existing), None
             if offer not in self.offers:
@@ -463,7 +485,9 @@ class Worker:
                 return None, decision
             ident = requested or uuid4().hex
             self.claims[ident] = Claim(ident, scope, offer, selection, monotonic() + 30, idle, host, required_gpu,
-                                       reused=reused, voice_vram_reserve=gpu_reserve if required_gpu else 0, target=target)
+                                       reused=reused, voice_vram_reserve=gpu_reserve if required_gpu else 0,
+                                       target=target, observer=observer)
+            self._stage(self.claims[ident], "Reserved")
             return self._receipt(self.claims[ident]), None
 
     def _take_idle_decision(self):
@@ -526,11 +550,13 @@ class Worker:
             limit = completion_job_seconds(payload) if claim.offer.kind == "completion" else 90
             claim.input_digest = digest
             claim.state, claim.deadline = "running", monotonic() + limit
+            self._stage(claim, "Starting")
             self.warm.pop(claim.offer.kind, None)
             try:
                 Thread(target=self._execute, args=(claim, payload), name="node-model", daemon=False).start()
             except RuntimeError:
                 claim.state, claim.deadline = "failed", monotonic() + 45
+                self.activity.finish(claim.id, "failed")
             return self._receipt(claim)
 
     def _execute(self, claim, payload):
@@ -538,9 +564,9 @@ class Worker:
         release_failed = False
         try:
             if not claim.stop.is_set():
-                options = {"resident": lambda pids: self._resident(claim, pids)}
+                options = {"resident": lambda pids: self._resident(claim, pids),
+                           "progress": lambda kind, value: self.report(claim, kind, value)}
                 if claim.offer.kind == "completion":
-                    options["progress"] = lambda kind, value: self.report(claim, kind, value)
                     options["target"] = claim.target
                     if claim.target is not None and isinstance(claim.target.profile, LlamaProfile):
                         with self.lock:
@@ -569,6 +595,7 @@ class Worker:
                     self.warm[claim.offer.kind] = (claim.offer, until)
                 self.failed.pop(claim.offer, None)
                 claim.state, claim.result, claim.deadline = state, result, monotonic() + 45
+                self.activity.finish(claim.id, state)
                 return
         self._resident(claim, ())
         try:
@@ -589,6 +616,7 @@ class Worker:
                 self.failed[claim.offer] = monotonic() + 60
             claim.state, claim.result = state, result if state in ("completed", "failed") else {}
             claim.deadline = monotonic() + 45
+            self.activity.finish(claim.id, state)
 
     def _resident(self, claim, pids):
         with self.lock:
@@ -606,6 +634,8 @@ class Worker:
     def report(self, claim, kind, value):
         with self.lock:
             if not claim.stop.is_set():
+                if kind == "stage":
+                    self._stage(claim, value)
                 if kind in ("text", "thinking"):
                     value = claim.progress.get(kind, "") + value
                 claim.progress[kind] = value
@@ -624,11 +654,15 @@ class Worker:
             claim = self.claims[ident]
             claim.stop.set()
             if claim.state != "running":
+                self.activity.finish(ident, "cancelled")
                 del self.claims[ident]
+            else:
+                self._stage(claim, "Cancelling")
         return {}
 
     def close(self):
         self.closing.set()
+        self.hardware.close()
         with self.lock:
             for claim in self.claims.values():
                 claim.stop.set()
@@ -671,9 +705,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = self.path
             if self.command == "GET" and path == API + "/status":
-                return self.send_json(200, worker.status("tts" in allowed, tuple(kind for kind in MODEL_SETTINGS
-                                                                                if kind in allowed),
-                    include_completion=self.headers.get(COMPLETION_HEADER) == "1"))
+                status = worker.status("tts" in allowed, tuple(kind for kind in MODEL_SETTINGS if kind in allowed),
+                                       include_completion=self.headers.get(COMPLETION_HEADER) == "1")
+                if self.headers.get(MONITOR_HEADER) == "1":
+                    status["observation"] = worker.observe(address)
+                return self.send_json(200, status)
             if self.command == "PUT" and path.startswith(API + "/") and path.endswith("-defaults"):
                 kind = path.removeprefix(API + "/").removesuffix("-defaults")
                 if kind not in CAPABILITIES:
@@ -683,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, worker.save_defaults(kind, self.body()))
             prefix = API + "/jobs"
             if path == prefix and self.command == "POST":
-                return self.send_json(200, worker.reserve(self.body()))
+                return self.send_json(200, worker.reserve(self.body(), observer=address))
             if path.startswith(prefix + "/"):
                 ident = path.removeprefix(prefix + "/")
                 if self.command == "POST":

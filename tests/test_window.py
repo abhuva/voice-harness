@@ -11,14 +11,13 @@ from uuid import uuid4
 
 from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton
+from PyQt6.QtWidgets import QApplication
 
 from voice_harness.application import Application
 from voice_harness.contracts import Message, VoiceError
 from voice_harness.decisions import CAPABILITY, read_settings
 from voice_harness.harness import Harness, Outcome
 from voice_harness.node_protocol import ModelChoice, ModelDefaults, NodeStatus, Offer, TtsChoice, TtsDefaults, TtsVoice
-from voice_harness.nodes import NodesPanel
 from voice_harness.phone_audio import PhoneAudio
 from voice_harness.placement import Candidate, Peer
 from voice_harness.presets import Recipe
@@ -57,6 +56,11 @@ class WindowTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             QTest.qWait(10)
 
+    def save_routes(self, **routes):
+        app = self.window.application
+        app.save_placement({**app.placement.routes, **routes})
+        self.app.processEvents()
+
     def test_small_display_caps_window_and_scrolls_the_whole_view(self):
         window = self.window
         scroll = window.content_scroll
@@ -88,39 +92,22 @@ class WindowTests(unittest.TestCase):
         window.navigation.show_page(window.sst_page)
         self.assertEqual(vertical.value(), 0)
 
-    def test_tab_groups_and_phone_link(self):
+    def test_chat_desktop_tab_groups(self):
         window = self.window
         nav = window.navigation
-        phone = window.enable_phone("http://127.0.0.1:8768")
-        gateway = SimpleNamespace(active=None, origin="http://127.0.0.1:8768", receivers=lambda: ())
-        presence = SimpleNamespace(refresh=lambda: None, snapshot=lambda: (True, ()))
-        nodes = NodesPanel(gateway, lambda: "Local processing", lambda: nav.show_page(phone), presence=presence)
-        self.addCleanup(nodes.close_polling)
-        nav.add_page("Network", "Nodes", nodes, first=True)
 
         self.assertEqual([nav.groups.tabText(i) for i in range(nav.groups.count())],
-                         ["Chat", "Voice", "Decision", "Network"])
+                         ["Chat", "Voice", "Decision"])
         for index, names, page in (
             (0, ["Sessions", "Local Model", "Cloud Model"], window.chat_page),
             (1, ["SST", "TTS", "Voice cloning"], window.sst_page),
             (2, ["JevOS"], window.decision_controls),
-            (3, ["Nodes", "Routing", "Phone"], nodes),
         ):
             QTest.mouseClick(nav.groups, Qt.MouseButton.LeftButton, pos=nav.groups.tabRect(index).center())
             bar = nav.subtabs.currentWidget()
             self.assertEqual([bar.tabText(i) for i in range(bar.count())], names)
             self.assertIs(nav.current_page, page)
             self.assertTrue(page.isVisible())
-
-        link = next(button for button in nodes.findChildren(QPushButton)
-                    if button.text() == "Open phone routing")
-        link.click()
-        self.assertIs(nav.current_page, phone)
-        nav.show_page(window.completion)
-        self.assertFalse(phone.isVisible())
-        self.assertIs(nav.current_page, window.completion)
-        nav.groups.setCurrentIndex(3)
-        self.assertIs(nav.current_page, phone)
 
     def test_compact_chat_fits_with_playback_open(self):
         window = self.window
@@ -206,11 +193,8 @@ class WindowTests(unittest.TestCase):
                             tts_defaults=defaults, tts_editable=True)
         client = SimpleNamespace(url="http://127.0.0.1:18771", status=lambda: status)
         app.placement.peers[node] = Peer("Office PC", client, ("tts",))
-        route = self.window.routing.choices["tts"]
-        route.addItem("Office PC", node)
-        route.setCurrentIndex(route.findData(node))
         with patch.object(app.placement, "snapshot", return_value={node: Candidate("Office PC", status)}):
-            self.window.routing.save.click()
+            self.save_routes(tts=node)
             self.window.navigation.show_page(self.window.tts_page)
             editor = self.window.routed_tts
             self.assertIs(self.window.tts_page.currentWidget(), editor)
@@ -242,8 +226,7 @@ class WindowTests(unittest.TestCase):
             editor.follow.setChecked(True)
             editor.save.click()
             self.assertEqual(self.settings.load_routed_tts(node), WORKER_DEFAULT)
-            route.setCurrentIndex(route.findData("local"))
-            self.window.routing.save.click()
+            self.save_routes(tts="local")
             self.assertIs(self.window.tts_page.currentWidget(), self.window.tts)
             self.assertEqual(self.window.tts.voice.currentData(), "alba")
 
@@ -258,12 +241,8 @@ class WindowTests(unittest.TestCase):
                             model_editable=("stt", "decision"))
         client = SimpleNamespace(url="http://127.0.0.1:18771", status=lambda: status)
         app.placement.peers[node] = Peer("Office PC", client, ("stt", "decision"))
-        sst_route, jevos_route = (self.window.routing.choices[kind] for kind in ("stt", "decision"))
-        for route in (sst_route, jevos_route):
-            route.addItem("Office PC", node)
-            route.setCurrentIndex(route.findData(node))
         with patch.object(app.placement, "snapshot", return_value={node: Candidate("Office PC", status, client)}):
-            self.window.routing.save.click()
+            self.save_routes(stt=node, decision=node)
             self.window.navigation.show_page(self.window.sst_page)
             sst = self.window.routed_sst
             self.assertTrue(sst.isVisible())
@@ -305,9 +284,7 @@ class WindowTests(unittest.TestCase):
                 controls.save.click()
                 self.assertFalse(read_settings(app.decision_path, self.settings.assets).enabled)
             self.assertEqual(read_settings(app.decision_path, self.settings.assets).routed[node], WORKER_DEFAULT)
-            for route in (sst_route, jevos_route):
-                route.setCurrentIndex(route.findData("local"))
-            self.window.routing.save.click()
+            self.save_routes(stt="local", decision="local")
             self.assertTrue(controls.backend.isVisible())
             self.window.navigation.show_page(self.window.sst_page)
             self.assertTrue(self.window.dictation.model.isVisible())
@@ -381,7 +358,7 @@ class WindowTests(unittest.TestCase):
                                                   (speech, "Speech PC", 18772, ["tts"]))]
         (self.settings.local / "node-peers.json").write_text(json.dumps(peers), "utf-8")
         self.open_window()
-        app, routing, page = self.window.application, self.window.routing, self.window.completion
+        app, page = self.window.application, self.window.completion
         local_model = Offer("completion", "local-model", "cpu")
         office_model = Offer("completion", "office-model", "vulkan")
         rows = {LOCAL: Candidate("Local", NodeStatus(app.placement.identity.ident, "Local",
@@ -392,14 +369,7 @@ class WindowTests(unittest.TestCase):
         with patch.object(app.placement, "snapshot", return_value=rows):
             self.window.navigation.show_page(page)
             self.assertEqual(page.model.currentData(), local_model)
-            self.window.navigation.show_page(routing)
-            control = routing.choices["completion"]
-            self.assertEqual(control.findData(speech), -1)
-            self.assertIn("Text completion · not approved for this caller", routing.nodes.text())
-            self.assertNotEqual(control.findData(office), -1)
-            control.setCurrentIndex(control.findData(office))
-            self.assertEqual(page.model.currentData(), local_model)
-            routing.save.click()
+            self.save_routes(completion=office)
             self.assertEqual(app.placement.routes["completion"], office)
             self.assertEqual(json.loads(app.placement.path.read_text("utf-8"))["completion"], office)
             self.window.navigation.show_page(page)
@@ -412,7 +382,6 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(page.status.text(), "Office PC advertises no text completion models.")
 
     def test_phone_uses_desktop_call_slot_with_an_unresolved_delivery(self):
-        self.window.enable_phone("http://127.0.0.1:8768")
         self.state.claim_delivery("prior")
 
         def operation(worker, stop):
@@ -442,33 +411,8 @@ class WindowTests(unittest.TestCase):
         self.wait_for(lambda: self.window.start.isEnabled())
         self.assertTrue(self.window.start.isEnabled())
 
-    def test_phone_tab_shows_a_direct_tailnet_link(self):
-        origin = "https://host.fixture.ts.net"
-        page = self.window.enable_phone(origin, show_receiver=False)
-        link, = page.findChildren(QLineEdit)
-        self.assertTrue(link.isReadOnly())
-        self.assertEqual(link.text(), origin + "/")
-
-    def test_nodes_opens_selected_host_playback_in_browser(self):
-        peer = {"HostName": "Office PC", "DNSName": "office-pc.example.ts.net.", "Online": True}
-        presence = SimpleNamespace(refresh=lambda: None, snapshot=lambda: (True, ((False, peer),)))
-        panel = NodesPanel(None, lambda: "Local processing", lambda: None, presence=presence)
-        self.addCleanup(panel.close_polling)
-        self.assertFalse(panel.open_playback.isEnabled())
-        panel.table.selectRow(0)
-        with patch("voice_harness.nodes.QDesktopServices.openUrl", return_value=True) as open_url:
-            panel.open_playback.click()
-            self.assertEqual(open_url.call_args.args[0].toString(), "https://office-pc.example.ts.net/listen")
-        peer["Online"] = False
-        panel.render()
-        self.assertEqual(panel.table.currentRow(), 0)
-        self.assertFalse(panel.open_playback.isEnabled())
-
     def test_phone_playback_destination_is_saved_and_applied_to_new_calls(self):
-        page = self.window.enable_phone("http://127.0.0.1:8768")
-        output = page.findChild(QComboBox)
-        self.assertEqual(output.currentData(), "phone")
-        output.setCurrentIndex(output.findData("desktop"))
+        self.window.application.save_phone_output("desktop")
         self.assertEqual(self.settings.load_phone_output(), "desktop")
 
         phone = PhoneAudio("rtc")
@@ -486,11 +430,6 @@ class WindowTests(unittest.TestCase):
         gateway = SimpleNamespace(receivers=lambda: () if receiver.closed.is_set() else (receiver,),
                                   receiver=lambda key: receiver if key == ident else None)
         self.window.application.attach_phone(gateway)
-        page = self.window.enable_phone("http://127.0.0.1:8768")
-        button = next(button for button in page.findChildren(QPushButton) if button.text() == "Open playback receiver")
-        with patch("voice_harness.phone_view.QDesktopServices.openUrl", return_value=True) as open_url:
-            button.click()
-            self.assertEqual(open_url.call_args.args[0].toString(), "http://127.0.0.1:8768/listen")
         phone = PhoneAudio("rtc")
 
         def operation(_worker, stop):
@@ -699,9 +638,7 @@ class WindowTests(unittest.TestCase):
 
     def test_jevos_enablement_saves_independently_of_placement(self):
         controls = self.window.decision_controls
-        route = self.window.routing.choices["decision"]
-        route.setCurrentIndex(route.findData("auto"))
-        self.window.routing.save.click()
+        self.save_routes(decision="auto")
         controls.enabled.setChecked(True)
         controls.save.click()
         self.assertTrue(self.window.application.decisions.settings.enabled)

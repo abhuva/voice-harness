@@ -13,12 +13,9 @@ from .contracts import CallInput, VoiceError
 from .decision_view import DecisionControls, DecisionHeatmap
 from .level_meter import LevelMeter
 from .lfm3_playground import Playground
-from .monitor_window import MonitorWindow
-from .phone_view import PhoneControls
 from .playback_controls import PlaybackControls
 from .routed_model_view import RoutedModelControls
 from .routed_tts_view import RoutedTtsControls
-from .routing_view import RoutingControls
 from .session_view import SessionControls
 from .tab_navigation import TabNavigation
 from .voice_controls import CloningControls, TtsControls
@@ -108,7 +105,7 @@ class DictationControls(QWidget):
 class Window(QWidget):
     notification = pyqtSignal(str, tuple)
 
-    def __init__(self, application):
+    def __init__(self, application, *, open_monitor=None):
         super().__init__()
         self.setWindowTitle("Voice Harness")
         self.resize(1060, 630)
@@ -116,7 +113,6 @@ class Window(QWidget):
         self.application = application
         self.operation = None
         self.stopping = False
-        self.monitor = MonitorWindow(application.monitor, self)
         self.decision_tick = None
         self.decision_rows = []
         self.decision_questions = ()
@@ -125,7 +121,7 @@ class Window(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         pages = QVBoxLayout()
-        self.navigation = TabNavigation(("Chat", "Voice", "Decision", "Network"), pages)
+        self.navigation = TabNavigation(("Chat", "Voice", "Decision"), pages)
         outer.addWidget(self.navigation)
         self.content_scroll = QScrollArea()
         self.content_scroll.setAccessibleName("Voice Harness content")
@@ -221,15 +217,11 @@ class Window(QWidget):
             editor.worker_reload.connect(lambda target, kind=kind: application.worker_model_settings(kind, target))
         self.decision_controls.saved.connect(self.refresh_decisions)
         self.decision_controls.saved.connect(self.refresh_model_settings)
-        self.routing = RoutingControls(application)
-        self.routing.saved.connect(self.refresh_tts)
-        self.routing.saved.connect(self.refresh_model_settings)
-        self.routing.saved.connect(self.completion.refresh_catalogue)
         for group, name, page in (
             ("Chat", "Sessions", self.chat_page), ("Chat", "Local Model", self.completion),
             ("Chat", "Cloud Model", self.cloud), ("Voice", "SST", self.sst_page),
             ("Voice", "TTS", self.tts_page), ("Voice", "Voice cloning", self.cloning),
-            ("Decision", "JevOS", self.decision_controls), ("Network", "Routing", self.routing),
+            ("Decision", "JevOS", self.decision_controls),
         ):
             self.navigation.add_page(group, name, page)
 
@@ -251,7 +243,10 @@ class Window(QWidget):
         controls.addWidget(self.review)
         controls.addStretch()
         self.monitor_button = QPushButton("&Monitor")
-        self.monitor_button.clicked.connect(self.show_monitor)
+        if open_monitor is not None:
+            self.monitor_button.clicked.connect(
+                lambda: None if open_monitor() else self.status.setText("Could not open Voice Harness Monitor."))
+        self.monitor_button.setEnabled(open_monitor is not None)
         controls.addWidget(self.monitor_button)
 
         self.status = QLabel(application.previous_status())
@@ -345,18 +340,12 @@ class Window(QWidget):
             control.setEnabled(not state.busy)
         self.cloud.setEnabled(not state.busy)
         self.sessions.enable(state.busy)
-        self.routing.save.setEnabled(not state.busy)
         self.completion.update_controls(state.busy)
 
     def show_test_session(self):
         self.sessions.refresh()
         self.navigation.show_page(self.chat_page)
         self.sessions.text.setFocus()
-
-    def enable_phone(self, origin, *, show_receiver=True):
-        page = PhoneControls(self.application, origin, show_receiver=show_receiver)
-        self.navigation.add_page("Network", "Phone", page)
-        return page
 
     def on_page_changed(self):
         self.content_scroll.verticalScrollBar().setValue(0)
@@ -453,6 +442,10 @@ class Window(QWidget):
                 self.model_editors[kind].accept_defaults(target, defaults)
             case "decision":
                 self.refresh_decisions()
+            case "routing_saved":
+                self.refresh_tts()
+                self.refresh_model_settings()
+                self.completion.refresh_catalogue()
 
     def show_started(self, job, stage):
         self.operation = job
@@ -485,11 +478,6 @@ class Window(QWidget):
                     self.decision_rows = snapshot.rows
                 self.heatmap.load(self.decision_rows, snapshot.questions)
                 self.decision_questions = snapshot.questions
-
-    def show_monitor(self):
-        self.monitor.show()
-        self.monitor.raise_()
-        self.monitor.activateWindow()
 
     def show_stage(self, text):
         self.status.setText(text)
@@ -540,7 +528,6 @@ class Window(QWidget):
     def closeEvent(self, event):
         self.application.close()
         self.decision_poll.stop()
-        self.monitor.close()
         if not self.application.stopped:
             event.ignore()
             self.decision_status.setText("Closing · waiting for local workers")

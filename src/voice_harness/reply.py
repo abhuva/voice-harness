@@ -1,6 +1,7 @@
 """Join the remote reply stream with bounded sentence-ahead playback."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from queue import Empty, Full, Queue
 from threading import Event
 import time
@@ -63,7 +64,7 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                 return
             if playing is None:
                 reply_stage("Generating first reply audio" + prompt)
-                playing = player.submit(play)
+                playing = player.submit(copy_context().run, play)
             while not token.is_set():
                 if playing.done():
                     playing.result()

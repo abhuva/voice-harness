@@ -125,7 +125,7 @@ class CallOperation:
         @contextmanager
         def recognize_on_demand(turn_id, turn_stop, status):
             turn = Lineage(scope.workflow_id, scope.job_id, turn_id)
-            with harness.telemetry.online("Speech recognition"), harness.models.borrow(
+            with harness.telemetry.online("Speech recognition", scope=turn), harness.models.borrow(
                 stt_key, create_recognizer, turn_stop, status, turn,
                 before_load=lambda: recognition_startup(turn_stop, status),
                 expires_at=lambda: (microphone.last_speech_at or monotonic()) + self.call_input.stt_idle,

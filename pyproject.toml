@@ -20,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 voice-harness = "voice_harness.__main__:main"
+voice-harness-monitor = "voice_harness.monitor_app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

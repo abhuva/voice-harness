@@ -1,21 +1,35 @@
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QProgressBar
 
 from voice_harness.application import Application
 from voice_harness.decision_view import DecisionHeatmap
 from voice_harness.decisions import QUESTIONS, Score
-from voice_harness.harness import Harness
+from voice_harness.harness import Harness, WorkerSpec
 from voice_harness.hardware import ModelUsage
 from voice_harness.gpu_counters import group_by_pid
+from voice_harness.monitor_app import MonitorWindow
+from voice_harness.monitor_ipc import MonitorServer
+from voice_harness.monitor_service import MonitorService
+from voice_harness.monitor_diagnostics import Diagnostics
+from voice_harness.node_protocol import NodeStatus
+from voice_harness.placement import Candidate, Peer
 from voice_harness.residency import ModelKey, ModelObservation
 from voice_harness.settings import Settings
 from voice_harness.state import State
 from voice_harness.telemetry import TurnTiming
-from voice_harness.window import Window
-from voice_harness.work_types import Lineage
+from voice_harness.work_types import Lineage, ResourceProfile, WorkRequest
 
 
 class MonitorTests(unittest.TestCase):
@@ -23,14 +37,19 @@ class MonitorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_monitor_is_separate_and_shows_modules_jobs_and_per_turn_ms(self):
+    def wait_for(self, condition):
+        deadline = monotonic() + 4
+        while not condition():
+            self.assertLess(monotonic(), deadline)
+            QTest.qWait(10)
+
+    def test_monitor_reconnects_during_a_call_and_shows_stages_missed_while_closed(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             settings = Settings(root, root / "bundle")
             harness = Harness(State(settings.local))
-            window = Window(Application(settings, harness))
-            window.show()
-            self.addCleanup(window.close)
+            application = Application(settings, harness)
+            self.addCleanup(application.close)
             job = harness.submit("Local fixture")
             harness.execute(job, lambda _: "Completed")
             timing = TurnTiming()
@@ -39,22 +58,186 @@ class MonitorTests(unittest.TestCase):
                 timing.mark(name, at)
             harness.telemetry.add_turn(Lineage("call", job.id, "turn"), timing)
 
-            with harness.telemetry.online("Audio playback"):
-                window.monitor_button.click()
-                monitor = window.monitor
-                self.assertTrue(monitor.isWindow() and monitor.isVisible())
-                self.assertTrue(any(monitor.modules.item(row, 0).text() == "Audio playback" and
-                                    monitor.modules.item(row, 1).text() == "Online"
-                                    for row in range(monitor.modules.rowCount())))
-                self.assertEqual(monitor.jobs.item(0, 1).text(), "Completed")
-                self.assertEqual([monitor.latency.item(0, column).text() for column in range(1, 4)],
-                                 ["4.150 s", "0.500 s", "0.350 s"])
+            advance, ready = Event(), Event()
+
+            def operation(context, stop):
+                with harness.telemetry.online("Audio playback"):
+                    advance.wait(4)
+                    context.report("stage", "Loading speech recognition")
+                    context.report("stage", "Executing recognition")
+                    ready.set()
+                    stop.wait(4)
+                return "Done"
+
+            service = MonitorService(application)
+            service.inventory.enabled = False
+            server = MonitorServer(root, service)
+            self.addCleanup(server.close)
+            self.assertTrue(application._start("Call", operation, "Opening microphone"))
+            monitor = MonitorWindow(root)
+            self.addCleanup(monitor.close)
+            monitor.show()
+            self.wait_for(lambda: any(span["module"] == "Audio playback" for span in monitor.timeline.activity))
+            self.assertTrue(monitor.isWindow() and monitor.isVisible())
+            self.assertEqual([monitor.diagnostics.latency.item(0, column).text() for column in range(1, 4)],
+                             ["4.150 s", "0.500 s", "0.350 s"])
+            monitor.close()
+            self.assertFalse(monitor.timer.isActive())
+            background = harness.submit_work(WorkRequest("fixture.background"))
+            worker = WorkerSpec("fixture", {"fixture.background": lambda *_: None},
+                                lambda _: ResourceProfile(resident_bytes=0, extra_bytes=0, cpu_threads=1,
+                                                          basis="fixture"))
+            self.assertEqual(harness.run_next(worker), background)
+            advance.set()
+            self.wait_for(ready.is_set)
+            self.assertFalse(application.closing)
+            self.assertIsNotNone(application.active)
+
+            reopened = MonitorWindow(root)
+            self.addCleanup(reopened.close)
+            reopened.show()
+            self.wait_for(lambda: any(span["stage"] == "Loading speech recognition"
+                                      for span in reopened.timeline.activity))
+            self.assertTrue(any(span["stage"] == "Executing recognition" and span["end"] is None
+                                for span in reopened.timeline.activity))
+            self.assertTrue(any(span["job"] == background.scope.job_id and span["outcome"] == "completed"
+                                for span in reopened.timeline.activity))
+            application.stop()
+            self.wait_for(lambda: application.stopped)
+            self.wait_for(lambda: any(span["outcome"] == "cancelled" for span in reopened.timeline.activity))
+            self.assertTrue(any(reopened.diagnostics.jobs.item(row, 1).text() == "Completed"
+                                for row in range(reopened.diagnostics.jobs.rowCount())))
+            reopened.close()
+            server.close()
+            application.close()
+
+    def test_monitor_connects_to_the_headless_entry_point_without_phone(self):
+        bootstrap = '''
+import sys
+from pathlib import Path
+from PyQt6.QtCore import QTimer
+from voice_harness import __main__ as host
+
+original = host.headless_loop
+def loop(app, application, origin):
+    stop_file = Path(sys.argv[2]) / "stop-fixture"
+    timer = QTimer(interval=40)
+    timer.timeout.connect(lambda: application.close() if stop_file.exists() else None)
+    timer.start()
+    QTimer.singleShot(8000, application.close)
+    return original(app, application, origin)
+
+host.headless_loop = loop
+sys.exit(host.main())
+'''
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = {key: value for key, value in os.environ.items()
+                           if key != "VOICE_HARNESS_TAILNET_TOKEN"}
+            command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'src');\n" + bootstrap,
+                       "--root", str(root), "--assets", str(root / "bundle"), "--headless"]
+            child = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            monitor = MonitorWindow(root)
+            try:
+                monitor.show()
+                self.wait_for(lambda: monitor.status.text() == "Connected to the local harness")
+                self.assertIn("disabled", monitor.phone.availability.text())
+                monitor.tabs.setCurrentWidget(monitor.phone)
+                self.assertTrue(monitor.phone.output.isVisible())
+                monitor.phone.output.setCurrentIndex(monitor.phone.output.findData("desktop"))
+                monitor.phone.save.click()
+                self.wait_for(lambda: monitor.phone.saved == "desktop")
                 monitor.close()
-                self.assertTrue(window.isVisible())
-                self.assertFalse(monitor.timer.isActive())
-            window.navigation.show_page(window.decision_controls)
-            self.assertTrue(window.decision_controls.isVisible())
-            window.close()
+                self.assertIsNone(child.poll())
+            finally:
+                monitor.close()
+                (root / "stop-fixture").touch()
+                try:
+                    stdout, stderr = child.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    stdout, stderr = child.communicate(timeout=2)
+            self.assertEqual(child.returncode, 0, (stdout, stderr))
+            self.assertIn(b"running without desktop windows", stdout)
+
+    def test_nodes_routing_and_top_level_phone_settings_use_the_host(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = Settings(root, root / "bundle")
+            application = Application(settings, Harness(State(settings.local)))
+            self.addCleanup(application.close)
+            service = MonitorService(application, "https://host.fixture.ts.net")
+            service.inventory.enabled = False
+            sample = {"at": time(), "cpu": {"name": "Fixture CPU", "cores": 8, "used": 35},
+                      "gpus": [{"name": "Fixture GPU", "used": 20, "vram_available": 8, "vram_total": 12}]}
+            desktop = {"HostName": "Host", "Online": True}
+            offline = {"HostName": "Offline laptop", "Online": False}
+            office = {"HostName": "Office", "Online": True, "DNSName": "office.fixture.ts.net.",
+                      "TailscaleIPs": ["100.64.10.7"]}
+            ident = str(uuid4())
+            remote = NodeStatus(ident, "Office", (), (), (), None, None, None)
+            peer = Peer("Office", SimpleNamespace(url="http://100.64.10.7:18771"), ("tts",))
+            application.placement.peers[ident] = peer
+            candidates = {ident: Candidate("Office", remote, verified_at=monotonic())}
+            service.inventory.nodes = ({"HostName": "Inventory only", "DNSName": "other.fixture.ts.net",
+                                        "TailscaleIPs": ["100.64.10.8"]},)
+            with (patch.object(application.tailnet, "refresh"),
+                  patch.object(application.tailnet, "snapshot",
+                               return_value=(True, ((True, desktop), (False, offline), (False, office)))),
+                  patch.object(application.monitor.readings, "poll", return_value=(("Fixture",), {}, sample)),
+                  patch.object(application.placement, "snapshot", return_value=candidates)):
+                server = MonitorServer(root, service)
+                self.addCleanup(server.close)
+                client = MonitorWindow(root)
+                self.addCleanup(client.close)
+                client.show()
+                self.wait_for(lambda: client.nodes.table.rowCount() == 4)
+                self.assertEqual([client.tabs.tabText(i).replace("&", "") for i in range(client.tabs.count())],
+                                 ["Network", "Activity", "Settings"])
+                self.assertIn("Offline", client.nodes.table.item(1, 1).text())
+                self.assertEqual(client.nodes.table.item(1, 5).text(), "No enrolled worker")
+                self.assertEqual(client.nodes.table.item(2, 5).text(), "Worker update needed")
+                self.assertIn("status unknown", client.nodes.table.item(3, 1).text())
+                bar = client.nodes.table.cellWidget(0, 2).findChild(QProgressBar)
+                self.assertEqual(bar.value(), 350)
+                self.assertIn("65.0% available", bar.format())
+                self.assertEqual(client.nodes.table.cellWidget(0, 3).findChild(QProgressBar).value(), 200)
+
+                def report(resources):
+                    status = NodeStatus(ident, "Office", (), (), (), None, None, None,
+                                        observation={"version": 1, "resources": resources, "activity": []})
+                    candidates[ident] = Candidate("Office", status, verified_at=monotonic())
+                    server.refresh()
+
+                report(None)
+                self.wait_for(lambda: client.nodes.table.item(2, 5).text() == "Sampling")
+                report(dict(sample, at=time()))
+                self.wait_for(lambda: client.nodes.table.item(2, 5).text() == "Live")
+                self.assertEqual(client.nodes.table.cellWidget(2, 3).findChild(QProgressBar).value(), 200)
+                report(dict(sample, at=time() - 31))
+                self.wait_for(lambda: client.nodes.table.item(2, 5).text() == "Stale")
+                self.assertIn("last sample", client.nodes.table.item(2, 5).toolTip())
+
+                route = client.routing.choices["completion"]
+                route.setCurrentIndex(route.findData("auto"))
+                client.routing.save.click()
+                self.wait_for(lambda: application.placement.routes["completion"] == "auto")
+                client.tabs.setCurrentWidget(client.phone)
+                self.assertTrue(client.phone.link.isReadOnly())
+                self.assertEqual(client.phone.link.text(), "https://host.fixture.ts.net/")
+                self.assertTrue(client.phone.save.isVisible())
+                self.wait_for(client.phone.save.isEnabled)
+                client.phone.output.setCurrentIndex(client.phone.output.findData("desktop"))
+                client.phone.save.click()
+                self.wait_for(lambda: settings.load_phone_output() == "desktop")
+                client.phone.receiver_host.setCurrentIndex(client.phone.receiver_host.findText("Office"))
+                with patch("voice_harness.phone_view.QDesktopServices.openUrl") as open_url:
+                    client.phone.open_receiver.click()
+                    self.assertEqual(open_url.call_args.args[0].toString(), "https://office.fixture.ts.net/listen")
+                client.close()
+                server.close()
+                application.close()
 
     def test_heatmap_shows_percentages_and_preserves_question_provenance(self):
         heatmap = DecisionHeatmap()
@@ -73,17 +256,17 @@ class MonitorTests(unittest.TestCase):
     def test_model_rows_show_measured_gpu_and_distinguish_shared_cpu(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            settings = Settings(root, root / "assets")
-            window = Window(Application(settings, Harness(State(settings.local))))
-            self.addCleanup(window.close)
-            monitor = window.monitor
+            monitor = Diagnostics()
             usage = ModelUsage(200 * 2**20, 12.5, 38.2, 480 * 2**20)
             tts = ModelObservation(ModelKey("tts", (root, "18m", "alba", 0.3, "cuda")), "Warm", None, "cuda", 123)
             cpu = ModelObservation(ModelKey("stt", (root, "german", 4, "cpu")), "Warm", 300 * 2**20, "cpu")
-            self.assertEqual(monitor.model_row(tts, {"cuda": usage})[1:],
+            snapshot = type("Snapshot", (), {"models": (tts, cpu), "hardware": "", "usage": {"cuda": usage},
+                                              "load_seconds": None, "released_bytes": None, "modules": (),
+                                              "jobs": (), "turns": ()})
+            data = MonitorService._diagnostics(snapshot)
+            self.assertEqual(monitor.model_row(data["models"][0], data["usage"])[1:],
                              ("Pocket TTS 18M REFL · GPU (CUDA)", "Warm", "200 MiB", "12.5%", "38.2%", "480 MiB"))
-            self.assertEqual(monitor.model_row(cpu, {})[3:], ("300 MiB", "Shared", "0.0%", "0 MiB"))
-            window.close()
+            self.assertEqual(monitor.model_row(data["models"][1], {})[3:], ("300 MiB", "Shared", "0.0%", "0 MiB"))
 
         instances = [("pid_123_luid_1_eng_0", 30), ("pid_123_luid_1_eng_1", 41), ("pid_1234_luid_1_eng_0", 9)]
         self.assertEqual(group_by_pid(instances, max), {123: 41, 1234: 9})

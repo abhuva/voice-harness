@@ -134,8 +134,11 @@ from the host's bounded in-memory cache using a key scoped to its active call.
 A saved route selects the current machine,
 an approved worker, or automatic placement. A headless worker exposes its own
 models over Tailscale. The call host sends bounded SST chunks and TTS text
-segments and receives transcripts or PCM. The optional headless phone entry point runs the same controller
-with a Qt core event loop for network adapters. See [phone calls](operations.md#phone-calls),
+segments and receives transcripts or PCM. The headless host runs the controller
+with a Qt core event loop for network adapters and the Monitor socket. The
+standalone Monitor connects to that socket for observations and settings.
+The host can enable the phone gateway at launch. See [Monitor](operations.md#monitor),
+[phone calls](operations.md#phone-calls),
 [model routing](operations.md#model-routing), and [ADR-016](adr/016-headless-application.md).
 
 Text completion uses the foreground slot and approved worker placement. The

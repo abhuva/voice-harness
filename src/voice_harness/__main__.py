@@ -9,17 +9,21 @@ import sys
 from time import sleep
 from urllib.parse import urlsplit
 
-from PyQt6.QtCore import QCoreApplication, QLockFile, QTimer
+from PyQt6.QtCore import QCoreApplication, QLockFile, QProcess, QProcessEnvironment, QTimer
 
 from .application import Application
 from .contracts import VoiceError
 from .harness import Harness
+from .monitor_ipc import MonitorServer
+from .monitor_service import MonitorService
 from .settings import Settings
 from .state import State
 
 
 def headless_loop(app, application, origin):
-    print(f"Phone gateway: {origin}", flush=True)
+    print("Voice Harness is running without desktop windows.", flush=True)
+    if origin is not None:
+        print(f"Phone gateway: {origin}", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     timer = QTimer(interval=100)
 
@@ -37,18 +41,32 @@ def headless_loop(app, application, origin):
         timer.stop()
 
 
+def launch_monitor(root):
+    process = QProcess()
+    python = Path(sys.executable)
+    windowed = python.with_name("pythonw.exe")
+    process.setProgram(str(windowed if sys.platform == "win32" and windowed.is_file() else python))
+    source = str(Path(__file__).resolve().parents[1])
+    process.setArguments(["-c", "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+                          "runpy.run_module('voice_harness.monitor_app', run_name='__main__')",
+                          source, "--root", str(root)])
+    environment = QProcessEnvironment.systemEnvironment()
+    environment.remove("VOICE_HARNESS_TAILNET_TOKEN")
+    process.setProcessEnvironment(environment)
+    started, _ = process.startDetached()
+    return started
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Run Voice Harness with a desktop window or console phone gateway.")
+    parser = argparse.ArgumentParser(description="Run Voice Harness with a desktop window or headless.")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory for .env and local state")
     parser.add_argument("--assets", type=Path, help="Directory containing voice/ and pocket-tts/")
     parser.add_argument("--phone", action="store_true", help="Enable the private phone server")
-    parser.add_argument("--headless", action="store_true", help="Run the phone gateway without desktop widgets")
+    parser.add_argument("--headless", action="store_true", help="Run the host without desktop widgets")
     parser.add_argument("--phone-port", type=int, default=8768, help="Phone server loopback port")
     parser.add_argument("--phone-origin", help="Private HTTPS origin exposed by Tailscale Serve")
     parser.add_argument("--phone-ice-address", type=IPv4Address, help="IPv4 address offered for WebRTC")
     args = parser.parse_args()
-    if args.headless and not args.phone:
-        parser.error("--headless requires --phone")
     if not 1 <= args.phone_port <= 65535:
         parser.error("--phone-port must be between 1 and 65535")
     origin = f"http://127.0.0.1:{args.phone_port}"
@@ -74,7 +92,7 @@ def main():
 
     application = None
     phone = None
-    nodes = None
+    monitor = None
     try:
         settings.local.mkdir(parents=True, exist_ok=True)
         settings.history_guard.parent.mkdir(parents=True, exist_ok=True)
@@ -95,25 +113,13 @@ def main():
                                 sessions=application.phone_sessions)
             application.attach_phone(phone.gateway)
             phone.start()
+        monitor = MonitorServer(root, MonitorService(application, origin if phone else None))
         if args.headless:
-            return headless_loop(app, application, origin)
+            return headless_loop(app, application, origin if phone else None)
 
-        from .nodes import NodesPanel
-        from .presets import TTS_MODELS
-        from .recognizer import STT_MODELS
         from .window import Window
 
-        window = Window(application)
-        phone_page = window.enable_phone(origin) if phone is not None else None
-        nodes = NodesPanel(
-            phone.gateway if phone else None,
-            lambda: (f"Call processing, local playback · {STT_MODELS[application.call_input.model]}"
-                     f" · {TTS_MODELS[application.voice.model]}"),
-            lambda: window.navigation.show_page(phone_page),
-            presence=application.tailnet,
-            workers=application.placement.worker_rows,
-        )
-        window.navigation.add_page("Network", "Nodes", nodes, first=True)
+        window = Window(application, open_monitor=lambda: launch_monitor(root))
         window.show()
         return app.exec()
     except (OSError, StateError, VoiceError) as exc:
@@ -124,10 +130,10 @@ def main():
             QMessageBox.critical(None, "Voice Harness", error)
         return 1
     finally:
+        if monitor is not None:
+            monitor.close()
         if application is not None:
             application.close()
-        if nodes is not None:
-            nodes.close_polling()
         if phone is not None:
             phone.close()
         if application is not None:

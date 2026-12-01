@@ -4,7 +4,7 @@
 
 A Windows harness for durable text and voice sessions with local and cloud models.
 It can transcribe speech and synthesize replies on the call host or an approved
-Tailnet worker. Desktop text and voice and paired phone calls can continue the same saved session.
+Tailnet worker. Desktop text, desktop voice, and phone calls over private Tailscale Serve can continue the same saved session.
 
 ## Start on Windows
 
@@ -55,22 +55,25 @@ In **Voice → Voice cloning**, import recordings, choose one to eight clips, an
 **Clone and save new preset**. Cloning runs locally, and your clone appears in the 18M voice list.
 See [setup and operation](docs/operations.md) for the recording formats and storage paths.
 
-Click **Monitor** to see CPU, GPU, RAM, loaded local models, module activity,
-recent jobs, and per-turn call timings. In **Decision → JevOS**, set the yes/no questions
-and choose **CPU (OpenVINO)** or **GPU (Vulkan)**. **Network → Routing** assigns SST, TTS,
+Open **Monitor** from the desktop or double-click **Start Monitor.bat**.
+Its **Network → Nodes** page shows Tailnet devices and CPU
+and GPU capacity. **Activity** shows a stage timeline, recent jobs, and call
+timings. **Network → Routing** assigns SST, TTS,
 Jevos, and text completion to this machine, an approved worker on Tailscale, or
 **Automatic**.
 With a named worker selected, the SST, TTS, and Jevos tabs show its available
 choices and let authorized clients edit its defaults.
-**Save Jevos settings** applies the independent
+In the desktop's **Decision → JevOS**, set the yes/no questions and choose
+**CPU (OpenVINO)** or **GPU (Vulkan)**. **Save Jevos settings** applies the
 **Enable Jevos decision scoring** switch. The chat heatmap shows up to 100 scored
-samples from three-message windows. See [monitoring and Jevos](docs/operations.md#monitoring-and-jevos)
+samples from three-message windows. See [Monitor](docs/operations.md#monitor)
 and [model routing](docs/operations.md#model-routing).
 
-Open the optional **Network → Phone** page for the private Tailscale Serve link.
+Open Monitor's top-level **Settings** tab for phone links and playback settings.
 The phone can use **Push to talk** or **Hands-free · WebRTC**. The laptop hosts
 the gateway and coordinates the call. Approved workers process SST or TTS when
-those workloads are routed to them. The gateway also has a console launch mode.
+those workloads are routed to them. The host can run without windows using
+`.\scripts\start.ps1 -Headless`. Add `-Phone` to enable the optional phone gateway.
 See [Phone calls](docs/operations.md#phone-calls).
 
 **Network → Routing** shows installed models and their availability on approved workers.
