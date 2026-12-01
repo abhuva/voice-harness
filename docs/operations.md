@@ -34,21 +34,69 @@ Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` an
 
 ## Desktop window
 
-Voice Harness fits within the usable area of the current display, including
-when you move it to a smaller monitor. Use the standard Windows controls to
-resize or maximize it. The two tab rows stay at the top while the page and
-call controls scroll below them. Each group remembers its selected page
-while the window is open.
+Use the standard Windows controls to resize or maximize Monitor. Open a
+panel from the workspace menu. The docked layout, named groups, and theme
+are saved across launches.
+Monitor updates live readings in place so polling preserves the focused
+control and visible panel.
 
 | Group | Pages |
 |---|---|
 | Chat | Sessions, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
-| Decision | JevOS |
+| Hermes | Hermes Chat, Hermes Settings |
+| Main menu | Harness, Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
 
-**Chat → Sessions** uses a compact, independently scrollable conversation panel,
-two level meters, and the Jevos heatmap. Use **Older messages** to page farther
-back and **Latest messages** to return to the current turns.
+**Chat → Sessions** contains the conversation, call controls, and audio
+meters. Use **Older messages** to page back and **Latest messages** to return
+to the current turns. **Jevos scores** opens the heatmap when scoring is enabled.
+
+## Hermes chat
+
+**Hermes → Hermes Chat** has one local text conversation. **Send** starts a single
+agent run and includes up to eight recent completed exchanges within a
+24,000-character history budget. The **Run activity** pane shows tool names,
+tool outcomes, and any progress commentary Hermes publishes. **Stop run**
+requests cancellation. The run remains pending until Hermes reports its outcome.
+
+On Windows, install the native Hermes Agent CLI at
+`%LOCALAPPDATA%\hermes\bin\hermes.exe` before running
+`.\scripts\start-hermes-local.ps1` to connect Hermes to the
+installed `lfm3-local` model at `http://127.0.0.1:18770/v1`. The launcher
+starts or reuses the loopback inference server and starts a dedicated Hermes
+gateway on port 8642. It keeps the profile and its generated gateway key in
+`var/hermes-local`, and the desktop uses that key at the default origin.
+Open **Hermes → Hermes Settings** and choose **Test connection**. The launcher
+profile enables web search and page extraction, browser automation, file
+operations, and persistent memory. The browser can use local Chromium.
+Memory writes are staged for approval in the dedicated Hermes profile.
+
+For a separately configured profile, select an approved provider and tools.
+Enable the [Hermes API server][hermes-api] with
+`API_SERVER_ENABLED=true`, bind it to `127.0.0.1`, set `API_SERVER_KEY` in its
+local environment, and start that profile's gateway. In the Voice Harness local
+`.env`, set `HERMES_API_KEY` to the same value. When the launcher profile is
+present, use a different loopback port for the separate profile. Save that
+origin in **Hermes → Hermes Settings**, then choose **Test connection**. **Send**
+authorizes the run and the use of its supplied chat context by the configured
+Hermes profile.
+
+Voice Harness saves prompts, replies, and run receipts in the ignored
+`var/hermes-chat.json` file. A private `var/hermes-run-receipt.json` records
+the current run ID so it can be recovered if the transcript save fails.
+The host and legacy desktop share one pending submission.
+Closing the window detaches monitoring. After
+reopening, use **Check run** or **Stop run** to reconnect to a pending run.
+If the run ID or outcome is unavailable, check Hermes before acknowledging the
+uncertain result. Voice Harness keeps the original prompt in history.
+
+The offline desktop fixture covers connection checks, tool events, plain-text
+replies, history continuation, and cancellation after window restart. Live
+operator acceptance uses an authorized Hermes profile and a public prompt.
+Confirm that tool activity appears, that the reply is still present after
+reopening, and that a second run reports cancellation after **Stop run**.
+
+[hermes-api]: https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server
 
 ## During a call
 
@@ -455,24 +503,55 @@ completions URL and type its model ID into **Model**.
 
 ## Monitor
 
-Click **Monitor** on the Voice Harness desktop, double-click **Start Monitor.bat**,
-or run `.\scripts\start.ps1 -Monitor`. The Trellis workspace opens in the
-default browser and connects to the running host under the same Windows
-account. To run the host without desktop windows, start
-`.\scripts\start.ps1 -Headless` in a separate terminal.
+Double-click **Start Voice Harness.bat** or **Start Monitor.bat**,
+or run `.\scripts\start.ps1 -Monitor`. The Trellis workspace opens in its own
+Windows window using embedded Qt WebEngine and connects to the running host
+under the same Windows account. On a new installation, run
+`.\scripts\setup-monitor.ps1` once with `uv` available. This creates
+`var/monitor-runtime` separately from the speech bundle. For an installed
+Python package, install `voice-harness[monitor]` and run
+`voice-harness-monitor --root <installation>` from that environment.
+To run the host without desktop windows, start
+`Start Monitor.bat` and click **Start harness** in the **Harness** panel.
+The panel shows startup, running mode, shutdown, and startup failures.
+If the host fails to connect within 30 seconds, Monitor stops that startup
+and enables **Start harness** again after its processes exit.
+**Stop harness** requests graceful shutdown and cancels active work.
+You can also run `.\scripts\start.ps1 -Headless` in a separate terminal.
+Explicit phone options on the Windows launcher start the host directly.
 Closing Monitor leaves the host, calls, and background work running.
-The existing Qt desktop still shuts down its embedded host when it closes.
+The host owns calls, transcripts, model work, and delivery recovery. In
+**Chat → Sessions**, use **Call**, **Stop**, and **I checked delivery**.
+Reopen Monitor to reconnect to a call in progress.
 Use `-Root <existing-installation>` when launching from a separate checkout
-against an existing host's state. `-ClassicMonitor` opens the Qt Monitor.
+against an existing host's state. Use the same `-Root` for Monitor setup and
+launch. `-ClassicMonitor` opens the classic view from the speech bundle.
+**Open playback receiver** still opens the separate phone receiver page in
+your browser when you choose it in Settings.
 See [ADR-029](adr/029-standalone-monitor.md) and
-[ADR-030](adr/030-trellis-workspace.md).
+[ADR-030](adr/030-trellis-workspace.md), and
+[ADR-031](adr/031-embedded-monitor-window.md).
 
-Use the toolbar to open a view. Drag a tab to dock, stack, or float it.
-Double-click a panel's tab bar to focus it, press **Esc** to step outward,
-or choose **Overview**. Views show fewer details as their visible size
-shrinks. Use **Focus view** on a compact view to expand it. The workspace
-saves its layout in `var/workspace-layout.json`. **Reset layout** restores
-the default arrangement.
+Choose **Dark** or **Light** in the top bar. Open the workspace menu there
+to launch any view, open **Overview**, or **Reset layout**. Overview returns
+to the full arrangement and lists open windows and groups you can jump to.
+Drag a tab to dock, stack, or float it. Double-click a panel's tab bar to
+focus it, or press **Esc** to step outward. Views show fewer details as
+their visible size shrinks. Use **Focus view** on a compact view to expand it.
+
+Choose **New group** from the workspace menu and give it a name. Drag an
+existing panel by its tab bar into the empty group. Drop later panels at an
+edge to split the space or on an inner tab bar to stack them. Resize and
+rearrange the group's panels independently. Use **Jump to group** to focus it,
+or drag its named header to a docking edge to move the whole group with its
+internal layout.
+To move a panel out, drag it to an outer panel or to the **Drop to move to the
+outer workspace** target at the top. **Ungroup** in Overview moves the group's
+layout back into the outer workspace. Moving a panel across the group boundary
+reopens its views in the destination, so save pending settings edits before
+moving it. The workspace saves layouts, groups,
+and theme in `var/workspace-layout.json`. **Reset layout** restores the
+default panels and clears groups while keeping the selected theme.
 
 **Nodes** shows the local host, Tailnet devices including offline
 peers, and approved workers. For each machine reporting measurements, yellow
@@ -615,7 +694,8 @@ completion**, then click **Save routing**.
 | A named worker | Use that worker for the selected model and device. An unreachable, busy, or incompatible worker reports a blocker. |
 | **Automatic** | Select an approved compatible node with capacity. Prefer a warm model, then compare available memory and measured probe latency. |
 
-Model and CPU or GPU choices come from the **SST**, **TTS**, and **Jevos** tabs.
+Model and CPU or GPU choices come from Monitor's **Voice → SST**, **Voice → TTS**,
+and **JevOS** panels.
 For a named worker, the corresponding tab shows its installed model and device
 combinations. **TTS** also shows the worker's voices, and **SST** allows a
 thread count for the chosen route. Each tab saves a separate model choice for
@@ -908,6 +988,12 @@ after checking the provider.
 
 ## TTS and voice cloning
 
+Open **Voice** in the Monitor menu for **SST**, **TTS**, and **Voice cloning**.
+The three panels can be docked and grouped like other Monitor windows. A
+running harness is required. Preview audio plays on the harness host's
+output. Import opens the Windows file picker and the host copies the selected
+files into its existing recording library.
+
 1. In **Voice cloning**, click **Import audio files…** and select WAV, MP3, FLAC,
    or Ogg recordings of the same speaker. The import copies them into the bundle's
    `samples/` directory. Identical files with the same name reuse the existing copy.
@@ -923,12 +1009,12 @@ after checking the provider.
 4. In **TTS**, choose a model and voice. English 18M REFL supports Alba, the
    original clone if present, and saved clones. English 7M REFL supports its
    own Alba voice. **Speak preview** synthesizes on the selected TTS route and
-   plays on the host with the chat speed and EQ settings. Unmute playback in
-   **Chat → Sessions** to hear it. **Save TTS settings**
-   saves the model, voice, temperature, and device for future calls. The tab shows
+   plays on the host with the saved speed and EQ settings. Playback mute is
+   controlled in **Chat → Sessions**. **Save TTS settings**
+   saves the model, voice, temperature, and device for future calls. The panel shows
    which choice is saved and flags unsaved changes.
 
-**Stop** cancels queued playback and encoding. An interrupted multi-file import
+**Cancel operation** cancels queued playback and encoding. An interrupted multi-file import
 keeps completed recordings and reports the count. Interrupted encoding leaves
 the last saved presets available and requires a new explicit submission.
 Back up `samples/` and `presets/` privately to preserve references and saved voices.
@@ -1046,7 +1132,8 @@ recovery, and explicit scoring inputs.
 Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
 synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
-browser adapter, its local access checks, settings forwarding, and restoring
+workspace adapter, its local access checks, one-use recording selections,
+headless lifecycle commands, settings forwarding, and restoring
 a saved layout while the host stays active. For installed-worker acceptance, use Monitor to check an
 approved worker's readings and activity with synthetic input. Close Monitor
 while the work runs, reopen it, and inspect the stages in the timeline.

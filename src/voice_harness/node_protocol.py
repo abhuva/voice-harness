@@ -2,10 +2,8 @@
 
 import ipaddress
 from http.client import HTTPConnection, HTTPException, HTTPResponse
-from io import BufferedReader, RawIOBase
 import json
 import re
-from select import select
 from socket import SHUT_RDWR
 from dataclasses import dataclass, asdict, field
 from threading import Event, Thread
@@ -14,6 +12,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from .contracts import VoiceError
+from .http_stream import CancellableResponseStream
 from .presets import SynthesisSettings
 
 
@@ -43,32 +42,6 @@ class WorkerTransportError(WorkerUnavailable):
 
 class WorkerBusy(WorkerUnavailable):
     pass
-
-
-class WorkerResponseStream(RawIOBase):
-    def __init__(self, wire, check):
-        super().__init__()
-        self.wire = wire.dup()
-        self.check = check
-
-    def makefile(self, _mode):
-        return BufferedReader(self)
-
-    def readable(self):
-        return True
-
-    def readinto(self, data):
-        while True:
-            self.check()
-            ready, _, _ = select((self.wire,), (), (), 0.05)
-            if ready:
-                self.check()
-                return self.wire.recv_into(data)
-
-    def close(self):
-        if not self.closed:
-            self.wire.close()
-        super().close()
 
 
 def retry_worker(action, stop, *, deadline=None, retry=(WorkerTransportError,), on_retry=None):
@@ -368,7 +341,8 @@ class NodeClient:
         data = json.dumps(payload).encode() if payload is not None else None
         check()
         connection = HTTPConnection(*self._address, timeout=max(0.001, min(1, end - monotonic())))
-        connection.response_class = lambda wire, **options: HTTPResponse(WorkerResponseStream(wire, check), **options)
+        connection.response_class = lambda wire, **options: HTTPResponse(
+            CancellableResponseStream(wire, check), **options)
         done = Event()
         watcher = None
         wire = None

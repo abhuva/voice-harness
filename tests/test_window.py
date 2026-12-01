@@ -1,8 +1,9 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 import time
 import unittest
@@ -17,6 +18,8 @@ from voice_harness.application import Application
 from voice_harness.contracts import Message, VoiceError
 from voice_harness.decisions import CAPABILITY, read_settings
 from voice_harness.harness import Harness, Outcome
+from voice_harness.hermes_run import HermesRun
+from voice_harness.monitor_voice import dispatch_voice, voice_snapshot
 from voice_harness.node_protocol import ModelChoice, ModelDefaults, NodeStatus, Offer, TtsChoice, TtsDefaults, TtsVoice
 from voice_harness.phone_audio import PhoneAudio
 from voice_harness.placement import Candidate, Peer
@@ -61,6 +64,16 @@ class WindowTests(unittest.TestCase):
         app.save_placement({**app.placement.routes, **routes})
         self.app.processEvents()
 
+    def voice(self, command, argument):
+        dispatch_voice(self.window.application, command, argument)
+
+    def save_sst(self, *, strict=False, route=None, choice=None, **changes):
+        config = asdict(replace(self.window.application.call_input, **changes))
+        self.voice("save_sst", {"target": route, "choice": choice, "call": config, "strict_memory": strict})
+
+    def tts_selection(self, **changes):
+        return {"target": None, "choice": asdict(replace(self.window.application.voice, **changes))}
+
     def test_small_display_caps_window_and_scrolls_the_whole_view(self):
         window = self.window
         scroll = window.content_scroll
@@ -89,7 +102,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(window.navigation.y(), navigation_y)
         self.assertTrue(window.navigation.groups.isVisible())
         self.assertTrue(window.navigation.subtabs.currentWidget().isVisible())
-        window.navigation.show_page(window.sst_page)
+        window.navigation.show_page(window.decision_controls)
         self.assertEqual(vertical.value(), 0)
 
     def test_chat_desktop_tab_groups(self):
@@ -97,17 +110,158 @@ class WindowTests(unittest.TestCase):
         nav = window.navigation
 
         self.assertEqual([nav.groups.tabText(i) for i in range(nav.groups.count())],
-                         ["Chat", "Voice", "Decision"])
+                         ["Chat", "Decision", "Hermes"])
         for index, names, page in (
             (0, ["Sessions", "Local Model", "Cloud Model"], window.chat_page),
-            (1, ["SST", "TTS", "Voice cloning"], window.sst_page),
-            (2, ["JevOS"], window.decision_controls),
+            (1, ["JevOS"], window.decision_controls),
+            (2, ["Chat", "Settings"], window.hermes),
         ):
             QTest.mouseClick(nav.groups, Qt.MouseButton.LeftButton, pos=nav.groups.tabRect(index).center())
             bar = nav.subtabs.currentWidget()
             self.assertEqual([bar.tabText(i) for i in range(bar.count())], names)
             self.assertIs(nav.current_page, page)
             self.assertTrue(page.isVisible())
+
+    def test_hermes_chat_monitors_and_recovers_a_run(self):
+        requests = []
+        completed = Event()
+        cancelled = Event()
+
+        class Hermes(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def respond(self, status, data, content_type="application/json"):
+                payload = json.dumps(data).encode() if isinstance(data, dict) else data
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self):
+                if self.path.endswith("/stop"):
+                    cancelled.set()
+                    self.respond(200, {"status": "stopping"})
+                    return
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((body, self.headers["Authorization"], self.headers["Idempotency-Key"]))
+                self.respond(202, {"run_id": f"run_{len(requests)}", "status": "started"})
+
+            def do_GET(self):
+                if self.path == "/v1/capabilities":
+                    self.respond(200, {"endpoints": {"runs": {}}})
+                elif self.path.endswith("/events"):
+                    self.respond(200, b'event: tool.started\ndata: {"tool":"web_search"}\n\n',
+                                 "text/event-stream")
+                else:
+                    run = self.path.rsplit("/", 1)[-1]
+                    state = "running"
+                    if run == "run_1" and completed.is_set():
+                        state = "completed"
+                    if run == "run_2" and cancelled.is_set():
+                        state = "cancelled"
+                    self.respond(200, {"run_id": run, "status": state, "output": "<b>Source</b>"})
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Hermes)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.settings.env_file.write_text("HERMES_API_KEY=fixture-key\n", encoding="utf-8")
+        chat = self.window.hermes
+        self.window.navigation.show_page(chat.settings_page)
+        chat.endpoint.setText(f"http://127.0.0.1:{server.server_port}")
+        chat.save_button.click()
+        chat.test_button.click()
+        self.wait_for(lambda: chat.settings_status.text() == "Connected to Hermes Runs API.")
+        self.window.navigation.show_page(chat)
+        chat.poll.setInterval(30)
+        chat.prompt.setText("Research example")
+        chat.send.click()
+        self.assertFalse(chat.send.isEnabled())
+        self.wait_for(lambda: "Started · web_search" in chat.activity.toPlainText())
+        self.assertEqual(requests[0][1], "Bearer fixture-key")
+        self.assertTrue(requests[0][2])
+        completed.set()
+        self.wait_for(lambda: chat.status.text() == "Hermes run completed.")
+        self.assertIn("<b>Source</b>", chat.history.toPlainText())
+        chat.prompt.setText("Follow up")
+        chat.send.click()
+        self.wait_for(lambda: chat.run_id == "run_2")
+        self.assertEqual(requests[1][0]["conversation_history"], [
+            {"role": "user", "content": "Research example"},
+            {"role": "assistant", "content": "<b>Source</b>"},
+        ])
+        self.close_window()
+        self.open_window()
+        chat = self.window.hermes
+        self.window.navigation.show_page(chat)
+        self.assertIn("Previous run needs checking", chat.status.text())
+        chat.poll.setInterval(30)
+        chat.stop.click()
+        self.wait_for(lambda: chat.status.text() == "Hermes run cancelled.")
+        self.assertEqual(len(requests), 2)
+        self.assertIn("System · Cancelled", chat.history.toPlainText())
+        self.assertNotIn("fixture-key", chat.path.read_text("utf-8"))
+
+    def test_hermes_local_key_is_scoped_to_the_launcher_origin(self):
+        chat = self.window.hermes
+        key_file = self.settings.local / "hermes-local" / "api.key"
+        key_file.parent.mkdir()
+        key_file.write_text("0" * 64, encoding="ascii")
+        self.settings.env_file.write_text("HERMES_API_KEY=fixture-key\n", encoding="utf-8")
+        self.assertEqual(chat.connection_key(), "0" * 64)
+        chat.origin = "http://127.0.0.1:12345"
+        self.assertEqual(chat.connection_key(), "fixture-key")
+
+    def test_hermes_recovers_admitted_receipt_and_coordinates_shared_turns(self):
+        primary = self.window.hermes.runtime
+        observer = HermesRun(self.settings)
+        self.addCleanup(observer.close)
+        with patch.object(primary, "connection_key", return_value="fixture-key"), \
+                patch.object(primary.api, "json") as submit, patch.object(primary, "attach"):
+            primary.send("First prompt")
+            with self.assertRaisesRegex(VoiceError, "previous Hermes run"):
+                observer.send("Concurrent prompt")
+            self.assertTrue(observer.acknowledge)
+            with self.assertRaisesRegex(VoiceError, "still accepting"):
+                observer.acknowledge_run()
+            with patch.object(primary, "persist", side_effect=VoiceError("Fixture transcript failure")):
+                submit.call_args.args[3](202, {"run_id": "run_fixture"})
+            self.assertNotIn("run_fixture", primary.path.read_text("utf-8"))
+            observer.close()
+            reopened = HermesRun(self.settings)
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.snapshot()["run_id"], "run_fixture")
+            reopened.finish("completed", "First answer")
+            primary.send("Second prompt")
+            self.assertEqual(submit.call_args.kwargs["body"]["conversation_history"], [
+                {"role": "user", "content": "First prompt"},
+                {"role": "assistant", "content": "First answer"},
+            ])
+            self.assertEqual([turn["prompt"] for turn in primary.turns], ["First prompt", "Second prompt"])
+
+    def test_hermes_retries_transient_status_errors_and_reattaches_closed_stream(self):
+        run = self.window.hermes.runtime
+        run.pending = {"run": "run_fixture"}
+        retired, active = object(), object()
+        run.stream, run.watched = active, run.run_id
+        run.stream_closed(retired)
+        self.assertIs(run.stream, active)
+        run.stream_closed(active)
+        self.assertIsNone(run.watched)
+        with patch.object(run, "connection_key", return_value="fixture-key"), \
+                patch.object(run.api, "events", return_value=None) as events:
+            run.attach()
+            events.assert_called_once()
+        for callback in (run.checked, run.cancelled):
+            for code in (0, 500, 503, 401, 403, 404):
+                run.poll.stop()
+                callback(code, {})
+                self.assertEqual(run.poll.isActive(), code in {0, 500, 503})
+                self.assertEqual(run.poll.interval(), 1500)
+        run.poll.stop()
 
     def test_compact_chat_fits_with_playback_open(self):
         window = self.window
@@ -160,7 +314,7 @@ class WindowTests(unittest.TestCase):
             self.assertTrue(working.is_set())
             self.assertEqual(self.window.progress.accessibleName(), "Listening")
             self.assertEqual(self.window.chat_view.entries["turn"][2].text(), "<b>plain</b>")
-            self.window.navigation.show_page(self.window.sst_page)
+            self.window.navigation.show_page(self.window.decision_controls)
             self.assertTrue(self.window.progress.isVisible())
             self.window.stop.click()
             self.assertIn("Stopping", self.window.status.text())
@@ -170,18 +324,14 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(self.window.start.isEnabled())
 
     def test_memory_guard_setting_applies_to_the_next_job(self):
-        self.assertFalse(self.window.strict_memory.isChecked())
-        self.window.navigation.show_page(self.window.sst_page)
-        self.assertTrue(self.window.strict_memory.isVisible())
-        self.window.strict_memory.setChecked(True)
-        self.window.save.click()
+        self.assertFalse(self.window.application.strict_memory)
+        self.save_sst(strict=True)
         self.assertTrue(self.settings.load_sst()[1])
         with patch("voice_harness.application.CallOperation", return_value=lambda *_: "Call ended."):
             self.window.start.click()
             self.assertIsNotNone(self.window.operation)
             self.assertTrue(self.window.operation.strict_memory)
             self.wait_for(lambda: self.window.operation is None)
-        self.assertTrue(self.window.strict_memory.isEnabled())
 
     def test_tts_tab_edits_an_office_only_voice_and_retains_the_local_selection(self):
         app = self.window.application
@@ -195,40 +345,34 @@ class WindowTests(unittest.TestCase):
         app.placement.peers[node] = Peer("Office PC", client, ("tts",))
         with patch.object(app.placement, "snapshot", return_value={node: Candidate("Office PC", status)}):
             self.save_routes(tts=node)
-            self.window.navigation.show_page(self.window.tts_page)
-            editor = self.window.routed_tts
-            self.assertIs(self.window.tts_page.currentWidget(), editor)
-            self.assertEqual(editor.form.voice.currentText(), "Office only")
-            self.assertEqual(editor.form.device.currentData(), "cuda")
-            editor.form.temperature.setValue(0.56)
-            with patch.object(app, "start_preview") as preview:
-                editor.preview.click()
+            route = voice_snapshot(app)["tts"]["route"]
+            self.assertEqual(route["voices"][0]["label"], "Office only")
+            self.assertEqual(route["voices"][0]["choice"]["offer"]["backend"], "cuda")
+            chosen = {"target": node, "choice": asdict(TtsChoice(installed, .56))}
+            with patch.object(app, "start_preview", return_value=True) as preview:
+                self.voice("preview_voice", {**chosen, "text": "Fixture preview"})
                 self.assertEqual(preview.call_args.args[0], TtsChoice(installed, 0.56))
-            editor.save.click()
+            self.voice("save_tts", chosen)
             self.assertEqual(self.settings.load_routed_tts(node), TtsChoice(installed, 0.56))
             with patch("voice_harness.application.CallOperation", return_value=lambda *_: "Done") as call:
                 self.window.start.click()
                 self.wait_for(lambda: self.window.operation is None)
                 self.assertEqual(call.call_args.kwargs["tts_preference"], TtsChoice(installed, 0.56))
-            editor.worker_settings.click()
-            self.assertEqual(editor.worker_form.settings(), defaults.choice)
             with patch.object(app, "_write_worker_tts", return_value="Saved.") as write:
-                editor.worker_form.temperature.setValue(0.45)
-                editor.worker_save.click()
+                self.voice("save_worker_tts", {"target": node, "revision": 3,
+                                               "choice": asdict(TtsChoice(installed, .45))})
                 self.wait_for(lambda: self.window.operation is None)
                 self.assertEqual(write.call_args.args[1:3], (3, TtsChoice(installed, 0.45)))
             newer = TtsDefaults(4, TtsChoice(installed, 0.45))
             client.status = lambda: replace(status, tts_defaults=newer)
-            editor.worker_reload.click()
+            self.voice("read_worker_tts", {"target": node})
             self.wait_for(lambda: self.window.operation is None)
-            self.assertEqual(editor.worker_revision, 4)
-            self.assertEqual(editor.worker_form.settings(), newer.choice)
-            editor.follow.setChecked(True)
-            editor.save.click()
+            self.assertEqual(voice_snapshot(app)["tts"]["route"]["defaults"], asdict(newer))
+            self.voice("save_tts", {"target": node, "choice": WORKER_DEFAULT})
             self.assertEqual(self.settings.load_routed_tts(node), WORKER_DEFAULT)
             self.save_routes(tts="local")
-            self.assertIs(self.window.tts_page.currentWidget(), self.window.tts)
-            self.assertEqual(self.window.tts.voice.currentData(), "alba")
+            self.assertIsNone(voice_snapshot(app)["tts"]["route"])
+            self.assertEqual(voice_snapshot(app)["tts"]["saved"]["preset"], "alba")
 
     def test_routed_sst_and_jevos_preserve_local_settings_and_independent_enablement(self):
         app = self.window.application
@@ -243,15 +387,10 @@ class WindowTests(unittest.TestCase):
         app.placement.peers[node] = Peer("Office PC", client, ("stt", "decision"))
         with patch.object(app.placement, "snapshot", return_value={node: Candidate("Office PC", status, client)}):
             self.save_routes(stt=node, decision=node)
-            self.window.navigation.show_page(self.window.sst_page)
-            sst = self.window.routed_sst
-            self.assertTrue(sst.isVisible())
-            self.assertFalse(self.window.dictation.model.isVisible())
-            self.assertEqual(sst.form.settings(), recognition)
-            sst.form.threads.setValue(7)
-            self.window.dictation.threshold.setValue(-44)
-            self.window.save.click()
+            routed = voice_snapshot(app)["sst"]["route"]
+            self.assertEqual(routed["offers"], (asdict(recognition.offer),))
             manual = replace(recognition, threads=7)
+            self.save_sst(route=node, choice=asdict(manual), threshold=-44)
             self.assertEqual(self.settings.load_routed_sst()[node], manual)
             preserved, _ = self.settings.load_sst()
             self.assertEqual((preserved.model, preserved.threads, preserved.threshold), ("multilingual", 4, -44))
@@ -260,12 +399,11 @@ class WindowTests(unittest.TestCase):
                 self.wait_for(lambda: self.window.operation is None)
                 self.assertEqual(factory.call_args.kwargs["sst_preference"], manual)
                 self.assertEqual(factory.call_args.args[1].stt_backend, "vulkan")
-            sst.open_worker.click()
-            sst.worker_form.threads.setValue(8)
             with patch.object(app, "_worker_model_settings", return_value="Saved.") as write:
-                sst.save.click()
+                worker_choice = replace(recognition, threads=8)
+                self.voice("save_worker_sst", {"target": node, "revision": 2, "choice": asdict(worker_choice)})
                 self.wait_for(lambda: self.window.operation is None)
-                self.assertEqual(write.call_args.args[:4], ("stt", sst.view, 2, replace(recognition, threads=8)))
+                self.assertEqual(write.call_args.args[:4], ("stt", app.routed_model("stt"), 2, worker_choice))
 
             controls, jevos = self.window.decision_controls, self.window.routed_jevos
             self.window.navigation.show_page(controls)
@@ -286,9 +424,8 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(read_settings(app.decision_path, self.settings.assets).routed[node], WORKER_DEFAULT)
             self.save_routes(stt="local", decision="local")
             self.assertTrue(controls.backend.isVisible())
-            self.window.navigation.show_page(self.window.sst_page)
-            self.assertTrue(self.window.dictation.model.isVisible())
-            self.assertEqual(self.window.dictation.model.currentData(), "multilingual")
+            self.assertIsNone(voice_snapshot(app)["sst"]["route"])
+            self.assertEqual(voice_snapshot(app)["sst"]["saved"]["model"], "multilingual")
 
     def test_cloud_tab_saves_profile_and_next_call_uses_session_selection(self):
         from voice_harness.session_view import ConfigureSession
@@ -450,117 +587,75 @@ class WindowTests(unittest.TestCase):
         self.assertIn("Choose another output", next_call.events[-1]["text"])
 
     def test_sst_residency_toggle_saves_and_applies_to_next_call(self):
-        self.window.navigation.show_page(self.window.sst_page)
-        controls = self.window.dictation
-        self.assertTrue(controls.stt_on_demand.isChecked())
-        self.assertTrue(controls.stt_idle.isEnabled())
-        controls.stt_idle.setValue(42)
-        controls.stt_on_demand.setChecked(False)
-        self.assertFalse(controls.stt_idle.isEnabled())
-        with patch.object(self.window.application.harness.models, "set_recognition_idle") as apply_idle:
-            self.window.save.click()
+        app = self.window.application
+        self.assertTrue(app.call_input.stt_on_demand)
+        with patch.object(app.harness.models, "set_recognition_idle") as apply_idle:
+            self.save_sst(stt_on_demand=False, stt_idle=42)
             apply_idle.assert_called_once_with(None)
         saved, _ = self.settings.load_sst()
         self.assertFalse(saved.stt_on_demand)
         self.assertEqual(saved.stt_idle, 42)
 
         with patch("voice_harness.application.CallOperation", return_value=lambda *_: "Call ended.") as call:
-            self.window.start.click()
-            self.assertFalse(call.call_args.args[1].stt_on_demand)
-            self.assertFalse(self.window.operation.recognition_on_demand)
-            self.assertIn("resident STT", self.window.operation.profile.basis)
-            self.wait_for(lambda: self.window.operation is None)
-            controls.stt_on_demand.setChecked(True)
-            self.assertTrue(controls.stt_idle.isEnabled())
-            self.assertEqual(controls.stt_idle.value(), 42)
-            self.assertIn("Unsaved SST changes", self.window.sst_status.text())
-            self.window.start.click()
-            self.assertFalse(call.call_args.args[1].stt_on_demand)
-            self.wait_for(lambda: self.window.operation is None)
-            self.window.save.click()
-            self.window.start.click()
-            self.assertTrue(call.call_args.args[1].stt_on_demand)
-            self.assertTrue(self.window.operation.recognition_on_demand)
-            self.assertIn("on-demand STT", self.window.operation.profile.basis)
-            self.wait_for(lambda: self.window.operation is None)
+            for on_demand in (False, True):
+                self.save_sst(stt_on_demand=on_demand)
+                self.window.start.click()
+                self.assertEqual(call.call_args.args[1].stt_on_demand, on_demand)
+                self.assertEqual(self.window.operation.recognition_on_demand, on_demand)
+                self.assertIn("on-demand STT" if on_demand else "resident STT", self.window.operation.profile.basis)
+                self.wait_for(lambda: self.window.operation is None)
 
     def test_fluid_device_choice_persists_and_selects_the_next_call(self):
-        controls = self.window.dictation
-        self.assertFalse(controls.stt_backend.isEnabled())
-        controls.model.setCurrentIndex(controls.model.findData("fluid-speech-pro"))
-        self.assertTrue(controls.stt_backend.isEnabled())
-        self.assertEqual(controls.stt_backend.currentData(), "cpu")
-        controls.stt_backend.setCurrentIndex(controls.stt_backend.findData("vulkan"))
-        self.window.save.click()
-        self.assertEqual(self.settings.load_sst()[0].stt_backend, "vulkan")
         with patch("voice_harness.application.CallOperation", return_value=lambda *_: "Call ended.") as call:
-            self.window.start.click()
-            self.assertEqual(call.call_args.args[1].stt_backend, "vulkan")
-            self.assertEqual(self.window.operation.models[0].configuration[-1], "vulkan")
-            self.wait_for(lambda: self.window.operation is None)
-            controls.stt_backend.setCurrentIndex(controls.stt_backend.findData("cpu"))
-            self.window.save.click()
-            self.window.start.click()
-            self.assertEqual(call.call_args.args[1].stt_backend, "cpu")
-            self.assertEqual(self.window.operation.models[0].configuration[-1], "cpu")
-            self.wait_for(lambda: self.window.operation is None)
-        controls.model.setCurrentIndex(controls.model.findData("german"))
-        self.assertFalse(controls.stt_backend.isEnabled())
-        self.assertEqual(controls.settings().stt_backend, "cpu")
+            for backend in ("vulkan", "cpu"):
+                self.save_sst(model="fluid-speech-pro", stt_backend=backend)
+                self.assertEqual(self.settings.load_sst()[0].stt_backend, backend)
+                self.window.start.click()
+                self.assertEqual(call.call_args.args[1].stt_backend, backend)
+                self.assertEqual(self.window.operation.models[0].configuration[-1], backend)
+                self.wait_for(lambda: self.window.operation is None)
+        with self.assertRaises(VoiceError):
+            self.save_sst(model="german", stt_backend="vulkan")
 
     def test_tts_device_applies_to_preview_and_saved_call_voice(self):
-        self.assertEqual(self.window.tts.backend.currentData(), "cpu")
-        self.window.tts.backend.setCurrentIndex(self.window.tts.backend.findData("cuda"))
-        self.assertIn("Unsaved TTS changes", self.window.tts.active.text())
-        self.assertIn("CPU", self.window.tts.active.text())
+        chosen = self.tts_selection(backend="cuda")
+        self.assertEqual(self.window.application.voice.backend, "cpu")
         with patch("voice_harness.application.preview_voice", return_value="Fixture preview.") as preview:
-            self.window.start_preview()
+            self.voice("preview_voice", {**chosen, "text": "Fixture preview"})
             self.wait_for(lambda: self.window.operation is None)
             self.assertEqual(preview.call_args.args[1].backend, "cuda")
             self.assertIs(preview.call_args.args[0], self.settings.synthesis)
-
+        with patch.object(self.settings, "save_tts", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.voice("save_tts", chosen)
+        self.assertEqual(self.window.application.voice.backend, "cpu")
+        self.voice("save_tts", chosen)
+        self.close_window()
+        self.open_window()
         with patch("voice_harness.application.CallOperation", return_value=lambda *_: "Call ended.") as call:
-            self.window.save.click()
-            self.assertEqual(self.settings.load_tts().backend, "cpu")
-            with patch.object(self.settings, "save_tts", side_effect=OSError):
-                self.window.tts.save.click()
-            self.assertIn("Could not save TTS settings", self.window.status.text())
-            self.window.start.click()
-            self.assertEqual(call.call_args.args[2].backend, "cpu")
-            self.wait_for(lambda: self.window.operation is None)
-            self.window.tts.save.click()
-            self.assertEqual(self.settings.load_tts().backend, "cuda")
-            self.assertIn("GPU (CUDA)", self.window.tts.active.text())
-            self.assertNotIn("Unsaved", self.window.tts.active.text())
-            self.window.close()
-            self.window = Window(Application(self.settings, Harness(State(self.settings.local))))
             self.window.start.click()
             self.assertEqual(call.call_args.args[2].backend, "cuda")
             self.assertEqual(self.window.operation.models[-1].configuration[-1], "cuda")
             self.wait_for(lambda: self.window.operation is None)
-        self.window.tts.backend.setCurrentIndex(self.window.tts.backend.findData("cpu"))
-        self.window.tts.save.click()
+        self.voice("save_tts", self.tts_selection(backend="cpu"))
         self.assertEqual(self.settings.load_tts().backend, "cpu")
 
     def test_playback_and_model_tabs_save_independent_changes(self):
         self.window.playback.speed.setValue(112)
         self.window.playback.mute.setChecked(True)
-        self.window.dictation.threads.setValue(2)
-        self.window.tts.backend.setCurrentIndex(self.window.tts.backend.findData("cuda"))
-        self.window.tts.save.click()
+        self.voice("save_tts", self.tts_selection(backend="cuda"))
         self.assertFalse(self.settings.load_output().muted)
         self.assertEqual(self.settings.load_sst()[0].threads, 4)
-        self.window.save.click()
+        self.save_sst(threads=2)
         self.assertEqual(self.settings.load_sst()[0].threads, 2)
         self.assertFalse(self.settings.load_output().muted)
         self.window.playback.save.click()
-        self.assertEqual(self.settings.load_tts().backend, "cuda")
-        self.window.close()
-        self.window = Window(Application(self.settings, Harness(State(self.settings.local))))
+        self.close_window()
+        self.open_window()
         self.assertTrue(self.window.playback.mute.isChecked())
         self.assertEqual(self.window.playback.speed.value(), 112)
-        self.assertEqual(self.window.dictation.threads.value(), 2)
-        self.assertEqual(self.window.tts.backend.currentData(), "cuda")
+        self.assertEqual(self.window.application.call_input.threads, 2)
+        self.assertEqual(self.window.application.voice.backend, "cuda")
 
     def test_save_disables_jevos_during_a_call_and_across_restart(self):
         controls = self.window.decision_controls
@@ -667,7 +762,7 @@ class WindowTests(unittest.TestCase):
             return Outcome("Voice preset saved.")
 
         with patch("voice_harness.application.build_preset", side_effect=clone):
-            self.window.cloning.clone_requested.emit(Recipe("Fixture", ("a.wav", "b.wav")))
+            self.voice("clone_voice", asdict(Recipe("Fixture", ("a.wav", "b.wav"))))
             try:
                 self.assertTrue(self.window.progress.isVisible())
                 self.assertFalse(self.window.start.isEnabled())
@@ -678,21 +773,21 @@ class WindowTests(unittest.TestCase):
                 release.set()
             self.wait_for(lambda: self.window.operation is None)
 
-        self.assertEqual(self.window.tts.settings().preset, ident)
+        voice = voice_snapshot(self.window.application)
+        self.assertIn(ident, voice["tts"]["voices"]["18m"])
+        self.assertEqual(voice["operation"]["cloned"], ident)
         self.assertEqual(self.window.application.voice.preset, "alba")
-        self.window.navigation.show_page(self.window.tts_page)
-        self.window.tts.save.click()
+        self.voice("save_tts", self.tts_selection(preset=ident))
         self.assertEqual(self.settings.load_tts().preset, ident)
-        self.window.tts.model.setCurrentIndex(self.window.tts.model.findData("7m"))
-        self.assertEqual(self.window.tts.voice.count(), 1)
-        self.assertEqual(self.window.tts.settings().preset, "alba")
+        self.assertEqual(tuple(voice["tts"]["voices"]["7m"]), ("alba",))
 
         def preview(_directory, playback, _text, worker, stop):
             self.assertEqual(playback.model, "7m")
             return "Voice preview finished."
 
         with patch("voice_harness.application.preview_voice", side_effect=preview) as run:
-            self.window.tts.preview.click()
+            self.voice("preview_voice", {**self.tts_selection(model="7m", preset="alba"),
+                                         "text": "Fixture preview"})
             self.wait_for(lambda: self.window.operation is None)
             run.assert_called_once()
         self.assertEqual(self.window.status.text(), "Voice preview finished.")

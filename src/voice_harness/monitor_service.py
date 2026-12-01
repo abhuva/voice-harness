@@ -7,7 +7,11 @@ from time import monotonic, time
 from urllib.parse import urlsplit
 
 from .contracts import VoiceError
+from .hermes_run import HermesRun
 from .monitor_inventory import TailnetInventory
+from .monitor_ipc import OPERATOR_COMMANDS, VOICE_COMMANDS
+from .monitor_operator import OperatorService
+from .monitor_voice import dispatch_voice, voice_snapshot
 from .node_protocol import CAPABILITIES
 from .placement import LOCAL
 
@@ -16,9 +20,11 @@ TELEMETRY_STALE_SECONDS = 30
 
 
 class MonitorService:
-    def __init__(self, application, origin=None):
+    def __init__(self, application, origin=None, *, headless=False):
         self.application = application
         self.origin = origin
+        self.headless = headless
+        self.operator = OperatorService(application, HermesRun(application.settings))
         self.inventory = TailnetInventory()
         self.workers = {}
         self.next_presence = 0
@@ -77,7 +83,12 @@ class MonitorService:
         }
         self.snapshot = {"at": now, "nodes": nodes, "routing": routing, "phone": self._phone(),
                          "presence": available, "inventory_error": self.inventory.error,
-                         "activity": activity, "diagnostics": self._diagnostics(snapshot)}
+                         "activity": activity, "diagnostics": self._diagnostics(snapshot),
+                         "host": self.host_status(), "voice": voice_snapshot(app)}
+
+    def host_status(self):
+        return {"state": "stopping" if self.application.closing else "running",
+                "mode": "headless" if self.headless else "desktop", "phone": bool(self.origin)}
 
     def _nodes(self, available, peers, inventory, workers, local_sample, now):
         peers = peers or ((True, {"HostName": gethostname()}),)
@@ -184,6 +195,25 @@ class MonitorService:
 
     def dispatch(self, command, argument):
         if command == "snapshot":
+            if self.snapshot is not None:
+                self.snapshot["host"] = self.host_status()
+                self.snapshot["voice"]["operation"] = self.application.operation_status
+            return self.snapshot
+        if command == "operator_state":
+            return self.operator.snapshot()
+        if command in OPERATOR_COMMANDS:
+            return self.operator.dispatch(command, argument)
+        if command == "host_status":
+            return self.host_status()
+        if command == "stop_host":
+            if not self.headless:
+                raise VoiceError("Close the old Voice Harness desktop before starting a headless host.")
+            self.application.close()
+            return self.host_status()
+        if command in VOICE_COMMANDS:
+            dispatch_voice(self.application, command, argument)
+            if self.snapshot is not None:
+                self.snapshot["voice"] = voice_snapshot(self.application)
             return self.snapshot
         if command == "save_routing":
             if (not isinstance(argument, dict) or set(argument) != set(CAPABILITIES)
@@ -202,4 +232,5 @@ class MonitorService:
         return self.snapshot
 
     def close(self):
+        self.operator.close()
         self.inventory.close()

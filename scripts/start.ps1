@@ -15,6 +15,27 @@ $ErrorActionPreference = 'Stop'
 $code = Split-Path -Parent $PSScriptRoot
 if (!$Root) { $Root = $code }
 $root = (Resolve-Path -LiteralPath $Root).Path
+$explicitPhone = $Phone -or (!$PSBoundParameters.ContainsKey('Phone') -and (
+    $PSBoundParameters.ContainsKey('PhonePort') -or $PSBoundParameters.ContainsKey('PhoneOrigin') -or
+    $PSBoundParameters.ContainsKey('PhoneIceAddress')))
+if (!$ClassicMonitor -and !$explicitPhone -and ($Monitor -or !$Headless)) {
+    $monitorPython = Join-Path $root 'var/monitor-runtime/Scripts/pythonw.exe'
+    if (!(Test-Path -LiteralPath $monitorPython -PathType Leaf)) {
+        throw 'Run scripts/setup-monitor.ps1 to install the Monitor window.'
+    }
+    $launch = New-Object System.Diagnostics.ProcessStartInfo
+    $launch.FileName = $monitorPython
+    $launch.UseShellExecute = $false
+    $launch.CreateNoWindow = $true
+    $launch.EnvironmentVariables.Remove('VOICE_HARNESS_TAILNET_TOKEN')
+    $bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('voice_harness.workspace_app', run_name='__main__')"
+    $launch.Arguments = '-c "{0}" "{1}" --root "{2}"' -f $bootstrap, (Join-Path $code 'src'), (Join-Path $root '.')
+    if ($Assets) { $launch.Arguments += ' --assets "{0}"' -f (Join-Path (Resolve-Path -LiteralPath $Assets).Path '.') }
+    $process = [System.Diagnostics.Process]::Start($launch)
+    if (!$process) { throw 'Voice Harness Monitor did not start.' }
+    $process.Dispose()
+    return
+}
 if (!$Assets) {
     $Assets = Join-Path $root 'var'
     if (!(Test-Path -LiteralPath (Join-Path $Assets 'voice/runtime/python.exe'))) {
@@ -26,8 +47,8 @@ $python = Join-Path $Assets 'voice/runtime/python.exe'
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
     throw 'Restore the Windows voice bundle or supply its directory with -Assets.'
 }
-if ($Monitor -or $ClassicMonitor) {
-    $module = if ($ClassicMonitor) { 'voice_harness.monitor_app' } else { 'voice_harness.workspace_app' }
+if ($ClassicMonitor) {
+    $module = 'voice_harness.monitor_app'
     $bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module(sys.argv.pop(1), run_name='__main__')"
     & $python -c $bootstrap (Join-Path $code 'src') $module --root $root
     if ($LASTEXITCODE) { throw 'Voice Harness Monitor did not start or close normally.' }
@@ -40,6 +61,7 @@ if (!$PSBoundParameters.ContainsKey('Phone') -and (Test-Path -LiteralPath $phone
     if (!$PSBoundParameters.ContainsKey('PhoneOrigin')) { $PhoneOrigin = $localPhone.origin }
     if (!$PSBoundParameters.ContainsKey('PhoneIceAddress')) { $PhoneIceAddress = $localPhone.iceAddress }
 }
+if ($explicitPhone) { $Phone = $true }
 $bootstrap = "import runpy, sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]; phone_path = sys.argv.pop(1); sys.path[:0] = [phone_path] if '--phone' in sys.argv else []; runpy.run_module('voice_harness', run_name='__main__')"
 $appArgs = @('--root', $root, '--assets', $Assets)
 if ($Phone) {

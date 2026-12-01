@@ -34,5 +34,9 @@ reviewed: 2026-11-26
 | [ADR-023 Long-context completion with a managed Strata backend](023-context-and-strata.md) | Accepted |
 | [ADR-024 Host-owned SQLite chat sessions](024-sqlite-chat-sessions.md) | Accepted |
 | [ADR-025 Authorize browser clients with Tailscale Serve identity](025-phone-serve-identity.md) | Accepted |
+| [ADR-026 Local Hermes chat runs](026-hermes-chat-runs.md) | Accepted |
 | [ADR-029 Standalone Monitor client](029-standalone-monitor.md) | Accepted |
 | [ADR-030 Trellis workspace](030-trellis-workspace.md) | Accepted |
+| [ADR-031 Embed the Monitor workspace in a Windows window](031-embedded-monitor-window.md) | Accepted |
+| [ADR-032 Manage the headless host and voice settings from Monitor](032-monitor-voice-and-lifecycle.md) | Accepted |
+| [ADR-033 Move the remaining desktop workflows to Trellis](033-trellis-operator-workspace.md) | Accepted |

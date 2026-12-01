@@ -7,6 +7,36 @@ export function element(tag, className = "", text) {
   return node;
 }
 
+export function setText(node, value) {
+  const text = String(value ?? "");
+  if (node.textContent !== text) node.textContent = text;
+}
+
+export function setHidden(node, hidden) {
+  if (node.hidden !== hidden) node.hidden = hidden;
+}
+
+export function reconcile(parent, items, nodes, keyOf, create, update) {
+  const keys = items.map(keyOf);
+  const wanted = new Set(keys);
+  for (const [key, node] of nodes) {
+    if (!wanted.has(key)) {
+      node.remove();
+      nodes.delete(key);
+    }
+  }
+  for (const [index, item] of items.entries()) {
+    const key = keys[index];
+    let node = nodes.get(key);
+    if (!node) {
+      node = create(item);
+      nodes.set(key, node);
+    }
+    update(node, item);
+    if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] ?? null);
+  }
+}
+
 export const percent = value => value == null ? "—" : `${Number(value).toFixed(1)}%`;
 export const memory = bytes => bytes == null ? "—" : `${Math.round(bytes / 2 ** 20).toLocaleString()} MiB`;
 export const seconds = (value, places = 2) => value == null ? "—" : `${value.toFixed(places)} s`;
@@ -48,17 +78,29 @@ export function table(headings, rows) {
   return result;
 }
 
+const summaries = new WeakMap();
+
 export function summary(root, title, rows) {
-  const heading = element("strong", "summary-title", title);
-  const lines = rows.map(([label, value]) => {
+  let state = summaries.get(root);
+  if (!state) {
+    const heading = element("strong", "summary-title");
+    const list = element("div");
+    root.append(heading, list);
+    state = { heading, list, rows: new Map() };
+    summaries.set(root, state);
+  }
+  setText(state.heading, title);
+  reconcile(state.list, rows, state.rows, ([label]) => label, () => {
     const row = element("div", "summary-row");
-    row.append(element("span", "", label), element("strong", "", value));
+    row.append(element("span"), element("strong"));
     return row;
+  }, (row, [label, value]) => {
+    setText(row.firstChild, label);
+    setText(row.lastChild, value);
   });
-  root.replaceChildren(heading, ...lines);
 }
 
-export function viewType(spec, store) {
+export function viewType(spec, store, selectInputs) {
   return {
     title: spec.title,
     singleton: true,
@@ -67,6 +109,11 @@ export function viewType(spec, store) {
     mount(root, view) {
       const full = element("section", "view-body");
       const compact = element("section", "view-compact");
+      const contents = element("div");
+      const focus = element("button", "quiet focus-view", "Focus view");
+      const icon = element("span", "panel-icon", spec.icon);
+      focus.addEventListener("click", () => view.workspace.navigation.toggle(view.panelId));
+      compact.append(contents, focus, icon);
       root.classList.add("monitor-view");
       root.append(full, compact);
       const updateFull = spec.mount(full, store);
@@ -77,33 +124,31 @@ export function viewType(spec, store) {
         const next = width < 160 || height < 65 ? "icon" :
           width < (spec.fullWidth ?? 430) || height < (spec.fullHeight ?? 225) ? "compact" : "full";
         const visible = view.visible && !document.hidden;
-        if (state === latest && level === next && hidden === !visible) return;
+        const inputs = selectInputs(state);
+        if (latest && inputs.every((value, index) => value === latest[index]) && level === next && hidden === !visible)
+          return;
         level = next;
         hidden = !visible;
-        latest = state;
+        latest = inputs;
         const snapshot = state.snapshot;
-        const indication = snapshot ? spec.indicator(snapshot) : "";
+        const indication = snapshot || spec.offline ? spec.indicator(snapshot, state) : "";
         const badge = indication || null;
         if (view.badge !== badge) view.setBadge(badge);
         if (!visible) return;
-        full.hidden = level !== "full";
-        compact.hidden = level === "full";
-        root.dataset.detail = level;
-        if (!snapshot) {
-          if (level !== "full") summary(compact, spec.title, [["Host", "Waiting for data"]]);
-          return;
-        }
-        if (level === "full") updateFull(snapshot, state);
+        setHidden(full, level !== "full");
+        setHidden(compact, level === "full");
+        setHidden(contents, level !== "compact");
+        setHidden(focus, level !== "compact");
+        setHidden(icon, level !== "icon");
+        if (root.dataset.detail !== level) root.dataset.detail = level;
+        if (level === "full" && (snapshot || spec.offline)) updateFull(snapshot, state);
         else if (level === "compact") {
-          spec.compact(compact, snapshot);
-          const focus = element("button", "quiet focus-view", "Focus view");
-          focus.addEventListener("click", () => view.workspace.navigation.toggle(view.panelId));
-          compact.append(focus);
+          if (snapshot || spec.offline) spec.compact(contents, snapshot, state);
+          else summary(contents, spec.title, [["Host", "Waiting for data"]]);
         }
-        else {
-          const icon = element("span", "panel-icon", spec.icon);
-          icon.title = indication ? `${spec.title} · ${indication}` : spec.title;
-          compact.replaceChildren(icon);
+        else if (level === "icon") {
+          const title = indication ? `${spec.title} · ${indication}` : spec.title;
+          if (icon.title !== title) icon.title = title;
         }
       }
       const update = () => presentation(store.state);

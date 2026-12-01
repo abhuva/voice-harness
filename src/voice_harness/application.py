@@ -105,6 +105,12 @@ class Application:
         self._lock = RLock()
         self.active = None
         self.closing = False
+        self.operation_status = {}
+        self.worker_voice_defaults = {}
+        self.session_live = {}
+        self.completion_live = {}
+        self.completion_recent = ()
+        self.mic_levels = self.speaker_levels = (None, None)
         self.kindroid_cooldown = {}
         self.gateway = None
         self.library = VoiceLibrary(settings.pocket)
@@ -143,6 +149,57 @@ class Application:
             self.phone_output, self.phone_output_error = "phone", str(exc)
 
     def _publish(self, kind, *values):
+        if kind == "started":
+            job, stage = values
+            self.operation_status = {"id": job.id, "label": job.label, "stage": stage, "busy": True}
+            self.session_live = {}
+            self.mic_levels = self.speaker_levels = (None, None)
+            if job.label == COMPLETION_LABEL:
+                self.completion_live = {"id": job.id, "prompt": self.active.operation.request.prompt,
+                                        "model": self.active.operation.offer.model, "status": stage}
+        elif kind == "stage":
+            self.operation_status = {**self.operation_status, "stage": values[0], "progress": None}
+        elif kind == "stopping":
+            self.operation_status = {**self.operation_status, "stage": values[0]}
+        elif kind == "progress":
+            self.operation_status = {**self.operation_status, "progress": values}
+        elif kind in ("imported", "cloned"):
+            self.operation_status = {**self.operation_status, kind: values[0]}
+        elif kind == "worker_tts_settings":
+            target, defaults = values
+            self.worker_voice_defaults = {**self.worker_voice_defaults, ("tts", target): defaults}
+        elif kind == "worker_model_settings" and values[0] in ("stt", "decision"):
+            model, target, defaults = values
+            self.worker_voice_defaults = {**self.worker_voice_defaults, (model, target): defaults}
+        elif kind == "session_message":
+            ident, message = values
+            self.session_live = {**self.session_live, message.id: (ident, message)}
+            if len(self.session_live) > 12:
+                self.session_live = dict(list(self.session_live.items())[-12:])
+        elif kind == "mic_level":
+            self.mic_levels = values
+        elif kind == "speaker_level":
+            self.speaker_levels = values
+        elif kind == "route":
+            self.operation_status = {**self.operation_status, "route": values[0]}
+        elif kind == "completion_finished" and self.completion_live:
+            _, status, result = values
+            self.completion_live = {**self.completion_live, "status": status, "complete": True,
+                                    "text": result.text if result is not None else self.completion_live.get("text", "")}
+            entry = {key: self.completion_live.get(key, "") for key in ("id", "model", "prompt", "text", "status")}
+            entry["prompt"] = entry["prompt"][-16000:]
+            entry["text"] = entry["text"][-16000:]
+            self.completion_recent = (*self.completion_recent[-7:], entry)
+        elif kind.startswith("completion_") and self.completion_live:
+            field = kind.removeprefix("completion_")
+            value = values[0]
+            if field in ("text", "thinking"):
+                value = (self.completion_live.get(field, "") + value)[-512 * 1024:]
+            self.completion_live = {**self.completion_live, field: value}
+        elif kind == "finished":
+            self.operation_status = {**self.operation_status, "stage": values[0], "busy": False}
+        elif kind == "status" and self.active is None:
+            self.operation_status = {"stage": values[0], "busy": False}
         try:
             self.notify(kind, *values)
         except Exception:
@@ -438,6 +495,8 @@ class Application:
     def clear_completion(self):
         with self._lock:
             self.completion_conversation.clear()
+            self.completion_live = {}
+            self.completion_recent = ()
             self.stop_completion()
 
     def _refuse(self, message, phone=None):
@@ -540,11 +599,14 @@ class Application:
                 return
             self._publish(kind, *values)
 
-    def stop(self, phone=None):
+    def stop(self, phone=None, *, expected_job=None):
         with self._lock:
-            if self.active is not None and (phone is None or self.active.phone is phone):
+            if (self.active is not None and (phone is None or self.active.phone is phone)
+                    and (expected_job is None or self.active.job.id == expected_job)):
                 self.harness.cancel(self.active.job)
                 self._publish("stopping", "Stopping · waiting for the current operation")
+                return True
+            return False
 
     def close(self):
         with self._lock:
