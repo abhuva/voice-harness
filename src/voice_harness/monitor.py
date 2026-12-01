@@ -28,6 +28,8 @@ class Monitor:
         models = self.harness.models.observations()
         sample = self.readings.poll(models)
         hardware, usage, resources = sample or (("Reading CPU, GPU and memory…",), {}, None)
+        if self.readings.last_error:
+            hardware = (self.readings.last_error, *hardware) if sample else (self.readings.last_error,)
         modules, turns = self.harness.telemetry.snapshot()
         load, released = self.harness.models.recognition_relief()
         try:

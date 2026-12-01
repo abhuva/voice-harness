@@ -133,7 +133,11 @@ class HardwareSampler:
         def memory(number):
             return "—" if number is None else f"{number / 2**20:,.0f} MiB"
 
-        devices = gpu_readings() or self.gpu_counters.adapters
+        devices = gpu_readings()
+        if not devices:
+            devices = self.gpu_counters.adapters
+            if self.gpu_counters.adapters_stale:
+                devices = [dict(device, stale=True) for device in devices]
         summary = (
             f"{self.name} · {cores} logical CPUs · {percent(host_pct)} total, {percent(process_pct)} Python process",
             f"{memory(available_memory())} RAM available · {memory(working_set())} app working set",
@@ -180,6 +184,7 @@ class HardwareReadings:
         self.lock = Lock()
         self.pending = None
         self.latest = None
+        self.last_error = ""
         self.next_sample = 0
         self.closed = False
 
@@ -189,7 +194,9 @@ class HardwareReadings:
                 try:
                     self.latest = self.pending.result()
                 except Exception:
-                    pass
+                    self.last_error = "Hardware sampling temporarily failed."
+                else:
+                    self.last_error = ""
                 self.pending = None
             now = time.monotonic()
             if not self.closed and self.pending is None and now >= self.next_sample:

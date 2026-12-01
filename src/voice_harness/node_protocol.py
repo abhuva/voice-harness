@@ -24,6 +24,9 @@ PORT = 18771
 API = "/node/v1"
 COMPLETION_HEADER = "X-Voice-Harness-Completion"
 MONITOR_HEADER = "X-Voice-Harness-Monitor"
+RECENT_OBSERVED_SPANS = 80
+MAX_WORKER_CLAIMS = 32
+MAX_OBSERVED_SPANS = RECENT_OBSERVED_SPANS + MAX_WORKER_CLAIMS
 MAX_INPUT = 768 * 1024
 MAX_COMPLETION_INPUT = 8 * 1024 * 1024
 MAX_REPLY = 16 * 1024 * 1024
@@ -328,9 +331,10 @@ def decode_observation(value):
             raise ValueError("Invalid host sample.")
         for gpu in gpus:
             if (not label(gpu["name"]) or gpu["used"] is not None and not number(gpu["used"], 100)
-                    or not units(gpu["vram_available"]) or not units(gpu["vram_total"])):
+                    or not units(gpu["vram_available"]) or not units(gpu["vram_total"])
+                    or type(gpu.get("stale", False)) is not bool):
                 raise ValueError("Invalid GPU sample.")
-    if not isinstance(spans, list) or len(spans) > 112:
+    if not isinstance(spans, list) or len(spans) > MAX_OBSERVED_SPANS:
         raise ValueError("Invalid activity history.")
     for span in spans:
         if (not all(label(span[key]) for key in ("id", "module", "stage", "outcome", "job", "workflow", "turn", "model"))

@@ -509,6 +509,9 @@ Open an entry to see the same stage, duration, outcome, model,
 and originating IDs when available. Each process keeps a bounded stage history
 in memory, so reopening Monitor can show work that ran while it was closed.
 A worker software update is needed for remote stage and utilization readings.
+When Windows GPU counters fail, Nodes labels the retained GPU readings until
+a fresh reading replaces them. Diagnostics reports failed hardware samples and
+keeps any previous readings visible.
 
 **Diagnostics** includes local host and Python CPU, available RAM,
 loaded models, active modules, durable job claims, and call timings.
@@ -534,10 +537,18 @@ A blank milestone appears as an em dash. Muted or interrupted turns can leave
 the audio interval blank. The hardware readings are observations and the
 configured CPU and memory figures for admission are estimates.
 
-The workspace includes Trellis by Dan Fessler, version 0.3.0. Its browser
-assets are bundled for offline use. The original license files are in
+The workspace includes Trellis by Dan Fessler, version 0.3.0, with local
+focus and layout fixes. Its browser assets are bundled for offline use.
+The original license files are in
 `src/voice_harness/workspace_web/vendor/`.
 [Trellis project](https://github.com/DanFessler/trellis) · [License terms](https://github.com/DanFessler/trellis/blob/main/LICENSE.md)
+
+Voice Harness uses Trellis under its personal, non-commercial terms. The
+non-commercial license requires explicit licensing for use at companies with
+more than one employee or developer. The commercial license uses organization
+members for its tier threshold, while the license summary refers to developers.
+Confirm the applicable tier with the rights holder if those counts differ.
+[Non-commercial license](https://github.com/DanFessler/trellis/blob/main/LICENSE-NONCOMMERCIAL.md) · [Commercial license](https://github.com/DanFessler/trellis/blob/main/LICENSE-COMMERCIAL.md)
 
 ## Jevos
 

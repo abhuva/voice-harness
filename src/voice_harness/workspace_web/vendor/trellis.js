@@ -1159,7 +1159,7 @@ function createDragController(host) {
       },
       { signal, capture: true }
     );
-    host.lifetime.add(() => controller.abort());
+    host.lifetime.signal.addEventListener("abort", () => controller.abort(), { signal, once: true });
     cleanup = () => controller.abort();
   }
   function clearTabSort(d) {
@@ -1603,12 +1603,11 @@ function createDragController(host) {
     const from = new Map(host.lastRects);
     from.set(lifted.id, { ...d.floating });
     const target = commit ? d.target : null;
+    const base = host.doc();
     if (!target) {
-      host.setDoc(d.origin);
-      host.commit(d.origin, from, lifted.id);
+      host.commit(restoreLiftedTab(d, base), from, lifted.id);
       return;
     }
-    const base = host.doc();
     const without = d.inDoc ? removePanel(base, lifted.id) : base;
     let next;
     const layer = host.floatingLayer() || "overlay";
@@ -1623,10 +1622,28 @@ function createDragController(host) {
       next = floatPanel(without, lifted, floatRect(d, without, floatLayer), floatLayer);
     }
     const repositioning = target.kind === "float" && !!d.fromFloat && !d.tabRollback;
-    host.setDoc(d.origin);
     host.commit(next, from, repositioning || target.kind === "tab" ? null : lifted.id);
     host.moved(lifted, d.fromFloat && !d.tabRollback ? "floating" : "docked", target.kind);
     host.announce("Moved");
+  }
+  function restoreLiftedTab(d, doc) {
+    const viewId = d.lifted.selected;
+    if (d.inDoc || !doc.views[viewId] || panelOfView(doc, viewId)) return doc;
+    const source = locatePanel(d.origin, d.excludedHost).panel;
+    const current = locatePanel(doc, source.id)?.panel;
+    if (!current) {
+      const restore = restoreTargetFor(d.origin, source.id);
+      const panel = { ...d.lifted, id: source.id };
+      return restorePanel({ ...doc, hidden: [...doc.hidden, { panel, restore }] }, panel.id, host.floatingLayer() || "overlay");
+    }
+    const views = [...current.views];
+    const index = source.views.indexOf(viewId);
+    const after = source.views.slice(index + 1).find((id) => views.includes(id));
+    const before = source.views.slice(0, index).findLast((id) => views.includes(id));
+    views.splice(after ? views.indexOf(after) : before ? views.indexOf(before) + 1 : Math.min(index, views.length), 0, viewId);
+    const detachedSelection = locatePanel(d.pdoc, source.id)?.panel.selected;
+    const selected = detachedSelection === current.selected && source.selected === viewId ? viewId : current.selected;
+    return updatePanel(doc, { ...current, views, selected });
   }
   function floatRect(d, next, layer) {
     const viewport = host.viewport();
@@ -2017,7 +2034,7 @@ function createNavigator(host) {
     }
     host.root.toggleAttribute("data-framed", !!framed);
   }
-  function focus(id, record = true) {
+  function focus(id, record = true, notify = true) {
     if (!on()) id = null;
     const doc = host.doc();
     if (id && doc.floating.some((f) => f.panel.id === id)) id = findStage(doc.root)?.id ?? null;
@@ -2038,7 +2055,7 @@ function createNavigator(host) {
     framed = id;
     framedLeaves = id ? leafIds(entries.get(id).node) : [];
     retarget();
-    if (changed) host.changed();
+    if (changed && notify) host.changed();
   }
   function endGesture() {
     host.lifetime.clearTimeout(wheelTimer);
@@ -2438,7 +2455,7 @@ function createNavigator(host) {
       ...framings.length ? { framings } : {}
     };
   }
-  function restore(nav) {
+  function restore(nav, notify = true) {
     framings = nav?.framings ?? [];
     const leaves = nav?.frame ?? [];
     const destination = leaves.length ? savedFrameDestination(host.doc().root, leaves) : null;
@@ -2448,7 +2465,7 @@ function createNavigator(host) {
     overviewReturn = null;
     framed = null;
     framedLeaves = [];
-    if (destination && on()) focus(destination);
+    if (destination && on()) focus(destination, true, notify);
     else retarget();
   }
   return {
@@ -3420,6 +3437,7 @@ function createWorkspace(host, initialOptions) {
           if (e.target.closest("[data-trellis-part=tab-close]")) return;
           selectAndFocus(viewId);
         });
+        lifetime.listen(el, "focus", () => setFocus(viewId));
         lifetime.listen(el, "auxclick", (e) => {
           if (e.button === 1 && typeOf(viewId).closable !== false) void close(viewId);
         });
@@ -3576,9 +3594,10 @@ function createWorkspace(host, initialOptions) {
       tween.begin(from, performance.now());
     }
     doc = next;
-    const before = new Set(viewIds(previous));
+    const before = new Set(Object.keys(previous.views));
     const after = new Set(viewIds(doc));
     sync();
+    if (o.restoreNavigation) nav.restore(doc.navigation, false);
     for (const id of after)
       if (!before.has(id)) {
         const info = infoOf(id);
@@ -3606,7 +3625,8 @@ function createWorkspace(host, initialOptions) {
       focusedPanel = panel?.id ?? focusedPanel;
     }
     render();
-    if (!o.silent) emitChange();
+    if (o.restoreNavigation) navigationChanged();
+    else if (!o.silent) emitChange();
   }
   function lastFocusFallback() {
     return lastStagePanel ? locatePanel(doc, lastStagePanel)?.panel.selected ?? "" : "";
@@ -4381,7 +4401,7 @@ function createWorkspace(host, initialOptions) {
     if (!doc.views[viewId]) return false;
     const record = records.get(viewId);
     if (!o.force && record && !await record.controller.canClose()) return false;
-    if (!doc.views[viewId]) return false;
+    if (!doc.views[viewId] || records.get(viewId) !== record) return false;
     const active = document.activeElement;
     const panelId = panelOfView(doc, viewId)?.id;
     const tabEl = panelId ? panelDoms.get(panelId)?.tabs.get(viewId)?.el : void 0;
@@ -4443,7 +4463,7 @@ function createWorkspace(host, initialOptions) {
     const fl = floatingLayer() || "overlay";
     const next = restorePanel(doc, panelId, fl);
     lastRects.delete(panelId);
-    if (o.from && !reduced())
+    if (o.from && !reduced() && locatePanel(next, panelId))
       entering.set(panelId, {
         from: towardRect(o.from, { x: 0, y: 0, w: 0, h: 0 }),
         start: performance.now()
@@ -4620,21 +4640,22 @@ function createWorkspace(host, initialOptions) {
       label: "Hide",
       run: () => hide(panelId, { toward: options.hideToward?.(panelId) ?? void 0 })
     });
-    const closable = panel.views.filter((v) => typeOf(v).closable !== false);
-    if (closable.length) {
+    const closeSelected = typeOf(panel.selected).closable !== false;
+    const closableSiblings = panel.views.filter((v) => v !== panel.selected && typeOf(v).closable !== false);
+    if (closeSelected || closableSiblings.length) {
       items.push("separator");
-      if (typeOf(panel.selected).closable !== false)
+      if (closeSelected)
         items.push({
           id: "close",
           label: `Close ${titleOf(panel.selected)}`,
           shortcut: hint("view.close"),
           run: () => void close(panel.selected)
         });
-      if (panel.views.length > 1)
+      if (closableSiblings.length)
         items.push({
           id: "close-others",
           label: "Close other tabs",
-          run: () => panel.views.filter((v) => v !== panel.selected).forEach((v) => void close(v))
+          run: () => closableSiblings.forEach((v) => void close(v))
         });
     }
     return items;
@@ -4705,6 +4726,7 @@ function createWorkspace(host, initialOptions) {
         return;
       case "Enter":
       case " ":
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         e.preventDefault();
         focusView(panel.selected, true);
         return;
@@ -4920,7 +4942,7 @@ function createWorkspace(host, initialOptions) {
         hh = Math.max(minH, start.h - dy);
         y = start.y + start.h - hh;
       }
-      const rect = screenToFloat({ x, y, w, h: hh }, float2.layer);
+      const rect = clampFloat(screenToFloat({ x, y, w, h: hh }, float2.layer));
       doc = { ...doc, floating: doc.floating.map((f) => f.panel.id === panelId ? { ...f, rect } : f) };
       render();
     };
@@ -5073,17 +5095,16 @@ function createWorkspace(host, initialOptions) {
     titleOf: (node) => node.kind === "panel" ? titleOf(node.selected) : node.kind === "stage" ? "the stage" : "this group",
     schedule,
     render: () => render(),
-    changed() {
-      for (const [id, dom] of panelDoms) setAttr(dom.el, "data-framed", nav.framed === id ? "" : null);
-      events.emit("navigate", nav.framed);
-      invalidate();
-      emitChange();
-    }
+    changed: navigationChanged
   });
+  function navigationChanged() {
+    for (const [id, dom] of panelDoms) setAttr(dom.el, "data-framed", nav.framed === id ? "" : null);
+    events.emit("navigate", nav.framed);
+    invalidate();
+    emitChange();
+  }
   function setDocument(next, o = {}) {
-    const prepared = prepare(next);
-    commit(prepared, { animate: o.animate ?? true });
-    nav.restore(prepared.navigation);
+    commit(prepare(next), { animate: o.animate ?? true, restoreNavigation: true });
   }
   applyTheme();
   const ro = new ResizeObserver(() => {

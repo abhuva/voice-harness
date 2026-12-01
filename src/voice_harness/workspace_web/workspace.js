@@ -44,7 +44,13 @@ class MonitorStore {
 
   update(change) {
     this.state = { ...this.state, ...change };
-    for (const fn of this.listeners) fn();
+    for (const fn of this.listeners) {
+      try {
+        fn();
+      } catch (error) {
+        console.error("Could not update a Monitor view.", error);
+      }
+    }
   }
 
   async refresh() {

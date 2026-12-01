@@ -102,15 +102,20 @@ class NodesPanel(QWidget):
                     item.setToolTip(value)
                 self.table.setItem(index, col, item)
             cpu, gpus = [], []
+            gpu_stale = old
             if sample:
                 info = sample["cpu"]
                 cpu = [(f"{info['name']} · {info['cores']} logical CPUs", info["used"])]
                 for gpu in sample["gpus"]:
+                    gpu_stale |= gpu.get("stale", False)
                     free, total = gpu["vram_available"], gpu["vram_total"]
                     vram = (f"{max(0, total - free):,} used · {free:,} available · {total:,} MiB total"
                             if free is not None and total is not None else "VRAM unavailable")
-                    gpus.append((f"{gpu['name']} · {vram}", gpu["used"]))
+                    label = f"{gpu['name']} · {vram}"
+                    if gpu.get("stale"):
+                        label += " · Last reading"
+                    gpus.append((label, gpu["used"]))
             self.table.setCellWidget(index, 2, Capacity(cpu, old))
-            self.table.setCellWidget(index, 3, Capacity(gpus, old))
+            self.table.setCellWidget(index, 3, Capacity(gpus, gpu_stale))
             self.table.resizeRowToContents(index)
         self.rows = rows

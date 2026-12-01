@@ -63,7 +63,8 @@ function machine(row) {
     const vram = free != null && total != null ?
       `${Math.max(0, total - free).toLocaleString()} used / ${free.toLocaleString()} available / ${total.toLocaleString()} MiB VRAM` :
       "VRAM unavailable";
-    cards.append(capacity("GPU", gpu.name, gpu.used, stale, vram));
+    cards.append(capacity("GPU", gpu.name, gpu.used, stale || gpu.stale,
+      gpu.stale ? `${vram} · Last reading` : vram));
   }
   if (!cards.childElementCount) cards.append(capacity("GPU", "", null, stale));
   resources.append(cards);

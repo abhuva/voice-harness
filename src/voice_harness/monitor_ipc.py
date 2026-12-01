@@ -2,10 +2,11 @@
 
 from hashlib import sha256
 import json
+import logging
 import os
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtNetwork import QAbstractSocket, QLocalServer, QLocalSocket
 
 from .contracts import VoiceError
 
@@ -31,6 +32,16 @@ def decode(data):
     return body
 
 
+def _remove_stale_socket(name):
+    probe = QLocalSocket()
+    probe.connectToServer(name)
+    if probe.waitForConnected(250):
+        probe.abort()
+        return False
+    return (probe.error() == QLocalSocket.LocalSocketError.ConnectionRefusedError
+            and QLocalServer.removeServer(name))
+
+
 class MonitorServer(QLocalServer):
     def __init__(self, root, service):
         super().__init__()
@@ -38,7 +49,11 @@ class MonitorServer(QLocalServer):
         self.connections = set()
         self.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.newConnection.connect(self.accept)
-        if not self.listen(socket_name(root)):
+        name = socket_name(root)
+        if not self.listen(name) and not (
+            os.name == "posix" and self.serverError() == QAbstractSocket.SocketError.AddressInUseError
+            and _remove_stale_socket(name) and self.listen(name)
+        ):
             raise VoiceError("Could not open the local Monitor connection.")
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
@@ -49,6 +64,7 @@ class MonitorServer(QLocalServer):
         try:
             self.service.refresh()
         except Exception:
+            logging.getLogger(__name__).exception("Could not refresh the local Monitor snapshot.")
             self.service.snapshot = None
 
     def accept(self):
@@ -59,7 +75,7 @@ class MonitorServer(QLocalServer):
                 peer.abort()
                 continue
             self.connections.add(peer)
-            peer.destroyed.connect(lambda _, socket=peer: self.connections.discard(socket))
+            peer.destroyed.connect(lambda _, socket=peer, connections=self.connections: connections.discard(socket))
             peer.setReadBufferSize(MAX_REQUEST + 1)
             deadline = QTimer(peer, interval=3000, singleShot=True)
             deadline.timeout.connect(peer.abort)
@@ -123,7 +139,7 @@ class MonitorClient(QObject):
         peer.connected.connect(lambda: peer.write(frame))
         peer.readyRead.connect(self.read_reply)
         peer.disconnected.connect(self.disconnected)
-        peer.errorOccurred.connect(lambda _: self.disconnected())
+        peer.errorOccurred.connect(self.disconnected)
         self.deadline.start()
         peer.connectToServer(self.name)
         return True
@@ -148,9 +164,13 @@ class MonitorClient(QObject):
         except (ValueError, TypeError, KeyError):
             self.fail("Incompatible reply from the harness.")
 
+    @pyqtSlot()
     def disconnected(self):
+        peer = self.sender()
+        if peer is None or self.peer is not peer:
+            return
         self.read_reply()
-        if self.peer is not None:
+        if self.peer is peer:
             self.fail("Waiting for the local harness.")
 
     def fail(self, message):

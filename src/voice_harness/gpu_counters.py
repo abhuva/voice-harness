@@ -36,6 +36,7 @@ class GpuCounters:
     def __init__(self):
         self.query = None
         self.adapters = []
+        self.adapters_stale = True
         if os.name != "nt":
             return
         try:
@@ -82,12 +83,21 @@ class GpuCounters:
                 if items[index].value.status in (0, 1)]
 
     def read(self):
+        self.adapters_stale = True
         if self.query is None or self.pdh.PdhCollectQueryData(self.query):
             return None, None
         values = self._values(self.engines)
         engines = group_by_pid(values, max)
+        if values is not None:
+            self.adapters = self._adapter_readings(values)
+            self.adapters_stale = False
+        memory = group_by_pid(self._values(self.memory), lambda left, right: left + right)
+        return engines, memory
+
+    @staticmethod
+    def _adapter_readings(values):
         totals = {}
-        for instance, value in values or ():
+        for instance, value in values:
             match = _ENGINE.search(instance)
             if match:
                 key = match.groups()
@@ -96,10 +106,8 @@ class GpuCounters:
         for (luid, adapter, _), value in totals.items():
             key = luid, adapter
             busiest[key] = max(busiest.get(key, 0), min(100, max(0, value)))
-        self.adapters = [{"name": f"WDDM GPU {index}", "used": value, "vram_available": None, "vram_total": None}
-                         for index, (_, value) in enumerate(sorted(busiest.items()), 1)]
-        memory = group_by_pid(self._values(self.memory), lambda left, right: left + right)
-        return engines, memory
+        return [{"name": f"WDDM GPU {index}", "used": value, "vram_available": None, "vram_total": None}
+                for index, (_, value) in enumerate(sorted(busiest.items()), 1)]
 
     def close(self):
         if self.query is not None:

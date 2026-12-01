@@ -1,3 +1,5 @@
+from concurrent.futures import Future
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
@@ -7,10 +9,11 @@ from threading import Event
 from time import monotonic, time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QProgressBar, QTableWidget
 
@@ -18,10 +21,12 @@ from voice_harness.application import Application
 from voice_harness.decision_view import DecisionHeatmap
 from voice_harness.decisions import QUESTIONS, Score
 from voice_harness.harness import Harness, WorkerSpec
-from voice_harness.hardware import ModelUsage
-from voice_harness.gpu_counters import group_by_pid
+from voice_harness.hardware import HardwareSampler, ModelUsage
+from voice_harness.gpu_counters import GpuCounters, group_by_pid
+from voice_harness.monitor import Monitor
 from voice_harness.monitor_app import MonitorWindow
-from voice_harness.monitor_ipc import MonitorServer
+from voice_harness.monitor_inventory import TailnetInventory
+from voice_harness.monitor_ipc import MonitorClient, MonitorServer, _remove_stale_socket, socket_name
 from voice_harness.monitor_service import MonitorService
 from voice_harness.monitor_diagnostics import Diagnostics
 from voice_harness.node_protocol import NodeStatus
@@ -44,13 +49,89 @@ class MonitorTests(unittest.TestCase):
             self.assertLess(monotonic(), deadline)
             QTest.qWait(10)
 
-    def test_monitor_reconnects_during_a_call_and_shows_stages_missed_while_closed(self):
+    def test_retained_adapter_utilization_is_stale_until_wddm_recovers(self):
+        with patch("ctypes.WinDLL", side_effect=OSError, create=True):
+            counters = GpuCounters()
+        counters.query = object()
+        counters.engines, counters.memory = object(), object()
+        counters.pdh = SimpleNamespace(PdhCollectQueryData=Mock(side_effect=(0, 1, 0, 0)))
+        instance = "pid_123_luid_0x0_0x1_phys_0_eng_0_engtype_3D"
+        sampler = HardwareSampler()
+        sampler.gpu_counters = counters
+        with patch.object(counters, "_values", side_effect=([(instance, 42)], [], None, [], [(instance, 20)], [])), \
+                patch("voice_harness.hardware.gpu_readings", return_value=[]):
+            first, dropped, unreadable, recovered = (sampler.sample(())[2]["gpus"][0] for _ in range(4))
+        self.assertNotIn("stale", first)
+        self.assertEqual(dropped, dict(first, stale=True))
+        self.assertEqual(unreadable, dropped)
+        self.assertEqual(recovered, dict(first, used=20))
+
+    def test_failed_background_readings_keep_the_last_sample_and_recover(self):
         with TemporaryDirectory() as directory:
+            monitor = Monitor(Harness(State(Path(directory))))
+            self.addCleanup(monitor.close)
+            monitor.readings.next_sample = float("inf")
+            inventory = TailnetInventory()
+            self.addCleanup(inventory.close)
+            inventory.enabled = False
+            monitor.readings.latest = (("Prior hardware reading",), {}, {"at": 1})
+            inventory.nodes = ("Prior node",)
+            for poller in (monitor.readings, inventory):
+                poller.pending = Future()
+                poller.pending.set_exception(RuntimeError("Fixture failure"))
+            snapshot = monitor.snapshot()
+            self.assertIn("Hardware sampling temporarily failed.", snapshot.hardware)
+            self.assertIn("Prior hardware reading", snapshot.hardware)
+            self.assertEqual(snapshot.resources, {"at": 1})
+            self.assertEqual(inventory.poll(), ("Prior node",))
+            self.assertIn("temporarily unavailable", inventory.error)
+            for poller, result in ((monitor.readings, (("New reading",), {}, None)), (inventory, ("New node",))):
+                self.assertIsNone(poller.pending)
+                poller.pending = Future()
+                poller.pending.set_result(result)
+            self.assertEqual(monitor.snapshot().hardware, "New reading")
+            self.assertEqual(inventory.poll(), ("New node",))
+            self.assertEqual(inventory.error, "")
+
+    def test_only_a_refused_local_socket_is_eligible_for_stale_cleanup(self):
+        errors = QLocalSocket.LocalSocketError
+        with patch.object(QLocalSocket, "connectToServer"), \
+                patch.object(QLocalSocket, "waitForConnected", side_effect=(True, False, False)), \
+                patch.object(QLocalSocket, "error", side_effect=(errors.SocketAccessError,
+                                                               errors.ConnectionRefusedError)), \
+                patch.object(QLocalServer, "removeServer", return_value=True) as remove:
+            self.assertFalse(_remove_stale_socket("live"))
+            self.assertFalse(_remove_stale_socket("inaccessible"))
+            self.assertTrue(_remove_stale_socket("stale"))
+        remove.assert_called_once_with("stale")
+
+    def test_terminal_signals_from_a_retired_socket_spare_the_current_request(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            endpoint = QLocalServer()
+            client = MonitorClient(root)
+            try:
+                self.assertTrue(endpoint.listen(socket_name(root)))
+                self.assertTrue(client.request("state"))
+                old_peer = client.peer
+                client.reset()
+                self.assertTrue(client.request("routing", {}))
+                active = client.peer
+                old_peer.disconnected.emit()
+                old_peer.errorOccurred.emit(QLocalSocket.LocalSocketError.PeerClosedError)
+                self.assertIs(client.peer, active)
+                self.assertEqual(client.command, "routing")
+            finally:
+                client.reset()
+                endpoint.close()
+
+    def test_monitor_reconnects_during_a_call_and_shows_stages_missed_while_closed(self):
+        with TemporaryDirectory() as directory, ExitStack() as cleanup:
             root = Path(directory)
             settings = Settings(root, root / "bundle")
             harness = Harness(State(settings.local))
             application = Application(settings, harness)
-            self.addCleanup(application.close)
+            cleanup.callback(application.close)
             job = harness.submit("Local fixture")
             harness.execute(job, lambda _: "Completed")
             timing = TurnTiming()
@@ -63,20 +144,28 @@ class MonitorTests(unittest.TestCase):
 
             def operation(context, stop):
                 with harness.telemetry.online("Audio playback"):
-                    advance.wait(4)
+                    advance.wait()
+                    if stop.is_set():
+                        return "Done"
                     context.report("stage", "Loading speech recognition")
                     context.report("stage", "Executing recognition")
                     ready.set()
-                    stop.wait(4)
+                    stop.wait()
                 return "Done"
+
+            def stop_fixture():
+                application.stop()
+                advance.set()
+                self.wait_for(lambda: application.stopped)
 
             service = MonitorService(application)
             service.inventory.enabled = False
             server = MonitorServer(root, service)
-            self.addCleanup(server.close)
+            cleanup.callback(server.close)
+            cleanup.callback(stop_fixture)
             self.assertTrue(application._start("Call", operation, "Opening microphone"))
             monitor = MonitorWindow(root)
-            self.addCleanup(monitor.close)
+            cleanup.callback(monitor.close)
             monitor.show()
             self.wait_for(lambda: any(span["module"] == "Audio playback" for span in monitor.timeline.activity))
             self.assertTrue(monitor.isWindow() and monitor.isVisible())
@@ -95,7 +184,7 @@ class MonitorTests(unittest.TestCase):
             self.assertIsNotNone(application.active)
 
             reopened = MonitorWindow(root)
-            self.addCleanup(reopened.close)
+            cleanup.callback(reopened.close)
             reopened.show()
             self.wait_for(lambda: any(span["stage"] == "Loading speech recognition"
                                       for span in reopened.timeline.activity))
@@ -122,10 +211,6 @@ class MonitorTests(unittest.TestCase):
             self.wait_for(lambda: any(span["outcome"] == "cancelled" for span in reopened.timeline.activity))
             self.assertTrue(any(reopened.diagnostics.jobs.item(row, 1).text() == "Completed"
                                 for row in range(reopened.diagnostics.jobs.rowCount())))
-            reopened.close()
-            server.close()
-            application.close()
-
     def test_monitor_connects_to_the_headless_entry_point_without_phone(self):
         bootstrap = '''
 import sys

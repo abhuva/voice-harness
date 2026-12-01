@@ -28,8 +28,10 @@ function feedback(root, submit) {
 function workerCard(worker) {
   const result = element("article", "worker-card");
   const title = element("h3", "", worker.name);
-  const subtitle = worker.local ? "This machine" : `${Math.round(worker.latency * 1000)} ms`;
-  result.append(title, element("p", "muted", worker.missed ? `${subtitle} · Retrying worker check` : subtitle));
+  const subtitle = worker.local ? "This machine" : worker.status ? `${Math.round(worker.latency * 1000)} ms` : "";
+  const details = [subtitle, worker.missed ? "Retrying worker check" : ""].filter(Boolean).join(" · ");
+  result.append(title);
+  if (details) result.append(element("p", "muted", details));
   if (!worker.status) {
     result.append(element("p", "notice", worker.error || "Worker unreachable."));
     return result;

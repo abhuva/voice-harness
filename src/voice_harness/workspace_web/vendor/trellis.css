@@ -552,6 +552,9 @@
 :where(.trellis [data-trellis-part="tabbar"][data-overlay] [data-trellis-part="tab"]) {
   opacity: 0;
 }
+:where(.trellis [data-trellis-part="tabbar"][data-overlay] [data-trellis-part="tab"]:focus-visible) {
+  opacity: 1;
+}
 
 /* ------------------------------------------------------------------ surfaces */
 :where(.trellis [data-trellis-part="surface"]) {
@@ -847,6 +850,8 @@
   z-index: 5000;
   min-width: 190px;
   max-width: 320px;
+  max-height: calc(100% - 8px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 10px;
   background: var(--trellis-menu);
@@ -938,6 +943,10 @@
   :where(.trellis [data-trellis-part="tab"][data-selected]) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  :where(.trellis [data-trellis-part="tab"]:focus-visible) {
+    outline: 2px dashed CanvasText;
+    outline-offset: -4px;
   }
   :where(.trellis [data-trellis-part="drop-slot"][data-visible]) {
     border: 2px solid Highlight;

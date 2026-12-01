@@ -34,7 +34,7 @@ from .local_llama import LlamaProfile
 from .node_inventory import decision_offer, identity, inventory, stt_offer, tts_catalogue
 from .node_protocol import (
     API, CAPABILITIES, COMPLETION_HEADER, LABELS, MAX_COMPLETION_INPUT, MAX_INPUT, MAX_REPLY, MODEL_SETTINGS,
-    MONITOR_HEADER, PORT,
+    MAX_WORKER_CLAIMS, MONITOR_HEADER, PORT, RECENT_OBSERVED_SPANS,
     ModelChoice, ModelDefaults,
     NodeStatus, Offer, TtsChoice, TtsDefaults, node_id, private_address, valid_token,
 )
@@ -425,7 +425,7 @@ class Worker:
     def observe(self, address):
         readings = self.hardware.poll()
         return {"version": 1, "resources": readings[2] if readings else None,
-                "activity": self.activity.snapshot(address, limit=80)}
+                "activity": self.activity.snapshot(address, limit=RECENT_OBSERVED_SPANS)}
 
     def _stage(self, claim, stage):
         self.activity.stage(claim.id, LABELS[claim.offer.kind], stage, claim.scope,
@@ -468,7 +468,7 @@ class Worker:
             if offer.kind == "completion" and self.completion_stale:
                 raise Busy
             busy = self._busy()
-            if (self.closing.is_set() or offer.kind in busy or len(self.claims) >= 32
+            if (self.closing.is_set() or offer.kind in busy or len(self.claims) >= MAX_WORKER_CLAIMS
                     or any(existing.scope == scope for existing in self.claims.values())):
                 raise Busy
             reused = (self.warm.get(offer.kind, (None, 0))[0] == offer

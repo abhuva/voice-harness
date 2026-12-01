@@ -24,7 +24,7 @@ class TailnetInventory:
         if self.pending is not None and self.pending.done():
             try:
                 self.nodes = self.pending.result()
-            except (OSError, ValueError, TypeError, KeyError, requests.RequestException):
+            except Exception:
                 self.error = "Tailnet inventory is temporarily unavailable."
             else:
                 self.error = ""
