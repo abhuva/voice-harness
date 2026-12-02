@@ -1,3 +1,4 @@
+from base64 import b64decode
 from concurrent.futures import Future, ThreadPoolExecutor
 import http.client
 import json
@@ -8,12 +9,13 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
-from time import monotonic
+from time import monotonic, time
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from PyQt6 import sip
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -32,6 +34,8 @@ except ImportError:
 
 
 FIXTURE = Path(__file__).with_name("fixtures") / "codex_app_server.py"
+IMAGE_URL = ("data:image/png;base64,"
+             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
 
 
 class CodexProtocolTests(unittest.TestCase):
@@ -153,6 +157,11 @@ class CodexExecutableTests(unittest.TestCase):
 
 
 class CodexTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if WorkspaceWindow is not None:
+            cls.app = QApplication.instance() or QApplication(["voice-harness-codex-tests"])
+
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
         self.root = Path(directory)
@@ -276,6 +285,10 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/sessions", key=key, server=self.service)[0], 403)
         create = {"id": uuid4().hex, "root": "Project", "model": "fixture", "effort": "low", "access": "full"}
         self.assertEqual(self.request("PUT", "/v1/sessions", create, key=key, server=service)[0], 409)
+        send = {"id": uuid4().hex, "text": "Forbidden upgrade",
+                "settings": {"model": "fixture-next", "effort": "high", "access": "full"}}
+        self.assertEqual(self.request("PUT", remote + "/send", send, key=key, server=service)[0], 409)
+        self.assertNotIn(send["id"], self.service.sessions.get("remote", ident).record["receipts"])
         create.update(root=str(self.project), access="restricted")
         self.assertEqual(self.request("PUT", "/v1/sessions", create, key=key, server=service)[0], 409)
         (self.var / "codex-peers.json").write_text(json.dumps({
@@ -288,7 +301,48 @@ class CodexTests(unittest.TestCase):
                    side_effect=lambda _host, _port, timeout: http.client.HTTPConnection(
                        "127.0.0.1", service.server_port, timeout=timeout)):
             self.assertEqual(self.request("GET", "/api/codex/office/sessions")[1]["sessions"][0]["id"], ident)
+            self.assertEqual(self.request("GET", "/api/codex/office/usage")[1]["windows"][1]["remainingPercent"], 72)
+            path = f"/api/codex/office/sessions/{ident}"
+            self.assertEqual(self.request("PUT", path + "/send-media", {
+                "id": uuid4().hex, "text": "Describe it", "images": [IMAGE_URL],
+            })[0], 202)
+            with self.response("GET", path + "/events") as stream:
+                live = self.until(stream, lambda state: state["approvals"])
+                self.assertEqual(live["turns"][-1]["items"][0]["imageCount"], 1)
+                self.assertEqual(live["turns"][-1]["items"][0]["text"], "Describe it")
+                approval = live["approvals"][0]["id"]
+                self.assertEqual(self.request("PUT", path + "/approve", {"id": approval, "decision": "accept"})[0],
+                                 202)
+                self.until(stream, lambda state: not state["session"]["active"])
         self.assertNotIn(key, json.dumps(self.request("GET", "/api/codex/hosts")[1]))
+
+    def test_turn_settings_change_on_the_same_thread_and_quota_is_read_only(self):
+        self.assertEqual(self.request("GET", "/api/codex/local/usage"), (200, {"windows": [
+            {"durationMinutes": 300, "remainingPercent": 88, "resetsAt": 1796202000},
+            {"durationMinutes": 10080, "remainingPercent": 72, "resetsAt": 1796317200},
+        ]}))
+        self.assertEqual(self.request("GET", "/api/codex/local/usage", key="wrong")[0], 403)
+        path, ident = self.create("/api/codex/local/sessions")
+        session = self.service.sessions.get("local", ident)
+        thread = None
+        for prompt, model, effort, access in (
+                ("Initial fixture", "fixture", "low", "restricted"),
+                ("Switch to full fixture", "fixture-next", "high", "full"),
+                ("Restore restricted fixture", "fixture", "low", "restricted")):
+            data = {"id": uuid4().hex, "text": prompt, "settings": {"model": model, "effort": effort, "access": access}}
+            self.assertEqual(self.request("PUT", path + "/send", {**data, "settings": {
+                **data["settings"], "effort": "unsupported",
+            }})[0], 409)
+            self.assertEqual(self.request("PUT", path + "/send", data)[0], 202)
+            with self.response("GET", path + "/events") as stream:
+                approval = self.until(stream, lambda state: state["approvals"])["approvals"][0]
+                self.assertEqual(self.request("PUT", path + "/approve", {"id": approval["id"], "decision": "accept"})[0],
+                                 202)
+                done = self.until(stream, lambda state: not state["session"]["active"])
+            self.assertEqual({key: done["session"][key] for key in data["settings"]}, data["settings"])
+            thread = thread or session.record["thread"]
+            self.assertEqual(session.record["thread"], thread)
+        self.assertEqual(len(session.turns), 3)
 
     def test_monitor_reuses_a_ready_service_and_keeps_start_local(self):
         with patch.object(self.monitor.codex.startup, "launch") as launch:
@@ -321,6 +375,25 @@ class CodexTests(unittest.TestCase):
         with self.response("GET", path + "/events") as stream:
             live = self.until(stream, lambda state: state["approvals"])
             self.assertEqual(live["turns"][-1]["items"][0]["text"], "Grüße 🐈")
+
+    def test_image_only_turn_passes_image_bytes_without_exposing_them_in_events(self):
+        path, ident = self.create("/api/codex/local/sessions")
+        submit = {"id": uuid4().hex, "text": "", "images": ["https://example.test/fixture.png"]}
+        self.assertEqual(self.request("PUT", path + "/send-media", submit)[0], 409)
+        submit["images"] = [IMAGE_URL]
+        self.assertEqual(self.request("PUT", path + "/send-media", submit)[0], 202)
+        with self.response("GET", path + "/events") as stream:
+            live = self.until(stream, lambda state: state["approvals"])
+            self.assertEqual(live["turns"][-1]["items"][0]["imageCount"], 1)
+            self.assertNotIn(IMAGE_URL, json.dumps(live))
+            approval = live["approvals"][0]["id"]
+            self.assertEqual(self.request("PUT", path + "/approve", {"id": approval, "decision": "accept"})[0], 202)
+            self.until(stream, lambda state: not state["session"]["active"])
+        session = self.service.sessions.get("local", ident)
+        archive = self.project / f"{session.record['thread']}.json"
+        fixture_turns = json.loads(archive.read_text())
+        self.assertEqual(fixture_turns[0]["items"][0]["content"], [{"type": "image", "url": IMAGE_URL}])
+        self.assertNotIn(IMAGE_URL, (self.var / "codex-sessions" / f"{ident}.json").read_text())
 
     def test_stale_disconnect_and_approval_during_transport_teardown(self):
         _, ident = self.create("/api/codex/local/sessions")
@@ -412,9 +485,12 @@ class CodexTests(unittest.TestCase):
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_codex_panel_switches_activity_detail_and_accepts_an_approval(self):
-        self.app = QApplication.instance() or QApplication(["voice-harness-codex-tests"])
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        reset_at = int(time()) + 5 * 86400 + 20 * 3600 + 1800
+        self.enterContext(patch.object(self.service.sessions, "usage", return_value={"windows": [
+            {"durationMinutes": 10080, "remainingPercent": 72, "resetsAt": reset_at},
+        ]}))
         window = WorkspaceWindow(self.monitor.origin, self.monitor.token, self.app)
         self.addCleanup(sip.delete, window)
         window.show()
@@ -449,10 +525,20 @@ class CodexTests(unittest.TestCase):
         javascript(f"document.querySelector('.codex-setup input[type=text]').value = {json.dumps(str(self.project))};"
                    "document.querySelector('.codex-setup button.primary').click()")
         wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')")
+        usage = "document.querySelector('.codex-usage')"
+        wait_for(f"{usage}.querySelector('progress:not([hidden])')?.value === 72")
+        self.assertTrue(javascript(f"{usage}.textContent === 'Weekly 72% left · 5d 20h' && {usage}.title.includes('Resets')"))
+        settings = """document.querySelector('.codex-actions').querySelectorAll('select:not([aria-label="Send shortcut"])')"""
+        javascript(f"{settings}[0].value = 'fixture-next';"
+                   f"{settings}[0].dispatchEvent(new Event('change'));"
+                   f"{settings}[2].value = 'full';"
+                   f"{settings}[2].dispatchEvent(new Event('change'));")
+        self.assertEqual(javascript(f"Array.from({settings}, field => field.value)"),
+                         ["fixture-next", "high", "full"])
         self.assertEqual(javascript(f"{badge}.title"), "Ready")
         self.assertEqual(javascript(f"{badge}.dataset.tone"), "good")
         ready_color = javascript(f"getComputedStyle({badge}).backgroundColor")
-        javascript("document.querySelector('.codex-chat textarea').value = 'Fixture prompt';"
+        javascript("document.querySelector('.codex-chat textarea').value = 'Switch to full fixture';"
                    "document.querySelector('.codex-chat button.primary').click()")
         wait_for("document.querySelector('.codex-approval')?.textContent.includes('fixture command')")
         self.assertEqual(javascript(f"{badge}.title"), "Working")
@@ -479,7 +565,7 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(javascript(f"{detail}.textContent"), "Detail · None")
         self.assertFalse(javascript(visible_activity))
         self.assertEqual(javascript("document.querySelector('.codex-user .message-markdown').innerText"),
-                         "Fixture prompt")
+                         "Switch to full fixture")
         self.assertTrue(javascript("!!document.querySelector('.codex-approval button:enabled')"))
         javascript("document.querySelector('.codex-approval button').click()")
         wait_for("document.querySelector('.codex-assistant .message-markdown strong')?.textContent === 'reply'")
@@ -506,12 +592,180 @@ class CodexTests(unittest.TestCase):
         window.web_view.reload()
         wait_for(f"!window.codexFixtureBeforeReload && {detail}?.textContent === 'Detail · Simplified'"
                  " && !!document.querySelector('.codex-assistant .message-markdown strong')", 10)
+        wait_for(f"!{settings}[0].disabled")
+        self.assertEqual(javascript(f"Array.from({settings}, field => field.value)"),
+                         ["fixture-next", "high", "full"])
         self.assertEqual(javascript(f"{summaries}.map(row => row.innerText)"), ["Thinking", "Tool call"])
         first_badge = "document.querySelector('[role=tab][data-view=first] [data-trellis-part=tab-badge]')"
         second_badge = "document.querySelector('[role=tab][data-view=second] [data-trellis-part=tab-badge]')"
         wait_for(f"{first_badge}?.title === 'Ready' && {second_badge}?.title === 'Ready'")
+        wait_for(f"{usage}.querySelector('progress:not([hidden])')?.value === 72")
+        self.assertEqual(javascript("""Array.from(document.querySelector('.codex-actions').children, control =>
+            control.matches('.codex-activity-detail') ? 'Detail' :
+            control.getAttribute('aria-label') || control.textContent.trim())"""),
+                         ["Send", "Stop", "Attach images", "Model", "Reasoning effort", "Access",
+                          "Detail", "Send shortcut", "Weekly 72% left · 5d 20h"])
+        self.assertTrue(javascript("""(() => {
+            const toolbar = document.querySelector('.codex-actions');
+            toolbar.style.width = '280px';
+            const rows = [...toolbar.children].map(control => {
+                const { top, height } = control.getBoundingClientRect();
+                return top + height / 2;
+            });
+            const singleScrollableRow = toolbar.scrollWidth > toolbar.clientWidth
+                && Math.max(...rows) - Math.min(...rows) < 1;
+            toolbar.style.removeProperty('width');
+            return singleScrollableRow;
+        })()"""))
+        composer = "document.querySelector('.codex-composer textarea').getBoundingClientRect()"
+        grip = "document.querySelector('.codex-composer .composer-grip').getBoundingClientRect()"
+        wait_for("!document.getAnimations().some(animation => animation.playState === 'running')")
+        right, top, width, height, x, y = javascript(
+            f"[{composer}.right, {composer}.top, {composer}.width, {composer}.height, "
+            f"{grip}.x + {grip}.width / 2, {grip}.y + {grip}.height / 2]")
+        self.assertLess(right - x, 24)
+        self.assertLess(y - top, height / 2)
+        self.assertTrue(javascript(f"document.elementFromPoint({x}, {y})?.matches('.composer-grip')"))
+        browser = window.web_view.focusProxy()
+        point = QPoint(round(x), round(y))
+        mouse = Qt.MouseButton.LeftButton
+        QTest.mousePress(browser, mouse, pos=point)
+        QTest.mouseMove(browser, point - QPoint(32, 0), 30)
+        self.assertAlmostEqual(javascript(f"{composer}.height"), height, delta=1)
+        QTest.mouseMove(browser, point - QPoint(32, 32), 30)
+        wait_for(f"{composer}.height > {height + 20}")
+        self.assertAlmostEqual(javascript(f"{composer}.width"), width, delta=1)
+        QTest.mouseMove(browser, point - QPoint(32, 0), 30)
+        QTest.mouseRelease(browser, mouse, pos=point - QPoint(32, 0))
+        wait_for(f"Math.abs({composer}.height - {height}) < 2")
+        QTest.keyClick(browser, Qt.Key.Key_Up)
+        wait_for(f"{composer}.height > {height + 8}")
+        image = self.project / "synthetic.png"
+        image.write_bytes(b64decode(IMAGE_URL.partition(",")[2]))
+        add = "document.querySelector('.codex-add-media')"
+        x, y = javascript(f"(() => {{ const rect = {add}.getBoundingClientRect(); "
+                          "return [rect.x + rect.width / 2, rect.y + rect.height / 2]; })()")
+        with patch("PyQt6.QtWidgets.QFileDialog.getOpenFileNames", return_value=([str(image)], "")) as chooser:
+            QTest.mouseClick(browser, mouse, pos=QPoint(round(x), round(y)))
+            wait_for("document.querySelector('.codex-image-previews img')?.naturalWidth === 1")
+            chooser.assert_called_once()
+            javascript("document.querySelector('.codex-image-previews button').click()")
+            self.assertFalse(javascript("!!document.querySelector('.codex-image-previews img')"))
+            QTest.mouseClick(browser, mouse, pos=QPoint(round(x), round(y)))
+            wait_for("!!document.querySelector('.codex-image-previews img')")
+        javascript("document.querySelector('.codex-chat textarea').value = 'Describe the fixture';"
+                   "document.querySelector('.codex-chat button.primary').click()")
+        wait_for("[...document.querySelectorAll('.codex-user small')].some(item => item.textContent === '1 image attached')")
+        wait_for("!!document.querySelector('.codex-approval button')")
+        self.assertFalse(javascript("!!document.querySelector('.codex-image-previews img')"))
+        javascript("document.querySelector('.codex-approval button').click()")
+        wait_for(f"{first_badge}.title === 'Ready'")
         self.assertEqual(self.request("PUT", second_path + "/send", {"id": uuid4().hex, "text": "Other fixture prompt"})[0],
                          202)
         wait_for(f"{second_badge}.title === 'Working'")
         self.assertEqual(javascript(f"{first_badge}.title"), "Ready")
         self.assertTrue(javascript(f"{second_badge}.closest('[role=tab]').getAttribute('aria-label').endsWith('Working')"))
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_idle_panels_stay_stable_during_a_turn_and_stream_reconnect(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        base = "/api/codex/local/sessions"
+        active_path, active_id = self.create(base)
+        idle_path, idle_id = self.create(base)
+        self.assertEqual(self.request("PUT", idle_path + "/send", {"id": uuid4().hex, "text": "Idle history"})[0], 202)
+        with self.response("GET", idle_path + "/events") as reply:
+            approval = self.until(reply, lambda state: state["approvals"])["approvals"][0]
+            self.assertEqual(self.request("PUT", idle_path + "/approve", {"id": approval["id"], "decision": "accept"})[0],
+                             202)
+            self.until(reply, lambda state: not state["session"]["active"])
+
+        idle = self.service.sessions.get("local", idle_id)
+        self.enterContext(patch.object(self.service.sessions, "usage", return_value={"windows": [
+            {"durationMinutes": 300, "remainingPercent": 88, "resetsAt": 1796202000},
+        ]}))
+        normal_frames = idle.frames
+        rotate, rotated, snapshot_sent, reconnected = Event(), Event(), Event(), Event()
+
+        def idle_frames():
+            if snapshot_sent.is_set():
+                reconnected.set()
+            for frame in normal_frames():
+                if rotate.is_set() and not rotated.is_set():
+                    rotated.set()
+                    return
+                yield frame
+                if rotated.is_set() and not snapshot_sent.is_set():
+                    # The next request confirms the client consumed this identical snapshot.
+                    snapshot_sent.set()
+                    return
+
+        self.enterContext(patch.object(idle, "frames", idle_frames))
+        layout = {
+            "schema": 1, "version": 1, "floating": [], "hidden": [],
+            "root": {"kind": "split", "id": "row", "axis": "x", "weights": [1, 1, 1], "children": [
+                {"kind": "panel", "id": f"{view}-panel", "views": [view], "selected": view}
+                for view in ("active", "idle", "monitor")
+            ]},
+            "views": {
+                "active": {"type": "codex", "params": {"host": "local", "session": active_id}},
+                "idle": {"type": "codex", "params": {"host": "local", "session": idle_id}},
+                "monitor": {"type": "timeline"},
+            },
+        }
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.monitor.origin, self.monitor.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+
+        def javascript(source):
+            results = []
+            page.runJavaScript(source, results.append)
+            deadline = monotonic() + 2
+            while not results and monotonic() < deadline:
+                QTest.qWait(10)
+            return results[0] if results else None
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        idle_view = "document.querySelector('[data-trellis-part=surface][data-view=idle]')"
+        active_view = "document.querySelector('[data-trellis-part=surface][data-view=active]')"
+        wait_for(f"{idle_view}?.querySelector('.codex-assistant strong') && "
+                 "document.querySelector('[role=tab][data-view=active] [data-trellis-part=tab-badge]')?.title === 'Ready'"
+                 " && !document.getAnimations().some(animation => animation.playState === 'running')")
+        wait_for(f"{idle_view}.querySelector('.codex-usage').title === 'Codex did not report a weekly allowance'")
+        self.assertTrue(javascript(f"{idle_view}.querySelector('.codex-usage progress').hidden && "
+                                   f"{idle_view}.querySelector('.codex-usage').textContent === 'Weekly —'"))
+        self.assertTrue(javascript("""
+            window.observedViews = ['idle', 'monitor'].flatMap(id => [
+              document.querySelector(`[data-trellis-part=surface][data-view=${id}]`),
+              document.querySelector(`[role=tab][data-view=${id}]`),
+            ]);
+            window.beforeRects = observedViews.map(view => view.getBoundingClientRect().toJSON());
+            window.idleMutations = [];
+            window.idleObserver = new MutationObserver(records => idleMutations.push(...records.map(
+              record => [record.type, record.target.nodeName, record.attributeName])));
+            for (const view of observedViews)
+              idleObserver.observe(view, {subtree: true, childList: true, attributes: true, characterData: true});
+            beforeRects.every(rect => rect.left >= 0 && rect.right <= innerWidth
+              && rect.top >= 0 && rect.bottom <= innerHeight && rect.width > 0 && rect.height > 0);
+        """))
+        rotate.set()
+        self.assertEqual(self.request("PUT", active_path + "/send", {"id": uuid4().hex, "text": "Active fixture"})[0],
+                         202)
+        wait_for(f"!!{active_view}.querySelector('.codex-approval button')")
+        javascript(f"{active_view}.querySelector('.codex-approval button').click()")
+        wait_for(f"!!{active_view}.querySelector('.codex-assistant .message-markdown strong')")
+        deadline = monotonic() + 5
+        while not reconnected.is_set() and monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertTrue(reconnected.is_set())
+        self.assertEqual(javascript("idleMutations"), [])
+        self.assertTrue(javascript("JSON.stringify(beforeRects) === "
+                                   "JSON.stringify(observedViews.map(view => view.getBoundingClientRect().toJSON()))"))

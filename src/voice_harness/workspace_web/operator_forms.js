@@ -13,6 +13,54 @@ export function field(root, title, type = "text", attrs = {}) {
   return input;
 }
 
+export function resizableComposer(root, title, className, attrs) {
+  const box = element("div", `field resizable-composer ${className}`);
+  const label = element("label", "", title);
+  const text = Object.assign(element("textarea"), attrs, { id: `message-${crypto.randomUUID()}` });
+  label.htmlFor = text.id;
+  const grip = element("span", "composer-grip");
+  grip.tabIndex = 0;
+  grip.setAttribute("role", "separator");
+  grip.setAttribute("aria-label", "Resize message box");
+  grip.setAttribute("aria-controls", text.id);
+  grip.title = "Drag or use Up and Down to resize the message box";
+  box.append(label, text, grip);
+  root.append(box);
+
+  let drag;
+  function resize(height) {
+    const { minHeight, maxHeight } = getComputedStyle(text);
+    const min = Math.ceil(parseFloat(minHeight));
+    const max = Math.floor(parseFloat(maxHeight));
+    const next = Math.max(min, Math.min(max, Math.round(height)));
+    text.style.height = `${next}px`;
+    grip.setAttribute("aria-valuemin", min);
+    grip.setAttribute("aria-valuemax", max);
+    grip.setAttribute("aria-valuenow", next);
+  }
+
+  grip.addEventListener("focus", () => resize(text.offsetHeight));
+  grip.addEventListener("keydown", event => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    resize(text.offsetHeight + (event.key === "ArrowUp" ? 16 : -16));
+  });
+  grip.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    grip.focus({ preventScroll: true });
+    const height = text.offsetHeight;
+    drag = { y: event.clientY, height, scale: text.getBoundingClientRect().height / height };
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener("pointermove", event => {
+    if (drag && grip.hasPointerCapture(event.pointerId))
+      resize(drag.height + (drag.y - event.clientY) / drag.scale);
+  });
+  grip.addEventListener("lostpointercapture", () => { drag = undefined; });
+  return text;
+}
+
 export function button(root, name, action, primary = false) {
   const control = element("button", primary ? "primary" : "quiet", name);
   control.type = "button";

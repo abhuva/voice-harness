@@ -44,3 +44,4 @@ reviewed: 2026-12-02
 | [ADR-035 Spatial navigation between workspaces](035-workspace-map.md) | Accepted |
 | [ADR-036 Save workspace layouts explicitly](036-explicit-workspace-saves.md) | Accepted |
 | [ADR-037 Run Codex sessions on the selected machine](037-headless-codex-sessions.md) | Accepted |
+| [ADR-038 Browse local files through Monitor](038-local-workspace-file-explorer.md) | Accepted |

@@ -106,6 +106,184 @@ class WorkspaceTests(unittest.TestCase):
                 QTest.qWait(10)
             return future.result(timeout=.1)
 
+    def test_file_explorer_lists_one_folder_under_the_selected_root(self):
+        project = self.root / "project"
+        project.mkdir()
+        (project / "nested").mkdir()
+        (project / "alpha.txt").touch()
+        (project / "Zebra.txt").touch()
+        (project / "nested" / "hidden-at-this-level.txt").touch()
+        self.assertEqual(self.request("GET", "/api/explorer", auth=False)[0], 403)
+        code, root = self.request("GET", "/api/explorer")
+        self.assertEqual(code, 200)
+        self.assertIn("project", root["folders"])
+        entry = {"root": root["root"], "path": ["project"]}
+        self.assertEqual(self.request("PUT", "/api/explorer", entry, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", "/api/explorer", entry),
+                         (200, {"folders": ["nested"], "files": ["alpha.txt", "Zebra.txt"]}))
+        for path in ([".."], [str(project)], ["project/nested"], ["project", "missing"]):
+            self.assertEqual(self.request("PUT", "/api/explorer", {**entry, "path": path})[0], 409)
+        self.server.explorer.select_root(project)
+        self.assertEqual(self.request("PUT", "/api/explorer", entry)[0], 409)
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_file_explorer_navigates_stacked_panes_and_opens_local_files(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        project = self.root / "Project"
+        project.mkdir()
+        (project / "Nested").mkdir()
+        (project / "draft + 50%.txt").touch()
+        chosen = Path(self.enterContext(TemporaryDirectory()))
+        (chosen / "chosen.txt").touch()
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "browser", "views": ["explorer"], "selected": "explorer"},
+                  "views": {"explorer": {"type": "fileExplorer"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("[...document.querySelectorAll('.explorer-tree button')].some(button => button.textContent === 'Project')")
+        self.assertTrue(javascript("""(() => {
+            const [folders, files] = document.querySelectorAll('.explorer-pane');
+            return folders.getBoundingClientRect().bottom < files.getBoundingClientRect().top;
+        })()"""))
+        javascript("[...document.querySelectorAll('.explorer-tree .explorer-name')]"
+                   ".find(button => button.textContent === 'Project').click()")
+        wait_for("document.querySelector('.explorer-files button')?.textContent === 'draft + 50%.txt'")
+        self.assertNotIn("draft + 50%.txt", javascript("document.querySelector('.explorer-tree').textContent"))
+        javascript("""document.querySelector('[aria-label="Toggle folders in Project"]').click()""")
+        wait_for("[...document.querySelectorAll('.explorer-tree button')].some(button => button.textContent === 'Nested')")
+        browser = window.web_view.focusProxy()
+
+        def point_for(selector):
+            x, y = javascript(f"(() => {{ const rect = document.querySelector({json.dumps(selector)}).getBoundingClientRect();"
+                              "return [rect.x + rect.width / 2, rect.y + rect.height / 2]; })()")
+            return QPoint(round(x), round(y))
+
+        javascript("document.querySelector('.explorer-divider').focus()")
+        QTest.keyClick(browser, Qt.Key.Key_Down)
+        wait_for("document.querySelector('.explorer-divider').getAttribute('aria-valuenow') === '55'")
+        with patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as open_url:
+            point = point_for(".explorer-files button")
+            self.assertTrue(javascript(f"document.elementFromPoint({point.x()}, {point.y()})?.matches('.explorer-files button')"))
+            javascript("document.querySelector('.explorer-files button').focus()")
+            QTest.keyClick(browser, Qt.Key.Key_Return)
+            deadline = monotonic() + 3
+            while not open_url.called and monotonic() < deadline:
+                QTest.qWait(20)
+            self.assertEqual(open_url.call_count, 1, javascript("document.querySelector('.explorer-toolbar p').textContent"))
+            expected = QUrl.fromLocalFile(str((project / "draft + 50%.txt").resolve()))
+            open_url.assert_called_with(expected)
+            open_url.reset_mock()
+            # Deliver the DOM double-click during a trusted click in offscreen Qt.
+            javascript("""(() => {
+                const file = document.querySelector('.explorer-files button');
+                file.addEventListener('click', () => file.dispatchEvent(new MouseEvent('dblclick')), {once: true});
+            })()""")
+            QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=point)
+            deadline = monotonic() + 3
+            while not open_url.called and monotonic() < deadline:
+                QTest.qWait(20)
+            open_url.assert_called_once_with(expected)
+        with patch("PyQt6.QtWidgets.QFileDialog.getExistingDirectory", return_value=str(chosen)):
+            QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=point_for(".explorer-toolbar button"))
+            wait_for("document.querySelector('.explorer-files button')?.textContent === 'chosen.txt'")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_explorer_wheel_zoom_skips_icon_only_content_layout(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        (self.root / "Project").mkdir()
+        layout = {
+            "schema": 1, "version": 1, "floating": [], "hidden": [],
+            "root": {"kind": "split", "id": "row", "axis": "x", "weights": [.09, .22, .69], "children": [
+                {"kind": "panel", "id": view, "views": [view], "selected": view}
+                for view in ("tiny", "wide", "monitor")
+            ]},
+            "views": {"tiny": {"type": "fileExplorer"}, "wide": {"type": "fileExplorer"},
+                      "monitor": {"type": "timeline"}},
+        }
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("!!document.querySelector('[data-panel=tiny][data-frame-only]') && "
+                 "!!document.querySelector('[data-view=wide] .explorer-tree button') && "
+                 "!!document.querySelector('[data-view=tiny] .explorer-tree button')")
+        javascript("""(() => {
+            window.zoomFixtures = Object.fromEntries(['tiny', 'wide'].map(id => {
+                const panel = document.querySelector(`[data-trellis-part=panel][data-panel=${id}]`);
+                const surface = document.querySelector(`[data-trellis-part=surface][data-view=${id}]`);
+                const content = surface.firstElementChild;
+                let iconOnly = panel.hasAttribute('data-frame-only');
+                const fixture = { panel, surface, content, folder: content.querySelector('.explorer-tree button'),
+                                  switches: 0, hiddenWrites: 0, visibleWrites: 0, reflowedBeforeIcon: false };
+                const observer = new MutationObserver(records => {
+                    const next = panel.hasAttribute('data-frame-only');
+                    if (next !== iconOnly) fixture.switches++;
+                    const writes = records.filter(record => record.target === content).length;
+                    if (next && iconOnly) fixture.hiddenWrites += writes;
+                    if (!next && !iconOnly) fixture.visibleWrites += writes;
+                    if (!next && fixture.exitWidth && content.style.width !== fixture.exitWidth)
+                        fixture.reflowedBeforeIcon = true;
+                    iconOnly = next;
+                });
+                observer.observe(panel, {attributes: true, attributeFilter: ['data-frame-only']});
+                observer.observe(content, {attributes: true, attributeFilter: ['style']});
+                return [id, fixture];
+            }));
+            window.zoomWheel = (id, delta) => {
+                const { panel } = zoomFixtures[id];
+                const part = panel.hasAttribute('data-frame-only') ? 'frame-icon' : 'tabbar';
+                const target = panel.querySelector(`[data-trellis-part=${part}]`);
+                const rect = target.getBoundingClientRect();
+                target.dispatchEvent(new WheelEvent('wheel', {
+                    bubbles: true, cancelable: true, ctrlKey: true, deltaY: delta, deltaMode: 1,
+                    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+                }));
+            };
+        })()""")
+        for panel in ("tiny", "wide"):
+            initial_width = javascript(f"zoomFixtures.{panel}.panel.getBoundingClientRect().width")
+            javascript(f"zoomWheel('{panel}', -3)")
+            wait_for(f"zoomFixtures.{panel}.panel.getBoundingClientRect().width > 1000")
+            if panel == "tiny":
+                javascript("zoomFixtures.tiny.exitWidth = zoomFixtures.tiny.content.style.width")
+            javascript(f"zoomWheel('{panel}', 3)")
+            wait_for(f"Math.abs(zoomFixtures.{panel}.panel.getBoundingClientRect().width - {initial_width}) < 1")
+            self.assertEqual(javascript(f"zoomFixtures.{panel}.switches"), 2 if panel == "tiny" else 0)
+            if panel == "tiny":
+                self.assertFalse(javascript("zoomFixtures.tiny.reflowedBeforeIcon"))
+                self.assertTrue(javascript("getComputedStyle(zoomFixtures.tiny.surface).display === 'none'"))
+                javascript("zoomFixtures.tiny.exitWidth = null")
+        self.assertEqual(javascript("zoomFixtures.tiny.hiddenWrites"), 0)
+        self.assertGreater(javascript("zoomFixtures.wide.visibleWrites"), 0)
+        self.assertTrue(javascript("""Object.entries(zoomFixtures).every(([id, fixture]) =>
+            fixture.folder === document.querySelector(`[data-view=${id}] .explorer-tree button`))"""))
+
     def test_failed_start_waits_for_its_owned_process_tree_before_enabling_retry(self):
         host = WorkspaceHost(self.root, None, Mock(side_effect=ConnectionError))
         job = host.job = Mock()
@@ -339,7 +517,7 @@ class WorkspaceTests(unittest.TestCase):
 
         surface = "document.querySelector('[data-trellis-part=surface][data-view=sessions]')"
         wait_for(f"{surface}?.getBoundingClientRect().width > 0 && "
-                 "document.querySelector('.session-composer-grip')?.offsetWidth > 0")
+                 "document.querySelector('.session-composer .composer-grip')?.offsetWidth > 0")
         size = javascript(f"window.fixtureResizeSurface = {surface}; [innerWidth, {surface}.offsetWidth]")
         original_size = window.size()
         window.resize(original_size.width() + 200, original_size.height() + 100)
@@ -349,7 +527,7 @@ class WorkspaceTests(unittest.TestCase):
         wait_for(f"innerWidth === {size[0]} && {surface}.offsetWidth === {size[1]}")
 
         composer_box = "document.querySelector('.session-composer textarea').getBoundingClientRect()"
-        grip_box = "document.querySelector('.session-composer-grip').getBoundingClientRect()"
+        grip_box = "document.querySelector('.session-composer .composer-grip').getBoundingClientRect()"
         x, y, width, height = javascript(f"[{composer_box}.x, {composer_box}.y, "
                                          f"{composer_box}.width, {composer_box}.height]")
         grip_x, grip_y, grip_width = javascript(
@@ -368,7 +546,7 @@ class WorkspaceTests(unittest.TestCase):
         QTest.mouseMove(browser, point - QPoint(40, 0), 30)
         wait_for(f"Math.abs({composer_box}.height - {height}) < 2")
         QTest.mouseRelease(browser, mouse, pos=point - QPoint(40, 0))
-        javascript("document.querySelector('.session-composer-grip').focus();")
+        javascript("document.querySelector('.session-composer .composer-grip').focus();")
         QTest.keyClick(browser, Qt.Key.Key_Up)
         wait_for(f"{composer_box}.height > {height + 8}")
 
@@ -496,7 +674,7 @@ class WorkspaceTests(unittest.TestCase):
                  " && document.querySelector('#host-control-error').hidden")
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#voice-launchers button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
-        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
+        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Monitor Settings", "Color Themes"]

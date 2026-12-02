@@ -46,6 +46,8 @@ use the selected machine's checkout and permissions. Closing
 the browser disconnects observation. If a service restarts during a turn, it
 restores the saved Codex thread where available and reports the interruption.
 Submitting a new turn requires an operator action.
+Image attachments travel inline with the submitted turn to the selected host
+so both local and Office PC sessions can receive files chosen in Monitor.
 
 See the [Codex operator guide](../operations.md#codex-sessions),
 [runtime contract](../codex-runtime.md), and [ADR-030 Trellis workspace](030-trellis-workspace.md).

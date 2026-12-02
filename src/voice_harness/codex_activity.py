@@ -50,7 +50,7 @@ def item_view(item):
     return None
 
 
-def put_item(turn, ident, kind, title, text, status):
+def put_item(turn, ident, kind, title, text, status, *, image_count=0):
     items = turn["items"]
     previous = items.get(ident, {})
     if ident not in items and len(items) >= MAX_ITEMS:
@@ -66,14 +66,18 @@ def put_item(turn, ident, kind, title, text, status):
         text = text or previous.get("text", "")
     items[ident] = {"id": ident, "kind": kind, "title": bounded(title)[:400],
                     "text": bounded(text), "status": status}
+    if image_count:
+        items[ident]["imageCount"] = image_count
 
 
 def update_item(turn, item, status):
     display = item_view(item)
     if display is not None:
+        image_count = 0
         if display[0] == "user":
             turn["items"].pop("prompt", None)
-        put_item(turn, item["id"], *display, item.get("status", status))
+            image_count = sum(part.get("type") in ("image", "localImage") for part in item.get("content", []))
+        put_item(turn, item["id"], *display, item.get("status", status), image_count=image_count)
 
 
 def update_delta(turn, method, params):

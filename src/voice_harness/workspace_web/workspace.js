@@ -12,6 +12,7 @@ import { workspaceGroups } from "./workspace_groups.js";
 import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
+import { fileExplorer } from "./file_explorer.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
 import { sessions } from "./sessions.js";
@@ -245,6 +246,7 @@ async function start() {
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
     codex: codexPanel(request, codexStream),
+    fileExplorer: fileExplorer(request),
   };
   const view = id => L.view(id, { id });
   const initial = createDocument(L.row([

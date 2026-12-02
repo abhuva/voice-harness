@@ -3177,9 +3177,12 @@ function createWorkspace(host, initialOptions) {
     setParams: (id, patch) => setParams(id, patch),
     element: (id) => records.get(id).content,
     setBadge: (id, badge) => {
+      if ((badges.get(id) ?? null) === (badge ?? null)) return;
       badges.set(id, badge);
       records.get(id)?.controller.update({ badge });
-      updateTabs();
+      const panel = panelOfView(doc, id) ?? (lifted()?.views.includes(id) ? lifted() : null);
+      const tab = panel && panelDoms.get(panel.id)?.tabs.get(id);
+      if (tab) updateTabBadge(tab, titleOf(id), badge);
     },
     focus: (id) => handle.focus(id),
     close: (id, o) => close(id, o),
@@ -3468,6 +3471,18 @@ function createWorkspace(host, initialOptions) {
     else if (left + tab.offsetWidth > list.scrollLeft + list.clientWidth)
       list.scrollLeft = left + tab.offsetWidth - list.clientWidth + 8;
   }
+  function updateTabBadge(tab, title, badge) {
+    const statusDot = badge?.dot === true ? badge : null;
+    const dot = badge === true || statusDot !== null;
+    const text = badge == null || typeof badge === "boolean" || statusDot ? "" : String(badge);
+    if (tab.badge.textContent !== text) tab.badge.textContent = text;
+    setAttr(tab.badge, "hidden", text || dot ? null : "");
+    setAttr(tab.badge, "data-dot", dot ? "" : null);
+    setAttr(tab.badge, "data-tone", statusDot?.tone ?? null);
+    setAttr(tab.badge, "title", statusDot?.label ?? null);
+    setAttr(tab.el, "data-badge", statusDot ? "status" : dot ? "dot" : text ? "" : null);
+    setAttr(tab.el, "aria-label", statusDot ? `${title} · ${statusDot.label}` : null);
+  }
   function updateTabs() {
     for (const [panelId, dom] of panelDoms) {
       const panel = findPanel(panelId);
@@ -3476,17 +3491,7 @@ function createWorkspace(host, initialOptions) {
         const selected = panel.selected === viewId;
         const title = titleOf(viewId);
         if (tab.title.textContent !== title) tab.title.textContent = title;
-        const badge = badges.get(viewId);
-        const statusDot = badge?.dot === true ? badge : null;
-        const dot = badge === true || statusDot !== null;
-        const text = badge == null || typeof badge === "boolean" || statusDot ? "" : String(badge);
-        if (tab.badge.textContent !== text) tab.badge.textContent = text;
-        setAttr(tab.badge, "hidden", text || dot ? null : "");
-        setAttr(tab.badge, "data-dot", dot ? "" : null);
-        setAttr(tab.badge, "data-tone", statusDot?.tone ?? null);
-        setAttr(tab.badge, "title", statusDot?.label ?? null);
-        setAttr(tab.el, "data-badge", statusDot ? "status" : dot ? "dot" : text ? "" : null);
-        setAttr(tab.el, "aria-label", statusDot ? `${title} · ${statusDot.label}` : null);
+        updateTabBadge(tab, title, badges.get(viewId));
         setAttr(tab.el, "data-type", doc.views[viewId]?.type ?? null);
         setAttr(tab.el, "aria-selected", String(selected));
         setAttr(tab.el, "tabindex", selected ? "0" : "-1");
@@ -3767,7 +3772,8 @@ function createWorkspace(host, initialOptions) {
     setAttr(root, "data-busy", busy ? "" : null);
     for (const record of records.values()) {
       const scale = record.controller.state.scale;
-      record.controller.update({ interactive: !busy && usableAt(record.controller.id, scale) });
+      record.controller.update({ interactive: !busy && record.shell.style.display !== "none" &&
+        usableAt(record.controller.id, scale) });
     }
   }
   const moving = () => camera.moving || tween.active || !!dragActive() || gesture || leaving.size > 0 || entering.size > 0;
@@ -3964,7 +3970,7 @@ function createWorkspace(host, initialOptions) {
       setStyle(dom.el, "clipPath", clip);
       const mode = barMode(panel);
       const bar = mode === "normal" ? tabbarHeight : 0;
-      const frameOnly = lifted()?.id !== panelId && (r.w < FRAME_ONLY.w || r.h < FRAME_ONLY.h + (panel.views.length > 1 ? tabbarHeight : 0));
+      const frameOnly = lifted()?.id !== panelId && frameOnlyAt(panel, r);
       setAttr(dom.el, "data-frame-only", frameOnly ? "" : null);
       if (frameOnly)
         setStyle(dom.el, "--trellis-frame-icon-size", `${Math.max(0, Math.min(40, r.w - 12, r.h - 12))}px`);
@@ -3998,7 +4004,7 @@ function createWorkspace(host, initialOptions) {
       }
       if (!onscreen) continue;
       const body = { x: r.x, y: r.y + bar, w: r.w, h: Math.max(0, r.h - bar) };
-      const reflow = reflowOf(panelId, !!(l || enter), bar);
+      const reflow = frameOnly ? "keep" : reflowOf(panel, !!(l || enter), bar);
       for (const viewId of panel.views) {
         const record = records.get(viewId);
         if (!record) continue;
@@ -4015,6 +4021,7 @@ function createWorkspace(host, initialOptions) {
           frameOnly,
           reflow
         );
+        if (frameOnly) continue;
         setAttr(record.shell, "data-tabbar", mode === "normal" ? null : mode);
         const scale = record.__scale || 1;
         setStyle(
@@ -4074,20 +4081,38 @@ function createWorkspace(host, initialOptions) {
   function inView(r) {
     return r.x < viewport.w - 1 && r.y < viewport.h - 1 && r.x + r.w > 1 && r.y + r.h > 1;
   }
-  function reflowOf(panelId, flying, bar) {
+  function frameOnlyAt(panel, rect) {
+    return rect.w < FRAME_ONLY.w || rect.h < FRAME_ONLY.h + (panel.views.length > 1 ? tabbarHeight : 0);
+  }
+  function reflowOf(panel, flying, bar) {
     if (flying || zooming) return "keep";
     if (!camera.moving || gesture) return "live";
-    const end = restRect(panelId);
-    return end && inView(end) ? { ...end, y: end.y + bar, h: Math.max(0, end.h - bar) } : "keep";
+    const end = restRect(panel.id);
+    // Scale the last full layout down until the icon covers it.
+    return end && inView(end) && !frameOnlyAt(panel, end) ?
+      { ...end, y: end.y + bar, h: Math.max(0, end.h - bar) } : "keep";
   }
   function placeSurface(record, body, selected, z, round, opacity, clip, concealed = false, reflow = "live") {
     const { shell, content, controller } = record;
+    const panel = panelOfView(doc, controller.id) ?? (lifted()?.views.includes(controller.id) ? lifted() : null);
+    const state = {
+      selected,
+      focused: focusedView === controller.id,
+      placement: placementOf(controller.id),
+      panelId: panel?.id ?? controller.state.panelId
+    };
+    if (concealed) {
+      setStyle(shell, "display", "none");
+      setAttr(shell, "inert", "");
+      controller.update({ ...state, visible: false, interactive: false });
+      return;
+    }
     const min = minSizeOf(controller.id);
     const scaleAt = (r) => Math.max(min ? Math.min(1, r.w / Math.max(1, min.width), r.h / Math.max(1, min.height)) : 1, 0.05);
     const safe = scaleAt(body);
     place(shell, body, round);
     setStyle(shell, "zIndex", String(z));
-    setStyle(shell, "visibility", selected && !concealed ? "" : "hidden");
+    setStyle(shell, "visibility", selected ? "" : "hidden");
     setStyle(shell, "opacity", opacity === 1 ? "" : String(opacity));
     setStyle(shell, "clipPath", clip);
     const layoutAt = (r) => {
@@ -4116,18 +4141,15 @@ function createWorkspace(host, initialOptions) {
     setStyle(content, "height", `${height}px`);
     setStyle(content, "transform", transform);
     setAttr(shell, "data-scaled", safe < 0.999 ? usableAt(controller.id, safe) ? "" : "inert" : null);
-    setAttr(shell, "inert", selected && !concealed ? null : "");
+    setAttr(shell, "inert", selected ? null : "");
+    setStyle(shell, "display", "");
     record.__size = { width: Math.round(width), height: Math.round(height) };
     record.__scale = Math.round(safe * 1e3) / 1e3;
-    const panel = panelOfView(doc, controller.id) ?? (lifted()?.views.includes(controller.id) ? lifted() : null);
     const onscreen = inView(body);
     const busy = !!dragActive() || gesture;
     controller.update({
-      visible: selected && !concealed && onscreen && body.w > 1 && body.h > 1,
-      selected,
-      focused: focusedView === controller.id,
-      placement: placementOf(controller.id),
-      panelId: panel?.id ?? controller.state.panelId,
+      ...state,
+      visible: selected && onscreen && body.w > 1 && body.h > 1,
       interactive: !busy && usableAt(controller.id, safe),
       // Size and scale settle once motion stops: views never re-render per frame.
       ...moving() ? {} : {

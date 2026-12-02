@@ -25,7 +25,7 @@ def complete(status):
     notify("turn/completed", turn=turn)
 
 
-thread, turn = None, None
+thread, turn, sandbox = None, None, None
 for line in sys.stdin:
     request = json.loads(line)
     ident = request.get("id")
@@ -37,25 +37,41 @@ for line in sys.stdin:
     if method == "model/list":
         result = {"data": [{"model": "fixture", "displayName": "Fixture", "isDefault": True,
                             "supportedReasoningEfforts": [{"reasoningEffort": "low"}],
-                            "defaultReasoningEffort": "low"}]}
+                            "defaultReasoningEffort": "low"},
+                           {"model": "fixture-next", "displayName": "Fixture Next", "isDefault": False,
+                            "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
+                            "defaultReasoningEffort": "high"}]}
     elif method == "account/read":
         result = {"account": {"type": "fixture"}, "requiresOpenaiAuth": True}
-    elif method == "thread/start":
-        assert params["sandbox"] in ("workspace-write", "danger-full-access")
-        assert params["approvalPolicy"] == ("on-request" if params["sandbox"] == "workspace-write" else "never")
-        thread = uuid4().hex
-        result = {"thread": {"id": thread}}
-    elif method == "thread/resume":
-        thread = params["threadId"]
-        if not Path(f"{thread}.json").exists():
-            emit(id=ident, error={"code": -32600, "message": f"no rollout found for thread id {thread}"})
-            continue
+    elif method == "account/rateLimits/read":
+        assert params is None
+        result = {"rateLimitsByLimitId": {"codex": {
+            "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1796202000},
+            "secondary": {"usedPercent": 28, "windowDurationMins": 10080, "resetsAt": 1796317200},
+        }}, "rateLimits": {}}
+    elif method in ("thread/start", "thread/resume"):
+        sandbox = params["sandbox"]
+        assert sandbox in ("workspace-write", "danger-full-access")
+        assert params["approvalPolicy"] == ("on-request" if sandbox == "workspace-write" else "never")
+        if method == "thread/resume":
+            thread = params["threadId"]
+            if not Path(f"{thread}.json").exists():
+                emit(id=ident, error={"code": -32600, "message": f"no rollout found for thread id {thread}"})
+                continue
+        else:
+            thread = uuid4().hex
         result = {"thread": {"id": thread}}
     elif method == "thread/turns/list":
         archive = Path(f"{thread}.json")
         result = {"data": json.loads(archive.read_text()) if archive.exists() else []}
     elif method == "turn/start":
         assert thread == params["threadId"] and params["summary"] == "concise"
+        assert (params["model"], params["effort"]) in (("fixture", "low"), ("fixture-next", "high"))
+        prompt = next((item["text"] for item in params["input"] if item["type"] == "text"), "")
+        if prompt == "Switch to full fixture":
+            assert (params["model"], params["effort"], sandbox) == ("fixture-next", "high", "danger-full-access")
+        elif prompt == "Restore restricted fixture":
+            assert (params["model"], params["effort"], sandbox) == ("fixture", "low", "workspace-write")
         turn = {"id": uuid4().hex, "status": "inProgress",
                 "items": [{"type": "userMessage", "id": "user", "content": params["input"]}]}
         notify("turn/started", turn=turn)

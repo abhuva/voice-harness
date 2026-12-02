@@ -88,13 +88,14 @@ class CodexBridge:
         endpoint = "/v1/" + path
         route = SESSION_ROUTE.fullmatch(endpoint)
         watch = bool(route and route[2] == "events")
-        allowed = (endpoint in ("/v1/catalog", "/v1/sessions") or watch) if handler.command == "GET" else (
+        allowed = (endpoint in ("/v1/catalog", "/v1/sessions", "/v1/usage") or watch) if handler.command == "GET" else (
             endpoint == "/v1/sessions" or route and not watch)
         if not separator or not allowed or ident != "local" and ident not in peers:
             return handler.json(404, {"error": "Unknown Codex host or route."})
         http = None
         streaming = False
-        timeout = CATALOG_RPC_SECONDS + 12 if endpoint == "/v1/catalog" else 16
+        timeout = CATALOG_RPC_SECONDS + 12 if endpoint == "/v1/catalog" or route and route[2] in (
+            "send", "send-media") else 16
         try:
             if ident == "local":
                 key = self.local_key()

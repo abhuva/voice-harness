@@ -13,9 +13,11 @@ from time import monotonic
 from PyQt6.QtNetwork import QLocalSocket
 
 from .codex_bridge import CodexBridge
+from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
 from .workspace_host import WorkspaceHost
+from .workspace_explorer import WorkspaceExplorer
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_preferences import WorkspacePreferences
 
@@ -28,6 +30,8 @@ ASSETS = {
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/codex_panel.js": ("codex_panel.js", "text/javascript"),
     "/codex.css": ("codex.css", "text/css"),
+    "/file_explorer.js": ("file_explorer.js", "text/javascript"),
+    "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_layout.js": ("workspace_layout.js", "text/javascript"),
     "/workspace_map.js": ("workspace_map.js", "text/javascript"),
@@ -100,6 +104,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
+        self.explorer = WorkspaceExplorer(root)
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
@@ -185,10 +190,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
             return self.server.codex.relay(self)
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
-                             "/api/prompt-file", "/api/ui-settings"):
+                             "/api/prompt-file", "/api/ui-settings", "/api/explorer"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+        if self.path == "/api/explorer":
+            try:
+                return self.json(200, self.server.explorer.current())
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
         if self.path == "/api/ui-settings":
             try:
                 return self.json(200, self.server.preferences.read())
@@ -223,10 +233,12 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         layout_request = self.path == "/api/workspaces"
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
-                and self.path not in ("/api/host", "/api/ui-settings") and self.path not in COMMANDS
+                and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer") and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
         limit = REQUEST_LIMIT if layout_request else MAX_REQUEST if operator else 64 * 1024
+        if codex_request and self.path.endswith("/send-media"):
+            limit = MEDIA_BODY_LIMIT
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
@@ -241,6 +253,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.layouts.change(data))
             if self.path == "/api/ui-settings":
                 return self.json(200, self.server.preferences.change(data))
+            if self.path == "/api/explorer":
+                return self.json(200, self.server.explorer.list_folder(data))
             if self.path == "/api/host":
                 if data not in ("start", "stop"):
                     raise ValueError
@@ -296,7 +310,7 @@ def main():
     app.setApplicationDisplayName("Voice Harness Monitor")
     with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
-                                 choose_prompt=server.select_prompt_file)
+                                 choose_prompt=server.select_prompt_file, explorer=server.explorer)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:

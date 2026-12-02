@@ -47,12 +47,28 @@ flowchart LR
   Directory, Git branch, filesystem changes, and CLI identity belong to the
   selected machine.
 
-The versioned API exposes `GET /v1/catalog`, `GET /v1/sessions`, and
+The versioned API exposes `GET /v1/catalog`, `GET /v1/usage`, `GET /v1/sessions`, and
 `PUT /v1/sessions`. A session exposes `GET /v1/sessions/{id}/events` and
-`PUT` operations `send`, `stop`, and `approve` under that same session path.
+`PUT` operations `send`, `send-media`, `stop`, and `approve` under that same session path.
 The event stream is newline-delimited JSON. The first frame supplies current
 state and recent turns, and later frames update the transcript and approvals.
 Reconnecting opens a fresh stream with current state.
+The panel retains unchanged turns and skips DOM updates when a reconnect
+returns the current transcript and status. Ready and Working badges update
+their own tabs.
+
+Send can include model, reasoning effort, and access settings. The service
+validates them before claiming the turn and saves them with the submission.
+Model and effort are passed to App Server for the turn. Changing access
+resumes the same thread under the selected sandbox and approval policy.
+The media route carries inline image bytes alongside optional prompt text
+to the selected machine. The service validates them before admission and
+passes them as Codex image inputs. Monitor event frames carry an attachment
+count. The service persists the submission receipt, and Codex manages its
+own transcript.
+The usage route reads the signed-in account's Codex rate-limit windows on the
+execution host and shares a short-lived cache across that host's panels.
+The response carries window lengths, remaining percentages, and reset times.
 
 ## Persistence and lifecycle
 
@@ -90,10 +106,14 @@ any clients configured with the previous key.
 Run `.\scripts\test.ps1 -Pattern test_codex.py` for the synthetic App
 Server checks. They cover CLI discovery with a desktop PATH, startup and
 retry coordination, concurrent sessions, routing scope, approvals, Stop,
-and recovery across service restarts. Run the native panel fixture in the
-Monitor WebEngine environment to check interaction with the embedded view.
+turn settings, allowance, image payloads, and recovery across service restarts.
+Run the native fixture in the Monitor WebEngine environment to check the composer,
+weekly allowance bar, and transcript controls. The native
+fixture also checks that idle panels retain their geometry and DOM while a
+neighboring Codex session runs and an idle stream reconnects.
 For live Tailnet acceptance, use the Office PC setup and read-only prompt
-procedure. [Office PC setup and acceptance](operations.md#run-codex-on-office-pc)
+procedure. Check that the selected host's allowance matches its signed-in
+Codex account. [Office PC setup and acceptance](operations.md#run-codex-on-office-pc)
 
 See [ADR-037](adr/037-headless-codex-sessions.md) for the service boundary
 and its alternatives.
