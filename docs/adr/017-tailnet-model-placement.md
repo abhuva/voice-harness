@@ -65,6 +65,10 @@ requires admission by its selected worker.
 The worker keeps completed receipts briefly for recovery. Reply-provider
 delivery retains its separate claim and reconciliation rules.
 
+Synthesis has separate execution and result retrieval limits. Inference and
+PCM transfer have different timing costs, and the host can retry reading a
+result with the same receipt. [Current deadlines](../operations.md#model-routing)
+
 Related [ADR-013 Tailnet presence](013-tailnet-routing.md),
 [ADR-015 Office scoring trial](015-office-jevos.md), and
 [ADR-016 Headless application commands](016-headless-application.md).

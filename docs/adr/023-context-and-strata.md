@@ -37,7 +37,11 @@ Inkling profile would remove the reference behavior for short requests.
 ## Consequences
 
 The first call to each backend includes startup. Long prefill can need
-a larger timeout than a short prompt. Model offers still compete for the
+a larger timeout than a short prompt. In the original Office PC comparison,
+an identical synthetic document of about 27,100 input tokens took about
+385 seconds with llama.cpp and 81 seconds with Strata, including startup.
+The difference illustrates the benefit of configurable deadlines and separate
+offers. Model offers compete for the
 shared GPU and preserve its voice reserve. Clients sending the default
 settings retain the original request fields for older workers.
 

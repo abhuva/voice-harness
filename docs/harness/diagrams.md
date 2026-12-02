@@ -1,10 +1,10 @@
 ---
 title: Architecture diagrams
-description: The voice workflow, independent jobs, and the lifetime of warm speech models.
+description: The voice workflow, Monitor views, independent jobs, and warm speech models.
 kind: reference
 scope: harness
 status: current
-reviewed: 2026-11-30
+reviewed: 2026-12-02
 ---
 
 # Architecture diagrams
@@ -17,7 +17,7 @@ delivery, streamed text, and a terminal outcome.
 
 ```mermaid
 flowchart TB
-    UI["Desktop UI"]
+    UI["Monitor"]
     PH["Phone gateway"]
     A["Application commands"]
     H["Harness"]
@@ -32,7 +32,7 @@ flowchart TB
     UI -->|"Operator commands"| A
     PH -->|"Start and disconnect"| A
     A -->|"Submits and cancels"| H
-    A -->|"Presentation events"| UI
+    A -->|"State and observations"| UI
     H -->|"Admits foreground job"| C
     H <-->|"Durable claims and outcomes"| D
     C -->|"Borrows TTS for the call and STT by residency mode"| S
@@ -106,7 +106,7 @@ flowchart TB
     A -->|"Scoped to the originating call"| L
 ```
 
-## Desktop scoring and monitoring
+## Scoring and monitoring
 
 ```mermaid
 flowchart LR
@@ -118,11 +118,11 @@ flowchart LR
     OJ["Approved Tailnet worker"]
     JW["Worker-owned Jevos process"]
     D[("Rolling SQLite scores")]
-    V["Chat-side heatmap"]
-    M["Monitor window"]
+    V["JevOS panel heatmap"]
+    M["Timeline, Log, and Diagnostics"]
     T["Module activity and call timings"]
     R["Host and model readings"]
-    N["Nodes tab"]
+    N["Nodes panel"]
 
     C -->|"Confirmed operator message or complete provider reply"| A
     A -->|"Completed messages and explicit history seed"| O
@@ -149,7 +149,7 @@ runs the services.
 
 ```mermaid
 flowchart LR
-    D["Desktop tabs"]
+    D["Monitor Local Model panel"]
     A["Application commands"]
     H["Harness admission and claims"]
     C["Completion on execution node"]
@@ -172,4 +172,6 @@ flowchart LR
 ```
 
 See the [voice runtime](../architecture.md) for current adapters and the
-[harness design](README.md) for the intended extension points.
+[harness design](README.md) for the intended extension points. The
+[Codex runtime diagram](../codex-runtime.md) shows the separate coding
+session service.

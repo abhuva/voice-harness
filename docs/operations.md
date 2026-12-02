@@ -2,16 +2,15 @@
 kind: guide
 scope: windows-voice
 status: current
-reviewed: 2026-11-30
+reviewed: 2026-12-02
 ---
 
 # Setup and operation
 
 ## Windows bundle
 
-Point the launcher at the directory containing these subdirectories. On the
-original installation that directory is `kindroid/var`. The launcher tries this
-repository's `var` first, then the sibling bundle. `-Assets` overrides that choice.
+The voice host looks for the Windows speech bundle in this repository's `var`,
+then in the sibling `kindroid/var`. Use `-Assets` to choose another bundle root.
 
 | Location below the bundle root | Required contents |
 |---|---|
@@ -19,18 +18,14 @@ repository's `var` first, then the sibling bundle. `-Assets` overrides that choi
 | `voice/dictate/` | NICA Dictate's local recognizer adapter, model registry and installed ONNX models. |
 | `pocket-tts/4.0.1/` | `voice-engine.exe`, tokenizer, model configurations, weights and voice profiles. Cloning also uses `voice-clone.exe`, `cloning.yaml` and `cloning.safetensors`. |
 
-The existing Kindroid tools checkout documents restoration and rebuilding its
-Windows speech bundle. For a standalone installation, restore that bundle to the
-paths above or install the Python package into a compatible local environment and
-run `voice-harness --root <settings-directory> --assets <bundle-directory>`.
-The package contains the app but the portable interpreter, native executable,
-models and voice recordings are installed separately under their own terms.
-The launcher reuses the bundle in place. The voice process lock, imported
-recordings and saved clone presets are shared
-with the original voice frontend. Close that frontend before starting the new one.
-Each repository has its own credentials and preferences. Set `KINDROID_AI_ID` and
-`KINDROID_API_KEY` in the local `.env` for Kindroid calls. See
-[Reply profiles](#reply-profiles) for compatible endpoints.
+Restore or rebuild the bundle using the Kindroid tools checkout. An installed
+Python package can also point at the bundle with
+`voice-harness --headless --root <settings-directory> --assets <bundle-directory>`.
+The portable interpreter, native binaries, models, and recordings are installed
+separately. Voice hosts sharing a bundle share its process lock, recordings,
+and clone presets, so stop the other voice host before taking over the bundle.
+Set `KINDROID_AI_ID` and `KINDROID_API_KEY` in the harness host's `.env` for
+Kindroid calls. [Reply profiles](#reply-profiles)
 
 ## Desktop window
 
@@ -38,7 +33,8 @@ Use the standard Windows controls to resize or maximize Monitor. Click the
 sidebar button at the top left to show or hide the panel launcher. The
 sidebar runs from the top bar to the status bar and the workspace resizes
 beside it. Click a group heading to expand or collapse it. Click an item to
-open or focus its panel. The sidebar stays open while you work.
+open or focus its panel. **New Codex panel** can open more than one. The
+sidebar stays open while you work and lives outside the dockable layout.
 
 Use the workspace name in the bottom status bar to save or switch
 [named layouts](#named-workspaces). The sidebar keeps its current state
@@ -46,11 +42,12 @@ when you switch layouts.
 Monitor updates live readings in place so polling preserves the focused
 control and visible panel.
 
-| Group | Pages |
+| Group | Views and controls |
 |---|---|
 | Chat | Sessions, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
+| Codex | New Codex panel |
 | Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
@@ -59,14 +56,15 @@ control and visible panel.
 are on the right, and replies and system messages are on the left. Use **Older
 messages** to page back and **Latest messages** to return to the current turns.
 Message bodies display Markdown headings, bold, italics, lists, quotes, and
-code. Raw HTML is displayed as text.
+code. Raw HTML is displayed as text. **Ctrl+Enter** sends a typed message.
 Open **dB Meters** for microphone and output levels, **Profile** to select a
 session or edit its profiles, and **Sound Control** for playback settings.
 Open **Monitor → JevOS** to see the score heatmap.
 
 ## Hermes chat
 
-**Hermes → Hermes Chat** has one local text conversation. **Send** starts a single
+Start the harness to use **Hermes → Hermes Chat**. It has one local text
+conversation. **Send** starts a single
 agent run and includes up to eight recent completed exchanges within a
 24,000-character history budget. The **Run activity** pane shows tool names,
 tool outcomes, and any progress commentary Hermes publishes. **Stop run**
@@ -78,7 +76,7 @@ On Windows, install the native Hermes Agent CLI at
 installed `lfm3-local` model at `http://127.0.0.1:18770/v1`. The launcher
 starts or reuses the loopback inference server and starts a dedicated Hermes
 gateway on port 8642. It keeps the profile and its generated gateway key in
-`var/hermes-local`, and the desktop uses that key at the default origin.
+`var/hermes-local`, and the harness uses that key at the default origin.
 Open **Hermes → Hermes Settings** and choose **Test connection**. The launcher
 profile enables web search and page extraction, browser automation, file
 operations, and persistent memory. The browser can use local Chromium.
@@ -97,13 +95,13 @@ Hermes profile.
 Voice Harness saves prompts, replies, and run receipts in the ignored
 `var/hermes-chat.json` file. A private `var/hermes-run-receipt.json` records
 the current run ID so it can be recovered if the transcript save fails.
-The host and legacy desktop share one pending submission.
-Closing the window detaches monitoring. After
-reopening, use **Check run** or **Stop run** to reconnect to a pending run.
+One submission can be pending at a time. Closing Monitor leaves the host
+tracking the run. Reopen **Hermes Chat** to see it, use **Check run** to refresh
+its status, or **Stop run** to request cancellation.
 If the run ID or outcome is unavailable, check Hermes before acknowledging the
 uncertain result. Voice Harness keeps the original prompt in history.
 
-The offline desktop fixture covers connection checks, tool events, plain-text
+The offline Hermes fixture covers connection checks, tool events, plain-text
 replies, history continuation, and cancellation after window restart. Live
 operator acceptance uses an authorized Hermes profile and a public prompt.
 Confirm that tool activity appears, that the reply is still present after
@@ -118,7 +116,7 @@ used by this integration (developed against 0.172.0). Run `codex login` on
 each machine under the Windows account that will run Codex there.
 Opening a local Codex panel makes Monitor check the service and run
 `.\scripts\start-codex.ps1` if needed. The service stays running after
-Monitor closes and has its own lifecycle. If startup fails, use **Refresh hosts
+Monitor closes and can run while the voice harness is stopped. If startup fails, use **Refresh hosts
 and models** to retry. Monitor writes launcher output to
 `var/codex-startup.log`. The launcher looks for the native CLI on PATH and in
 the current account's standard npm and Scoop Node.js installations, including
@@ -128,6 +126,8 @@ for CLI sign-in and the service. Monitor displays sign-in status.
 
 1. In Monitor's sidebar, open **Codex → New Codex panel**. Choose the machine, a
    root folder on that machine, a Codex model, reasoning effort, and access.
+   Give the session an optional name to distinguish it from others using the
+   same checkout.
    **Restricted** uses Codex workspace-write with approval prompts. Choose
    **Full access** explicitly to use Codex's unsandboxed mode under the service
    account. Complete any required Windows sandbox setup in the Codex CLI under
@@ -150,9 +150,8 @@ for CLI sign-in and the service. Monitor displays sign-in status.
 A lost connection reconnects to the same session. If the service itself
 stopped during a turn, reopen the saved session and check its outcome before
 sending again. The service records interrupted submissions and never replays
-a prompt automatically. Session references and keys live in the ignored
-`var` directory. Keep access to that directory restricted to your operator
-account.
+a prompt automatically. Keep the service's session references and keys in
+the ignored `var` directory private. [Codex runtime](codex-runtime.md)
 
 ### Run Codex on Office PC
 
@@ -168,11 +167,11 @@ Office PC checkout, so check out the desired branch there.
 }
 ```
 
-On Office PC, launch the service with `-Remote` before connecting from the laptop
-and make its loopback port
-available through private Tailscale Serve on a free HTTPS port. Grant the
-operator's Tailnet devices access to that port. The service keeps separate
-local and remote listeners, keys, and session lists. Serve the remote listener.
+Start the service on Office PC with `-Remote` before connecting from the
+laptop. Monitor starts its local service on demand, while the Office PC service
+has its own launcher. Publish the remote loopback listener on port 18774
+through private Tailscale Serve on a free HTTPS port and grant the operator's
+Tailnet devices access to that HTTPS port.
 Set `allow_full` to `true` only if you intend to offer remote Full access to
 holders of the remote key.
 
@@ -196,11 +195,10 @@ Tailscale Serve and transfer the contents of Office PC's
 }
 ```
 
-Choose **Office PC** in the Codex panel. For a live acceptance check, start a
-read-only prompt in a disposable project on each machine, verify that each panel
-shows the selected host's working directory and activity, then close and reopen
-the Office PC panel while its turn is active. The offline fixture exercises
-concurrent sessions, reconnection, approval, cancellation, and remote authorization.
+Choose **Office PC** in the Codex panel. After deployment, start a read-only
+prompt in a disposable project on each machine. Verify the selected host's
+working directory and activity, then close and reopen the Office PC panel
+while its turn is active. [Offline Codex verification](codex-runtime.md#verification)
 
 See [Codex App Server](https://learn.chatgpt.com/docs/app-server),
 [Codex Windows sandbox setup](https://learn.chatgpt.com/docs/windows/windows-sandbox),
@@ -253,7 +251,7 @@ the handset's recovery and replay behavior.
   the selected residency mode after the call ends. A different recognition model
   or thread count takes effect when the next call loads the recognizer. A different TTS
   model, voice or temperature reloads synthesis. A preview also uses the synthesis
-  slot. App exit and foreground memory pressure can release idle models.
+  slot. Host shutdown and foreground memory pressure can release idle models.
 - During native recognition load or decode the status can remain **Stopping**
   until that operation returns. If delivery is unresolved, use **I checked
   delivery** after verifying the outcome with the provider used for that turn.
@@ -369,7 +367,7 @@ Earlier provider-side history remains with the provider. Raw audio stays
 in the live audio path, with bounded handset replay during an active call.
 
 Treat the session database and its WAL sidecar as private conversation data.
-For a simple backup, close the app cleanly and copy `sessions.sqlite3` to private
+For a simple backup, stop the harness cleanly and copy `sessions.sqlite3` to private
 storage. For a live backup use SQLite’s backup API. The existing
 `var/state.sqlite3` holds runtime and delivery recovery records. Preserve it
 alongside the session backup if you need recovery state. Restore while the host
@@ -386,14 +384,14 @@ In [Monitor](#monitor), open **Routing** and set **Text completion** to **This m
 or a named approved worker, then click **Save routing**. Open **Chat → Local
 Model** to see the saved destination and choose one of its advertised
 models. **Automatic** looks for an available node with the selected model and
-backend. The tab reports which node ran the prompt. **Save settings** stores
+backend. The panel reports which node ran the prompt. **Save settings** stores
 generation settings on the caller for this destination and model. You can also
 edit the form and send a one-off request. Enter a profile name and click
 **Save model profile** to reuse the selected model and settings in **Sessions**.
 Select **New local model profile** in the picker to save another. The test
-prompt, system prompt, and output in this tab are for the playground. Save a
+prompt, system prompt, and output in this panel are for the playground. Save a
 system prompt for conversations through **Profile → Prompt profiles**.
-The tab uses the shared interactive
+The panel uses the shared interactive
 job slot, so finish the current call, preview, or generation before starting one.
 
 The bundled setup advertises `lfm3-local` and `lfm3-abliterated` wherever their
@@ -407,8 +405,8 @@ The latter is a [Q4_K_M GGUF conversion of OrcaRouter’s model](https://hugging
 
 Edit the **System prompt** and **User prompt**, then click **Send** or press
 **Ctrl+Enter**. Generation settings include streaming, temperature, output token
-limit, top-p, top-k, repetition penalty, and seed. **Load file** opens a UTF-8
-Markdown prompt such as `var/lfm3/test-prompt.md`. Save edits in your editor,
+limit, top-p, top-k, repetition penalty, and seed. **Load file…** opens a UTF-8
+Markdown or text file as the system prompt. Save edits in your editor,
 then click **Reload file**. On supported llama.cpp servers, the module
 counts the formatted prompt and checks it against the context limit before
 generating.
@@ -424,14 +422,15 @@ to keep a longer timeout for document or agent requests. The engine's token
 window and the routed request's 8 MiB envelope also apply.
 
 **Thinking mode** offers **Off**, **On**, and **Server default**. With
-thinking on, choose a token limit and look in the **Thinking** tab for the
+thinking on, choose a token limit and expand **Thinking** for the
 trace. **Max output tokens** covers both thinking and the final response.
-The **Chat output** tab and carried history contain the final response.
+The output transcript and carried history contain the final response.
 
 Clear **Include previous turns** to send each prompt independently. **Stop** cancels the current
 generation. **Clear chat** also cancels a running generation and resets the
-conversation, while **Clear prompts** empties the two text fields. The window
-keeps prompts and replies in memory for the session.
+conversation, while **Clear prompts** empties the two text fields. The host
+keeps the completion conversation in memory. The prompt fields belong to the
+panel, so save reusable prompts in a file or prompt profile before closing it.
 
 ### Enable completion on a worker
 
@@ -506,20 +505,18 @@ own zero-effort behavior when **Thinking mode** is **Off**.
 }
 ```
 
-Reopen the desktop app or restart the worker after editing the configuration.
-Changes on disk or at an already configured endpoint are picked up by the
-next discovery refresh. Existing deployments can keep using
-`var/completion-endpoint.json` for a single additional loopback server.
+Restart the voice host for local discovery or restart the execution worker
+after editing its configuration. Changes at a configured endpoint can be
+picked up by discovery refresh. `var/completion-endpoint.json` also supports
+a single additional loopback server.
 
 ### Inkling 2 Mini on Office PC
 
-Select `inkling-2-mini-iq4-nl` in **Text completion** with **Office PC** as
+Select `inkling-2-mini-iq4-nl` in **Chat → Local Model** with **Office PC** as
 the saved route. The verified profile serves ggml-org's IQ4_NL GGUF through
 llama.cpp b12845 on the RTX 5070 Ti. It uses a 4,096-token context, a
 16-token microbatch, and keeps the first 16 layers' expert weights in system
-RAM. The Office profile accepts text prompts. On 2026-11-29 it returned
-`OK` and `37` in separate authenticated Tailnet jobs, each in about 25 seconds
-including a cold load. [GGUF release](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)
+RAM. The Office profile accepts text prompts. [GGUF release](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)
 · [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/tag/b12845)
 
 The two long-context offers are `inkling-2-mini-llamacpp-32k` and
@@ -529,10 +526,11 @@ latter uses the Strata 0.2.23 HTTP server and its pinned 0.1.71 CUDA engine
 with FP8 conversation memory. Each uses the same node reservation and stops
 its private server at the end of the job. [Strata release](https://github.com/Niko1221/Strata/releases/tag/v0.2.23)
 
-The enrolled desktop has saved starting settings for both Office PC offers.
-They use a 262,144-character limit, a 1,200-second generation timeout, and
-a 1,024-token output budget. Use **Save settings** to change them for either
-offer. Leave room for output in the 32,768-token window.
+For long-document comparisons, use the same prompt and limits on both offers.
+A 262,144-character limit, a 1,200-second generation timeout, and a
+1,024-token output budget give both offers the same starting limits. Use
+**Save settings** on each offer to keep them. Leave room for output in the
+32,768-token window.
 
 For a managed Strata profile, add a `gguf` entry using `engine: "strata"`,
 `backend: "cuda"`, and the usual model, runner, context, and resource fields.
@@ -552,27 +550,16 @@ order. The Office llama.cpp profile enables flash attention, uses a
 The Strata profile budgets 2.5 GiB of GPU memory and 12 GiB of host memory
 for experts. Each budget is specific to this model and machine.
 
-On 2026-11-29, both profiles recovered three exact synthetic codes from
-different positions in the same 132,461-character document, about 27,100
-input tokens. The authenticated Office PC route took 384.5 seconds with
-llama.cpp and 80.6 seconds with Strata, including server startup. Both
-requests used a 1,024-token output budget. Sampled free VRAM stayed above
-the 1,536 MiB voice reserve on both runs.
-
 ### SenseNova Loop 9B on Office PC
 
 Save **Office PC** as the text completion route and select
-`sensenova-loop-9b` in **Text completion**. This offer uses SenseNova's
+`sensenova-loop-9b` in **Chat → Local Model**. This offer uses SenseNova's
 5.8 GB Q4_K_M GGUF and a separate llama.cpp build from the publisher's
 pinned fork. The Office profile uses Vulkan on the RTX 5070 Ti and a
 32,768-token window. The worker starts the runner on loopback for each
 request and uses the same GPU reservation as other managed completion offers.
 [Official GGUF](https://huggingface.co/sensenova/SenseNova-Loop-9B-GGUF/commit/b489b15c1e359e6ad429566ab02067bc4b1b12b5)
 · [Pinned runner source](https://github.com/OpenSenseNova/llama.cpp/commit/24ea7bb78410e0f0f7bbb362e37c60cd9ecfc761)
-
-On 2026-11-29, authenticated Tailnet jobs returned `ORCHID` in 5.4 seconds
-and recovered `MAGENTA-72` from a 6,861-token synthetic document in 23.6
-seconds. Both timings include runner startup.
 
 ### Headless completion
 
@@ -586,10 +573,10 @@ explicit loopback endpoint directly through `voice_harness.completion.generate()
 
 ### LFM3 Playground
 
-**Start LFM3 Playground.bat** still opens the standalone local launcher with
+**Start LFM3 Playground.bat** opens the standalone local launcher with
 the same generation engine. It accepts a manually entered loopback endpoint.
 Its bundled router can keep one LFM3 model warm until the idle timeout.
-The integrated **Text completion** tab uses the approved-worker catalogue.
+Monitor's **Chat → Local Model** panel uses the approved-worker catalogue.
 
 For persona tests, use these sections in the prompt file.
 
@@ -624,9 +611,10 @@ Python package, install `voice-harness[monitor]` and run
 `voice-harness-monitor --root <installation>` from that environment.
 To start the headless host, open `Start Monitor.bat` and click the red
 **Stopped** status in the top bar. The status shows **Starting…** until
-Monitor connects. To stop a headless host, click the green **Connected**
-status and choose **Yes**. This requests graceful shutdown and cancels active
-work. For a host running in the old desktop, close the old desktop window.
+Monitor connects. The green **Connected** status means Monitor can reach the
+local harness. Click it and choose **Yes** to request graceful shutdown of a
+headless host. A host running inside the legacy desktop stops when that
+desktop closes.
 If the host fails to connect within 30 seconds, Monitor cleans up the startup
 and lets you retry by clicking **Start failed**.
 You can also run `.\scripts\start.ps1 -Headless` in a separate terminal.
@@ -638,11 +626,8 @@ Reopen Monitor to reconnect to a call in progress.
 Use `-Root <existing-installation>` when launching from a separate checkout
 against an existing host's state. Use the same `-Root` for Monitor setup and
 launch. `-ClassicMonitor` opens the classic view from the speech bundle.
-**Open playback receiver** still opens the separate phone receiver page in
-your browser when you choose it in Settings.
-See [ADR-029](adr/029-standalone-monitor.md) and
-[ADR-030](adr/030-trellis-workspace.md), and
-[ADR-031](adr/031-embedded-monitor-window.md).
+**Settings → Open playback receiver** opens the phone receiver page in your
+browser. [Monitor design](adr/029-standalone-monitor.md) · [Trellis workspace](adr/030-trellis-workspace.md) · [Windows embedding](adr/031-embedded-monitor-window.md)
 
 Click the current theme in the top bar to cycle your selected palettes.
 Use **UI → Color Themes** to manage the cycle. Use the sidebar's **Workspace**
@@ -674,10 +659,10 @@ Click another workspace name to load that workspace's saved layout.
 
 Edits are temporary until you save. Switching to another workspace or
 closing Monitor discards unsaved layout changes. Monitor reopens the last
-selected workspace from its saved layout. On upgrade, Monitor uses the
-existing named snapshots. An older installation with one layout keeps it
-as **Default**. Monitor keeps up to 24 workspaces in
-`var/workspace-layout.json`. See [ADR-036](adr/036-explicit-workspace-saves.md).
+selected workspace from its saved layout. Monitor keeps up to 24 workspaces
+and the saved map in `var/workspace-layout.json`. If another Monitor window
+saves a newer revision, the current window reloads the saved workspaces.
+Review the layout before retrying the save. [Explicit saves](adr/036-explicit-workspace-saves.md)
 
 ### Workspace Map
 
@@ -717,8 +702,7 @@ order. Dark and Light are included by default.
 
 The applied theme, customized colors, cycle list, and zoom mode are shared by
 all workspaces in this Monitor installation and saved in
-`var/monitor-settings.json`. On upgrade, Monitor initially takes the palette
-from the workspace that was selected at the time.
+`var/monitor-settings.json`.
 
 ### Nodes and activity
 
@@ -756,10 +740,10 @@ Choose a time range or filter to a machine, then click a bar for its details.
 Open an entry to see the same stage, duration, outcome, model,
 and originating IDs when available. Each process keeps a bounded stage history
 in memory, so reopening Monitor can show work that ran while it was closed.
-A worker software update is needed for remote stage and utilization readings.
-When Windows GPU counters fail, Nodes labels the retained GPU readings until
-a fresh reading replaces them. Diagnostics reports failed hardware samples and
-keeps any previous readings visible.
+Remote stage and utilization readings require a worker that publishes them.
+When Windows GPU counters fail, Nodes marks retained GPU utilization as stale
+until a fresh collection succeeds. Diagnostics reports failed local hardware
+samples and keeps the previous readings visible.
 
 **Diagnostics** includes local host and Python CPU, available RAM,
 loaded models, active modules, durable job claims, and call timings.
@@ -768,7 +752,7 @@ host RAM, CPU usage, GPU usage and dedicated VRAM. CPU is a percentage of the
 machine's total CPU capacity. GPU shows the worker's busiest Windows GPU engine.
 The CPU recognizer shares the Python process, so its CPU column shows **Shared**
 and its host RAM is the working-set increase observed at load. An em dash marks
-an unavailable reading. The tab also shows the last cold STT load time and the
+an unavailable reading. **Models** also shows the last cold SST load time and the
 observed host working-set decrease at idle unload.
 **Modules** shows activity for the built-in module list and active connectors
 and scorers. **Jobs** shows recent durable claims and terminal outcomes.
@@ -800,8 +784,9 @@ Confirm the applicable tier with the rights holder if those counts differ.
 
 ## Jevos
 
-In **Jevos**, choose **Local laptop** under **Run scoring on**, choose a
-**Scoring device**, set the yes/no questions, and click **Save Jevos settings**.
+In **Monitor → Routing**, set **Jevos** to **This machine** to score locally.
+Open **Monitor → JevOS**, choose a **Scoring device**, set the yes/no questions,
+and click **Save Jevos settings**.
 When a local scoring job is admitted, the app starts or reuses its loopback
 worker.
 
@@ -815,12 +800,12 @@ worker.
   `.\scripts\setup-jevos-vulkan.ps1` from the repository once, then select
   **GPU (Vulkan)** and save. Setup verifies the model and runner and installs
   them under `var/jevos-vulkan/`. GPU scores can differ from CPU scores.
-  If GPU initialization fails, use the footer to diagnose it or save the CPU device.
+  If GPU initialization fails, check the status in **JevOS** or save the CPU device.
 
 To turn scoring off, clear **Enable Jevos decision scoring** and click
 **Save Jevos settings**. This applies during a call and persists across restarts.
-The footer shows when laptop scoring has stopped and any owned local model
-has unloaded. With scoring off, the heatmap is hidden and Jevos collects no
+The panel reports when local scoring stops and its model unloads. With
+scoring off, the heatmap is hidden and Jevos collects no
 conversation context. Your current call continues. When you re-enable scoring,
 the heatmap shows saved scores and new samples start with three complete messages
 received after re-enabling. You can save a different scoring device with Jevos off.
@@ -829,20 +814,20 @@ Your last saved CPU folder and questions are kept.
 After an outgoing message is confirmed or the selected provider completes a reply, Jevos
 can score the latest three complete messages with their full paragraph breaks.
 Displayed history can supply context. If scoring waits for resources, the
-newest pending snapshot replaces older waiting snapshots. The footer shows
-waiting, loading, scoring, or the outcome across tabs. Foreground jobs take
+newest pending snapshot replaces older waiting snapshots. The panel shows
+waiting, loading, scoring, or the outcome. Foreground jobs take
 priority. Jevos GPU scoring waits for dictation or the current reply to finish.
 When speech preempts an active GPU score, Jevos queues the snapshot again
 unless a newer one arrived. A dropped or empty utterance releases the speech
 gate when capture returns to listening.
 After a local score, the model can stay warm for up to 30 seconds between requests.
-When memory blocks a local score, the footer identifies host RAM or dedicated
+When memory blocks a local score, the status identifies host RAM or dedicated
 VRAM and shows the estimated need and available budget for the job. The Monitor
 shows system-wide free memory. Scoring can wait while speech models stay loaded.
 The GPU worker has a 4,096-token context and reports an error if the full
 evidence and question exceed it.
 
-The heatmap beside the chat shows questions vertically and sample time
+The **Scores** heatmap in **JevOS** shows questions vertically and sample time
 horizontally. Scroll right for the newest samples. Each cell gives Jevos's
 estimated probability of **yes**. Hover for the full question, timestamp,
 score, and model. Changing a question preserves the wording of earlier samples.
@@ -865,28 +850,29 @@ completion**, then click **Save routing**.
 
 Model and CPU or GPU choices come from Monitor's **Voice → SST**, **Voice → TTS**,
 and **JevOS** panels.
-For a named worker, the corresponding tab shows its installed model and device
+For a named worker, the corresponding panel shows its installed model and device
 combinations. **TTS** also shows the worker's voices, and **SST** allows a
-thread count for the chosen route. Each tab saves a separate model choice for
+thread count for the chosen route. Each panel saves a separate model choice for
 **This machine**, **Automatic**, and each named worker. **Automatic** shows
 choices from reachable approved nodes and matches the exact model, device,
 and voice version where applicable. If a saved choice becomes unavailable,
-open the matching tab and save an installed replacement.
+open the matching panel and save an installed replacement.
 Speech routes are
-chosen at call start and stay fixed for that call. The **Chat** tab displays
+chosen at call start and stay fixed for that call. **Chat → Sessions** displays
 the nodes used. **Speak preview** also uses saved TTS placement with the model
 and voice shown in its form. Jevos uses the placement saved for new scoring
 work and records the selected worker in the heatmap.
 
-For a named worker, open **Worker settings** in the module tab to inspect its
-defaults. Authorized clients can change them with **Save to _worker name_**.
+For a named worker, expand **Worker SST defaults**, **Worker TTS defaults**,
+or **Worker Jevos defaults** in the corresponding panel. Authorized clients
+can change them with **Save worker defaults**.
 The worker stores them in `var/worker-stt.json`, `var/worker-tts.json`, or
-`var/worker-decision.json`. Select **Use worker defaults** and save the
+`var/worker-decision.json`. Select **Use worker default** and save the
 module settings to follow them on new calls, previews, or Jevos scoring jobs.
 Active calls keep their chosen speech settings. SST timing and keep-warm policy,
 Jevos questions, and the **Enable Jevos decision scoring** switch stay with the
 caller. Jevos can be disabled while its worker is offline.
-If another client saved newer defaults, use **Reload worker settings** before
+If another client saved newer defaults, use **Reload worker defaults** before
 editing again. Restart the worker after installing or replacing a model or
 voice so it publishes the updated catalogue.
 
@@ -894,9 +880,11 @@ The call host keeps microphone capture, interruption, playback, and external
 reply delivery. A remote recognizer receives bounded audio chunks. A remote
 synthesizer receives short text segments and returns PCM for local playback.
 The worker only receives the selected capability's input after reserving it.
-Each synthesis job gets up to 240 seconds on the worker, with 30 extra
-seconds for the host to receive the result. A synthesis result request can
-take up to 15 seconds, with a 30-second recovery window for a failed read.
+Each synthesis job gets up to 240 seconds on the worker. After submission, the
+host allows up to 270 seconds for execution and result retrieval. A single
+result request has a 15-second deadline, and a failed read has a 30-second
+recovery window within the overall host deadline. A **reading result** error
+can therefore occur before the synthesis execution deadline.
 Recognition and model warm-up jobs keep their 90-second worker limit.
 SST respects the saved idle or keep-warm setting on its execution node.
 Jevos stays warm after scoring. A worker keeps a healthy Jevos model through
@@ -1030,18 +1018,16 @@ The Office job directory retains authenticated receipts and
 reports. Handle both the local artifacts and Office reports as repository
 data. Review copies held by the live process are removed on normal exit.
 
-### Verification
+### Verify Office Pi review
 
 The offline fixture exercises authentication, claims, reports, repeated
 submissions, cancellation, and restart recovery. Run
 `.\scripts\test.ps1 -Pattern test_review.py`.
 
-On 2026-11-29, the Office RTX 5070 Ti completed a synthetic cold review over
-Tailscale in 16.5 seconds. Pi cited both lines of a planted documentation and
-code mismatch. Available VRAM went from 10,994 MiB to a sampled minimum of
-2,157 MiB and returned to 10,992 MiB after the job. A separate live job was
-cancelled during model loading. Office confirmed cancellation and released its
-slot. An unauthenticated status request was rejected.
+For live acceptance, submit a small committed synthetic example containing a
+known inconsistency. Verify that the result cites the expected files and
+lines. Cancel a separate job during startup and verify that the worker
+releases its slot and model.
 
 ## Phone calls
 
@@ -1119,10 +1105,11 @@ stays open and a later utterance starts a new turn. The host retains the
 unconfirmed turn for desktop review. An earlier unresolved turn appears as
 an issue on the phone and a phone call can still start.
 
-To enable phone mode when opening **Start Voice Harness.bat**, save an ignored
+To enable phone mode when starting the host from Monitor, save an ignored
 `var/phone-launch.json` with an `origin` field containing the private HTTPS
 address and an optional `iceAddress` field containing the host's Tailscale IPv4
-address. Use `-Phone:$false` with `scripts/start.ps1` for a desktop-only launch.
+address. To start the host without its phone gateway for one run, use
+`.\scripts\start.ps1 -Headless -Phone:$false`.
 
 Push-to-talk streams the reply over the same secure connection that carries
 the phone controls. WebRTC uses the HTTPS connection for setup and a separate
@@ -1144,20 +1131,18 @@ Monitor's **Settings** directly from that PC.
 
 ### Host phone calls without opening the desktop
 
-Create a session and save the speech settings in the desktop first.
-Close the desktop instance. With the optional phone runtime installed and
-Tailscale Serve running, start the same application in a console.
+With the optional phone runtime installed and Tailscale Serve running, stop
+any harness already using the installation and start the host in a console.
 
 ```powershell
 .\scripts\start.ps1 -Phone -Headless -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'
 ```
 
 Open the printed address on the phone while signed in to Tailscale. Open Monitor
-independently to check the host, edit routing, or set the phone playback destination.
-Both launch modes use the same session database, call slot, local state, and speech
-bundle locks. Press **Ctrl+C** in the host console to stop the service and wait
-for active work to settle. Use the desktop to reconcile unconfirmed turns
-after checking the provider.
+independently to select a saved session, edit routing, or set the phone playback
+destination. Press **Ctrl+C** in the host console to stop the service and wait
+for active work to settle. Use **Chat → Sessions** in Monitor to reconcile an
+unconfirmed turn after checking the provider.
 
 ## TTS and voice cloning
 
@@ -1175,7 +1160,7 @@ files into its existing recording library.
    within each clip, the total reference duration (3–30 seconds), and the preset's
    default temperature. Use at least three seconds of audible speech across the
    clips. The worker divides the duration across the selected recordings.
-3. Click **Clone and save new preset**. The footer reports clips prepared and then
+3. Click **Clone and save new preset**. The panel reports clips prepared and then
    shows the encoding stage. Once complete, the recipe and voice state are stored
    together in the bundle's `presets/<id>/`. Use **Load clone settings** to start
    from an earlier recipe and create another version.
@@ -1237,19 +1222,23 @@ uv run --locked python -m unittest discover -s tests -p test_harness_contract.py
 uv run --locked python -m unittest discover -s tests -p test_call.py -v
 ```
 
-On the supported Windows speech bundle, run `.\scripts\test.ps1` for the offline suite, or use `-Pattern test_window.py
--TimeoutSeconds 30` for a targeted check. `-LocalModels` also loads the installed
+On the supported Windows speech bundle, use `.\scripts\test.ps1` for offline
+tests. Use `-Pattern test_workspace.py -TimeoutSeconds 30` for targeted
+Monitor adapter checks. To run the full suite within the per-process timeout,
+run it in batches.
+
+```powershell
+.\scripts\test.ps1 -Pattern 'test_[a-m]*.py'
+.\scripts\test.ps1 -Pattern 'test_[n-p]*.py'
+.\scripts\test.ps1 -Pattern 'test_[q-z]*.py'
+```
+
+`-LocalModels` also loads the installed
 multilingual recognizer, 18M Alba, the 18M clone encoder, 7M Alba, and Jevos if
 its OpenVINO bundle is installed. It decodes
 synthetic silence, builds a preset from a generated waveform, renders fixture
 sentences to PCM, checks resident-process measurements, and scores synthetic chat messages. These checks use
 temporary clone files and run without real audio devices or Kindroid.
-
-The desktop fixture simulates a smaller display and checks that long status
-text expands the scrollable content, the tab rows stay visible, and the Call
-button remains reachable. It also checks the tab groups, the Nodes-to-Phone
-link, and that the compact Chat page fits with Playback expanded at the
-default window height.
 
 Audio fixtures also exercise two seconds of pre-roll, capture during a cold load,
 short overlaps, and sustained speech with brief microphone loss during a reply.
@@ -1282,13 +1271,9 @@ worker's TTS catalogue and check that a synthetic preview and call use it.
 output, and model switching with a loopback fixture. `test_completion.py`
 checks headless generation, discovery with and without a compatible runner,
 Strata launch selection, extended deadlines, streaming, cancellation, and
-exclusion across two processes sharing the GPU lock. The desktop fixture
-checks saving and restoring the prompt limit and timeout for a routed model.
-
-On 2026-11-29, the Office worker returned `OK` from `lfm3-local` and
-`bonsai-2.5-27b` in consecutive authenticated Tailnet jobs. LFM3 used a
-4,096-token context and Bonsai used 32,768. The Pi worker also returned the
-expected heading from a separate synthetic one-file snapshot.
+exclusion across two processes sharing the GPU lock. On an enrolled worker,
+send a short synthetic prompt and check the completion panel's selected node,
+context accounting, and terminal state.
 
 After phone runtime setup, run `.\scripts\test.ps1 -Pattern test_phone.py`.
 The fixture checks the Serve login and browser origin, a single phone call, push-to-talk release, and
@@ -1310,6 +1295,11 @@ headless lifecycle commands, settings forwarding, and saving and switching
 layouts while the host stays active. For installed-worker acceptance, use Monitor to check an
 approved worker's readings and activity with synthetic input. Close Monitor
 while the work runs, reopen it, and inspect the stages in the timeline.
+
+Use `.\scripts\test.ps1 -Pattern test_codex.py` for startup, concurrent sessions,
+approvals, cancellation, and remote authorization. The native Monitor fixture
+requires the dedicated Qt WebEngine environment and runs the Codex panel
+against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
 
 Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
 settings snapshots, transcript paging, and delivery recovery. A synthetic

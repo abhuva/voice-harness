@@ -7,7 +7,7 @@ reviewed: 2026-12-01
 
 # ADR-034 Save and switch named workspaces
 
-[ADR-036](036-explicit-workspace-saves.md) updated the save policy.
+[ADR-036](036-explicit-workspace-saves.md) superseded the original autosave policy.
 
 ## Context
 
@@ -17,31 +17,20 @@ already saved one working arrangement across launches.
 
 ## Decision
 
-We kept automatic saving for the working layout and added named snapshots.
-**Save workspace as** captures the current panels, nested groups, and
-navigation, then selects the new name. Selecting a different workspace loads
-its saved snapshot.
+We added named snapshots in the local Monitor adapter. Each snapshot captures
+panels, nested groups, and navigation. The operator switches between them
+from the status bar. Saving in the adapter lets the layouts survive the
+off-the-record browser session.
 
-The local Monitor adapter stores the selected name, working layout, and
-snapshots together. A single atomic write changes the selection and working
-layout. Autosaves carry the selection revision so delayed writes from an older
-window cannot replace a newly selected layout. An existing single layout
-becomes **Default**.
-
-We considered updating each saved workspace in place as the operator edited
-it. Explicit snapshots preserve the previous setup when the operator
-rearranges panels before choosing **Save workspace as**. We use the local
-adapter's existing storage boundary so saved workspaces survive the embedded
-browser's off-the-record session.
+We considered updating each snapshot automatically as its panels were moved.
+Named snapshots let operators preserve an arrangement while experimenting.
+The first implementation also restored a separate automatic working draft.
+That behavior led to the explicit-save decision in ADR-036.
 
 ## Consequences
 
-An application restart reopened the selected workspace's working layout.
-Switching originally loaded the destination's saved snapshot.
-[ADR-035](035-workspace-map.md) updated switching to remember a working layout
-for every workspace. [ADR-036](036-explicit-workspace-saves.md) replaced that
-behavior with explicit saves. Layout operations are local to Monitor. The host
-continues its calls and model work through layout changes.
+Layout operations are local to Monitor. The host continues calls and model
+work through workspace changes. [Current workspace controls](../operations.md#named-workspaces)
 
 Related [ADR-030](030-trellis-workspace.md) and
 [ADR-033](033-trellis-operator-workspace.md).

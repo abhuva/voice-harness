@@ -11,7 +11,7 @@ reviewed: 2026-12-01
 
 Marc wanted to arrange many named workspaces visually and reach them by
 zooming beyond the current workspace. The status bar already switched
-between saved snapshots. Only the active workspace kept a working layout.
+between saved snapshots.
 
 ## Decision
 
@@ -28,10 +28,9 @@ That would couple workspace navigation to the lifetime and rendering of
 every child workspace. A geometry-only map keeps rendering cost tied to
 the number of tiles and avoids capturing conversation content in previews.
 
-We kept the named snapshots from [ADR-034](034-named-workspaces.md) and
-originally gave every workspace an independent working layout.
-[ADR-036](036-explicit-workspace-saves.md) moved workspace and map persistence
-to explicit save commands.
+The map uses the named snapshots from [ADR-034](034-named-workspaces.md).
+Workspace and map persistence follow the explicit save policy in
+[ADR-036](036-explicit-workspace-saves.md).
 
 ## Consequences
 

@@ -41,10 +41,11 @@ processes, with shared failure and lifecycle management across threads.
 ## Consequences
 
 Each enabled machine runs its own service under an authenticated Codex CLI
-profile. Sessions use the selected machine's checkout and permissions. Closing
+profile. Office PC starts its remote listener on the execution host. Sessions
+use the selected machine's checkout and permissions. Closing
 the browser disconnects observation. If a service restarts during a turn, it
 restores the saved Codex thread where available and reports the interruption.
 Submitting a new turn requires an operator action.
 
-See the [Codex operator guide](../operations.md#codex-sessions) and
-[ADR-030 Trellis workspace](030-trellis-workspace.md).
+See the [Codex operator guide](../operations.md#codex-sessions),
+[runtime contract](../codex-runtime.md), and [ADR-030 Trellis workspace](030-trellis-workspace.md).

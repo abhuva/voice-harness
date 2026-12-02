@@ -29,10 +29,9 @@ the predefined arrangement and remove the background layout save queue.
 
 ## Consequences
 
-Existing named snapshots and the previous map become the starting
-arrangements. Monitor opens the selected snapshot after restart.
-An older single layout becomes **Default**. Changes made to layouts in
+Monitor opens the selected snapshot after restart. Changes to layouts in
 the current window need an explicit save to survive closing the window.
+Theme and zoom preferences have their own storage and apply across layouts.
 
 Related [ADR-034](034-named-workspaces.md) and
 [ADR-035](035-workspace-map.md).

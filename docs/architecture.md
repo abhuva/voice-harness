@@ -2,7 +2,7 @@
 kind: reference
 scope: voice-harness
 status: current
-reviewed: 2026-11-30
+reviewed: 2026-12-02
 ---
 
 # Voice runtime
@@ -19,12 +19,13 @@ audio. Desktop and phone calls share that slot and the turn sequence.
 | Module | Contract |
 |---|---|
 | `application.py`, `call_runtime.py` | Accept desktop or phone commands, compose the saved adapters, and run the operation on a Python worker thread. Own the foreground job's connection bindings and the handoff to scoring. |
-| `window.py`, `tab_navigation.py`, desktop views | Render application events and observations. Own the two fixed tab rows, page scrolling, and unsaved form edits. The navigation only changes which page is visible. |
+| `workspace_window.py`, `workspace_app.py`, `workspace_web/` | Host the Trellis views in a Qt WebEngine window. Relay explicit operator commands and present saved settings, live stages, and transcript pages. Own focus, unsaved edits, and layout. |
+| `monitor_ipc.py`, `monitor_service.py`, `monitor_operator.py` | Publish same-user host observations and apply operator commands through the host. Keep voice admission, saved sessions, playback, and delivery recovery with the controller. |
 | `harness.py`, `work_store.py`, `events.py` | Admit, claim, cancel, and finish durable jobs. Fan out scoped lifecycle notifications. |
 | `admission.py`, `profiler.py`, `resources.py` | Reserve call memory, assess worker estimates, and sample and persist process measurements. |
 | `residency.py` | Own the app's resident STT, TTS, and decision slots, grant exclusive model access, expire idle STT leases, and publish model lifecycle events. |
-| `telemetry.py`, `hardware.py`, `monitor.py` | Collect text-free call timings and module state. Expose host observations, model usage, and recent jobs to read-only clients. |
-| `decisions.py`, `jevos.py`, `jevos_vulkan.py` | Collect complete-message snapshots, submit scoring work, run or delegate the scorer, and store completed scores. `decision_view.py` renders the scores and edits settings. |
+| `telemetry.py`, `hardware.py`, `monitor_inventory.py` | Collect text-free call and module timings, sample host utilization, and refresh Tailnet inventory. |
+| `decisions.py`, `jevos.py`, `jevos_vulkan.py` | Collect complete-message snapshots, submit scoring work, run or delegate the scorer, and store completed scores. The JevOS view presents scores and settings. |
 | `placement.py`, `node_inventory.py` | Identify the installed node, discover approved worker offers, and select a compatible location for a capability. |
 | `node_protocol.py`, `node_adapters.py`, `node_worker.py` | Carry bounded model jobs over a private authenticated connection. The execution node reserves resources, loads models, returns scoped results, and isolates a capability whose native cleanup failed. |
 | `completion.py`, `completion_http.py`, `lfm3_prompt.py` | Validate text requests, check context, run cancellable loopback HTTP, and decode streamed text and thinking. This path runs without a Qt event loop. |
@@ -44,16 +45,31 @@ audio. Desktop and phone calls share that slot and the turn sequence.
 | `speaker.py`, `playback.py` | Connect synthesis and output with one segment rendering ahead. The playback adapter owns tuning, levels, drain, and device teardown for local audio. |
 | `phone_server.py`, `phone_audio.py`, `phone_rtc.py`, `receiver.py` | Authorize browser clients at the loopback gateway and adapt push-to-talk PCM or WebRTC to the call's audio contracts. A connected receiver can play replies separately from the microphone. |
 | `tailnet.py`, `nodes.py` | Read Tailscale presence without widgets. The Nodes view displays connected phones, playback endpoints, and approved worker capabilities. |
-| `voice_controls.py`, `voice_jobs.py` | Collect local TTS selections and recipes. Submit import, clone and preview operations through the foreground gate and deliver their progress and saved preset IDs. |
+| `monitor_voice.py`, `voice_jobs.py` | Validate voice settings and selections and submit import, clone, and preview operations through the foreground gate. Publish progress and saved preset IDs. |
 | `recordings.py`, `cloning.py`, `encoder.py`, `presets.py` | Prepare bounded local references, export with the native Pocket TTS process, and publish and resolve model-compatible voice profiles. |
 | `state.py`, `settings.py` | Store versioned local runtime state, per-turn delivery claims with provider labels, and operator preferences. Resolve named credential references from the host environment file. |
+
+## Operator workspace
+
+Monitor runs separately from the headless voice host. Its loopback HTTP
+adapter relays snapshots and commands through the same-user Monitor socket.
+The host owns the voice and phone gateway, model placement, session database,
+and Hermes gateway adapter. Closing Monitor leaves host-owned work running.
+Local Codex startup and remote Codex connections use their own service
+boundary. [Codex runtime](codex-runtime.md)
+
+The local adapter stores explicitly saved layouts and the Workspace Map in
+`var/workspace-layout.json`. Palette, color overrides, quick theme choices,
+and zoom behavior are shared across layouts in `var/monitor-settings.json`.
+The map uses saved docked panel geometry. Layout and navigation changes
+affect the client and leave runtime work with its owner. [Monitor operator guide](operations.md#monitor)
 
 ## Events, streams and results
 
 The application controller publishes operation starts, stages, message updates,
-and terminal outcomes. The desktop forwards them onto its Qt event loop for
-rendering. The phone gateway attaches to the same operation through the
-controller. Turn and reply IDs
+and terminal outcomes. Monitor renders snapshots derived from those events.
+The phone gateway attaches to the same operation through the controller.
+Turn and reply IDs
 keep incremental text in the same bubble. Pending dictation is capped at 32 chunks
 during capture, plus the final flush. Each decode chunk is at most eight seconds.
 The dictation worker borrows STT on qualifying speech and keeps recording
