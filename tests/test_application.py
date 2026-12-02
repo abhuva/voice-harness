@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from voice_harness.application import Application
 from voice_harness.contracts import DeliveryConfirmed, ReplyCompleted, ReplyText
 from voice_harness.harness import Harness
-from voice_harness.phone_audio import PhoneAudio
+from voice_harness.phone_audio import PhoneAudio, PushToTalk
 from voice_harness.presets import OutputSettings
 from voice_harness.receiver import PlaybackReceiver
 from voice_harness.settings import Settings
@@ -56,7 +56,7 @@ class ApplicationTests(unittest.TestCase):
 
         def capture(microphone, _recognize, _settings, stop, _stage, draft, *,
                     capture_started, speech_started, minimum_words, **_):
-            self.assertEqual(minimum_words, 3 if microphone is desktop else 0)
+            self.assertEqual(minimum_words, 0 if isinstance(microphone, PushToTalk) else 3)
             if microphone not in seen_inputs:
                 seen_inputs.add(microphone)
                 capture_started()
@@ -101,6 +101,12 @@ class ApplicationTests(unittest.TestCase):
             self.assertTrue(self.finished.wait(2))
             self.finished.clear()
             ready.clear()
+            self.assertTrue(app.start_call(PhoneAudio("rtc")))
+            self.assertTrue(ready.wait(2), self.events)
+            app.stop()
+            self.assertTrue(self.finished.wait(2))
+            self.finished.clear()
+            ready.clear()
             self.assertTrue(app.start_call(phone))
             self.assertTrue(ready.wait(2), self.events)
             self.assertFalse(app.start_call())
@@ -108,10 +114,10 @@ class ApplicationTests(unittest.TestCase):
             self.assertTrue(app.controls().can_stop)
             receiver.disconnect()
             self.assertTrue(self.finished.wait(2))
-        self.assertEqual(sent, ["Synthetic dictation", "Synthetic dictation"])
+        self.assertEqual(sent, ["Synthetic dictation"] * 3)
         self.assertIn("Fixture speaker playback disconnected", phone.events[-1]["text"])
-        self.assertEqual([msg.body for _, msg in observed], ["Synthetic dictation", "Synthetic reply."] * 2)
-        self.assertEqual(len({workflow for workflow, _ in observed}), 2)
+        self.assertEqual([msg.body for _, msg in observed], ["Synthetic dictation", "Synthetic reply."] * 3)
+        self.assertEqual(len({workflow for workflow, _ in observed}), 3)
         self.assertIsNone(self.state.pending_delivery())
 
     def test_phone_starts_with_unresolved_delivery_after_restart(self):

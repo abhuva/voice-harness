@@ -203,7 +203,7 @@ class CallOperation:
                          completed=lambda message: context.report("completed_message", message),
                          continue_after_failure=self.phone is not None, record_reply=replay,
                          issue=lambda label, text: context.report("call_issue", label, text), session=self.session,
-                         minimum_words=3 if self.phone is None else 0)
+                         minimum_words=3 if self.phone is None or self.phone.mode == "rtc" else 0)
         finally:
             with self._playback_lock:
                 self.speaker = None

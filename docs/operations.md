@@ -1257,7 +1257,9 @@ during an approved disposable conversation.
    shows a bounded page of recent messages after the call starts. Choose a
    mode, tap **Start call**, and grant microphone access. In
    **Push to talk**, hold the talk button and release to submit. In
-   **Hands-free · WebRTC**, speak and pause as you would at the laptop.
+   **Hands-free · WebRTC**, start each new turn with at least three recognized
+   words in one phrase, then pause to send. Speech that interrupts a reply
+   follows the interruption setting.
    Use **End call** when finished.
 
 Restrict access to the Serve address to the users or devices that should be able
@@ -1292,6 +1294,11 @@ Tailscale IPv4 address when it can run `tailscale ip -4`. Supply
 `-PhoneIceAddress` with that address if discovery is unavailable. WebRTC
 requires the phone to reach the laptop on UDP through the tailnet and host
 firewall. Push-to-talk also works when the network only allows HTTPS.
+
+Hands-free capture can fill up to 100 ms of missing audio within a rolling
+second. These gaps do not count toward the silence needed to finish a turn.
+If the loss exceeds that budget during recording, the turn is marked
+**Not sent · microphone dropout**. Pause, then speak again.
 
 Keep the browser page in the foreground during phone calls. The page requests
 a screen wake lock for the call to prevent automatic screen timeout and
