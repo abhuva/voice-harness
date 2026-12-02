@@ -24,7 +24,7 @@ REMOTE_PORT = 18774
 BODY_LIMIT = 64 * 1024
 FRAME_LIMIT = 16 * 1024 * 1024
 KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
-SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|send|send-media|stop|approve)")
+SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|location|send|send-media|stop|approve)")
 LOG = logging.getLogger(__name__)
 POSIX = os.name == "posix"
 
@@ -175,6 +175,9 @@ class CodexHandler(BaseHTTPRequestHandler):
                 if self.path == "/v1/sessions":
                     return self.json(200, {"sessions": sessions.list(scope)})
                 match = SESSION_ROUTE.fullmatch(self.path)
+                if match and match[2] == "location" and scope == "local":
+                    session = sessions.get(scope, match[1])
+                    return self.json(200, {"root": session.record["root"]})
                 if match and match[2] == "events":
                     session = sessions.get(scope, match[1])
                     self.send_response(200)
@@ -189,7 +192,7 @@ class CodexHandler(BaseHTTPRequestHandler):
                 return self.json(200, {"session": sessions.create(scope, self.read_body())})
             else:
                 match = SESSION_ROUTE.fullmatch(self.path)
-                if match and match[2] != "events":
+                if match and match[2] not in ("events", "location"):
                     media = match[2] == "send-media"
                     data = self.read_body(MEDIA_BODY_LIMIT if media else BODY_LIMIT)
                     session = sessions.get(scope, match[1])

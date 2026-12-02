@@ -7,8 +7,9 @@ import re
 from urllib.parse import urlsplit
 
 from .codex_service import FRAME_LIMIT, KEY, PORT, SESSION_ROUTE, read_key
-from .codex_sessions import CATALOG_RPC_SECONDS
+from .codex_sessions import CATALOG_RPC_SECONDS, IDENT
 from .codex_startup import CodexStartup
+from .codex_worktrees import WORKTREE_SECONDS
 from .contracts import VoiceError
 from .windows_process import windows_listener_pids
 
@@ -24,6 +25,24 @@ class CodexBridge:
 
     def local_key(self):
         return read_key(self.directory / "codex-service.key")
+
+    def local_session_root(self, ident):
+        if not isinstance(ident, str) or not IDENT.fullmatch(ident):
+            raise VoiceError("Choose a local Codex session.")
+        http = HTTPConnection("127.0.0.1", PORT, timeout=3)
+        try:
+            http.request("GET", f"/v1/sessions/{ident}/location",
+                         headers={"Authorization": f"Bearer {self.local_key()}"})
+            with http.getresponse() as response:
+                if response.status == 200 and response.headers.get_content_type() == "application/json":
+                    data = json.loads(response.read(FRAME_LIMIT + 1))
+                    if isinstance(data, dict) and isinstance(data.get("root"), str):
+                        return data["root"]
+        except (OSError, ValueError, HTTPException, RecursionError):
+            pass
+        finally:
+            http.close()
+        raise VoiceError("The local Codex session directory is unavailable.")
 
     def local_state(self):
         if os.name == "nt" and windows_listener_pids(PORT) == set():
@@ -89,13 +108,16 @@ class CodexBridge:
         route = SESSION_ROUTE.fullmatch(endpoint)
         watch = bool(route and route[2] == "events")
         allowed = (endpoint in ("/v1/catalog", "/v1/sessions", "/v1/usage") or watch) if handler.command == "GET" else (
-            endpoint == "/v1/sessions" or route and not watch)
+            endpoint == "/v1/sessions" or route and route[2] not in ("events", "location"))
         if not separator or not allowed or ident != "local" and ident not in peers:
             return handler.json(404, {"error": "Unknown Codex host or route."})
         http = None
         streaming = False
         timeout = CATALOG_RPC_SECONDS + 12 if endpoint == "/v1/catalog" or route and route[2] in (
             "send", "send-media") else 16
+        if endpoint == "/v1/sessions" and handler.command == "PUT" and (
+                data.get("worktree") is True or data.keys() == {"id"}):
+            timeout = CATALOG_RPC_SECONDS + WORKTREE_SECONDS + 24
         try:
             if ident == "local":
                 key = self.local_key()

@@ -287,6 +287,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if self.path == "/api/explorer":
                 return self.json(200, self.server.explorer.change(data))
             if self.path == "/api/editor":
+                if isinstance(data, dict) and data.get("action") == "follow-codex":
+                    root = self.server.codex.local_session_root(data.get("session"))
+                    return self.json(200, self.server.documents.open_codex_link(
+                        root, data.get("destination"), data.get("wiki")))
                 return self.json(200, self.server.documents.change(data))
             if self.path == "/api/host":
                 if data not in ("start", "stop"):

@@ -251,7 +251,7 @@ async function start() {
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
     ...navigationPanels(navigation, id => store.openPanel(id)),
-    codex: codexPanel(request, codexStream),
+    codex: codexPanel(request, codexStream, editors.openCodexLink),
     fileExplorer: fileExplorer(request, editors.open),
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };

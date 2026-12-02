@@ -17,8 +17,15 @@ def notify(method, **params):
 def complete(status):
     turn.update(status=status)
     if status == "completed":
+        prompt = next((item["text"] for item in turn["items"][0]["content"] if item["type"] == "text"), "")
+        if prompt.startswith("Edit shared fixture: "):
+            Path("shared.txt").write_text(prompt.split(": ", 1)[1] + "\n", encoding="utf-8")
         reply = ("Fixture **reply**. [Guide](https://example.test/guide) and <https://example.test/notes>. "
-                 "`https://example.test/literal` [Unsafe](javascript:alert(1))")
+                 "`https://example.test/literal` [Unsafe](javascript:alert(1))\n\n"
+                 "## Fixture heading\n\n- First\n- Second\n\n> Quoted *text*\n\n"
+                 "| Note | Status |\n| --- | ---: |\n| [[Fixture Notes|Read the note]] | **Ready** |\n\n"
+                 "[Details](<Fixture Notes.md#Details>) and [[#Fixture heading|Jump to heading]].\n\n"
+                 "<img src=x>")
         notify("item/agentMessage/delta", turnId=turn["id"], itemId="reply", delta=reply)
         turn["items"].append({"type": "agentMessage", "id": "reply", "text": reply})
     archive = Path(f"{thread}.json")
@@ -52,6 +59,7 @@ for line in sys.stdin:
             "secondary": {"usedPercent": 28, "windowDurationMins": 10080, "resetsAt": 1796317200},
         }}, "rateLimits": {}}
     elif method in ("thread/start", "thread/resume"):
+        assert Path(params["cwd"]).resolve() == Path.cwd().resolve()
         sandbox = params["sandbox"]
         assert sandbox in ("workspace-write", "danger-full-access")
         assert params["approvalPolicy"] == ("on-request" if sandbox == "workspace-write" else "never")

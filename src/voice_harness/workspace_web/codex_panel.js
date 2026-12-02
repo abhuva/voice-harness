@@ -1,5 +1,5 @@
 import { button, field, resizableComposer, status } from "./operator_forms.js";
-import { renderMarkdown } from "./session_markdown.js";
+import { headingSlug, renderMarkdown } from "./session_markdown.js";
 import { choiceList, element, localTime, reconcile, setHidden, setText } from "./view.js";
 
 const api = "/api/codex";
@@ -105,7 +105,7 @@ function renderTurns(root, turns, rows, activityDetail) {
         setText(itemRow.summaryLabel, label);
         setText(itemRow.content, item.text);
       } else {
-        renderMarkdown(itemRow.content, item.text, { links: "browser" });
+        renderMarkdown(itemRow.content, item.text, { tables: true, links: "codex" });
         const count = item.imageCount ?? 0;
         setText(itemRow.media, count ? `${count} ${count === 1 ? "image" : "images"} attached` : "");
         setHidden(itemRow.media, !count);
@@ -119,7 +119,7 @@ function renderTurns(root, turns, rows, activityDetail) {
   }
 }
 
-export function codexPanel(request, stream) {
+export function codexPanel(request, stream, openCodexLink) {
   return {
     title: "Codex", icon: "⌘", singleton: false,
     minSize: { width: 365, height: 330 },
@@ -138,9 +138,7 @@ export function codexPanel(request, stream) {
       const host = field(setup, "Machine", "select");
       const reload = button(setup, "Refresh hosts and models", () => loadHosts());
       const resume = field(setup, "Saved session", "select");
-      const reopen = button(setup, "Open session", () => {
-        if (resume.value) attach(host.value, resume.value);
-      });
+      const reopen = button(setup, "Open session", openSaved);
       const localRoot = field(setup, "Root folder on this machine", "text", { spellcheck: false });
       localRoot.parentElement.hidden = true;
       const remoteRoot = field(setup, "Project folder on selected machine", "select");
@@ -149,7 +147,9 @@ export function codexPanel(request, stream) {
       const model = field(setup, "Model", "select");
       const effort = field(setup, "Reasoning effort", "select");
       const access = field(setup, "Access", "select");
-      const begin = button(setup, "Create session", create, true);
+      const begin = button(setup, "Create session", () => create(false), true);
+      const isolate = button(setup, "Create task in an isolated worktree", () => create(true));
+      isolate.hidden = true;
       const setupStatus = status(setup, "Checking Codex services…");
 
       const location = element("p", "codex-location");
@@ -159,6 +159,8 @@ export function codexPanel(request, stream) {
       const info = status(sessionStatus);
       const retry = button(sessionStatus, "Retry connection", () => startAttached());
       retry.hidden = true;
+      const linkStatus = status(sessionStatus);
+      linkStatus.classList.add("codex-link-status");
       const transcript = element("div", "codex-transcript");
       transcript.tabIndex = 0;
       transcript.setAttribute("aria-label", "Codex conversation and activity");
@@ -217,7 +219,7 @@ export function codexPanel(request, stream) {
       actions.append(usage);
       const feedback = status(chat);
 
-      let machines = new Map(), catalog, generation = 0, creating = false, createKey;
+      let machines = new Map(), savedSessions = new Map(), catalog, generation = 0, creating = false, createKey;
       let route, online = false, current, busy = false, draft;
       let selection, previousSettings, usageTimer, attachedCatalog;
       let attachments = [], readingImages = false;
@@ -230,6 +232,48 @@ export function codexPanel(request, stream) {
       const machineName = machine => machines.get(machine) || view.params.machine || machine;
 
       let renderedHistory;
+      let openingLink = false;
+      async function followLink(event) {
+        const link = event.target.closest("a[data-destination]");
+        if (!link || (event.type === "keydown" && event.key !== "Enter")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (openingLink) return;
+        const destination = link.dataset.destination;
+        setText(linkStatus, "");
+        if (destination.startsWith("#")) {
+          let slug;
+          try { slug = headingSlug(decodeURIComponent(destination.slice(1))); }
+          catch { /* Leave an invalid fragment unresolved. */ }
+          const heading = [...link.closest(".message-markdown").querySelectorAll("[data-heading]")]
+            .find(node => node.dataset.heading === slug);
+          if (!heading) {
+            setText(linkStatus, "The linked heading could not be found in this message.");
+            return;
+          }
+          transcript.scrollTop += heading.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+          heading.tabIndex = -1;
+          heading.focus({ preventScroll: true });
+          return;
+        }
+        if (view.params.host !== "local") {
+          setText(linkStatus, "This file is on the Codex session’s machine. Open it there.");
+          return;
+        }
+        openingLink = true;
+        setText(linkStatus, "Opening linked file…");
+        try {
+          await openCodexLink(view.params.session, destination, Object.hasOwn(link.dataset, "wiki"), view, signal);
+          if (!signal.aborted) setText(linkStatus, "");
+        } catch (error) {
+          if (!signal.aborted) setText(linkStatus, error.message);
+        } finally {
+          openingLink = false;
+        }
+      }
+      transcript.addEventListener("click", followLink);
+      transcript.addEventListener("keydown", followLink);
+
       function renderTranscript() {
         const detail = activityDetails[detailIndex][0];
         if (history === renderedHistory && transcript.dataset.activityDetail === detail) return;
@@ -263,8 +307,11 @@ export function codexPanel(request, stream) {
         const ready = Boolean(catalog?.signedIn && catalog.models.length && !creating);
         for (const control of [localRoot, remoteRoot, sessionName, model, effort, access]) control.disabled = !ready;
         begin.disabled = !ready || (host.value !== "local" && !catalog.roots.length);
+        isolate.hidden = !catalog?.isolatedWorktrees;
+        isolate.disabled = begin.disabled;
         resume.disabled = creating || resume.options.length <= 1;
         reopen.disabled = resume.disabled || !resume.value;
+        setText(reopen, savedSessions.get(resume.value)?.worktree?.pending ? "Complete worktree setup" : "Open session");
       }
       resume.addEventListener("change", setupControls);
 
@@ -288,6 +335,7 @@ export function codexPanel(request, stream) {
       async function loadMachine(notice) {
         const ticket = ++generation;
         catalog = null;
+        savedSessions = new Map();
         choiceList(resume, [], "");
         setupControls();
         const local = host.value === "local";
@@ -308,8 +356,10 @@ export function codexPanel(request, stream) {
         const [models, saved] = await Promise.allSettled([request(`${base}/catalog`), request(`${base}/sessions`)]);
         if (signal.aborted || ticket !== generation) return;
         if (saved.status === "fulfilled") {
+          savedSessions = new Map(saved.value.sessions.map(session => [session.id, session]));
           const entries = saved.value.sessions.map(session => [session.id,
-            [session.name, session.branch, localTime(session.created, true), session.active ? "Running" : ""]
+            [session.name, session.branch, localTime(session.created, true), session.active ? "Running" : "",
+              session.worktree?.pending ? "Worktree setup pending" : ""]
               .filter(Boolean).join(" · ")]);
           choiceList(resume, [["", "Choose a session"], ...entries], "");
         }
@@ -329,21 +379,37 @@ export function codexPanel(request, stream) {
         setupControls();
       }
 
-      async function create() {
+      function openSaved() {
+        const session = savedSessions.get(resume.value);
+        if (!session) return;
+        if (session.worktree?.pending) {
+          void prepareSession(host.value, { id: session.id }, true);
+        } else {
+          attach(host.value, session.id, session);
+        }
+      }
+
+      function create(worktree) {
         const machine = host.value;
         const settings = { root: (machine === "local" ? localRoot.value : remoteRoot.value).trim(),
           name: sessionName.value.trim(), model: model.value, effort: effort.value, access: access.value };
+        if (worktree) settings.worktree = true;
         if (!settings.root) {
           setupStatus.textContent = "Choose a project folder.";
           return;
         }
         const key = JSON.stringify([machine, settings]);
         if (createKey?.key !== key) createKey = { key, id: requestId() };
+        void prepareSession(machine, { ...settings, id: createKey.id }, worktree);
+      }
+
+      async function prepareSession(machine, data, worktree) {
+        if (creating) return;
         creating = true;
         setupControls();
-        setupStatus.textContent = "Creating session…";
+        setupStatus.textContent = worktree ? "Preparing isolated Git worktree…" : "Creating session…";
         try {
-          const result = await request(`${routeFor(machine)}/sessions`, { ...settings, id: createKey.id });
+          const result = await request(`${routeFor(machine)}/sessions`, data);
           if (!signal.aborted) attach(machine, result.session.id, result.session);
         } catch (error) {
           if (!signal.aborted) setupStatus.textContent = error.message;
@@ -404,7 +470,10 @@ export function codexPanel(request, stream) {
         const label = `Codex · ${session.name} · ${name}`;
         if (view.title !== label) view.setTitle(label);
         setText(location, `${name} · ${session.root}`);
-        setText(meta, session.branch);
+        const task = session.worktree;
+        setText(meta, task ? `Isolated worktree · ${session.branch} · Base ${task.base.slice(0, 12)}` : session.branch);
+        const title = task ? `Base ${task.base}\nSource ${task.source}` : "";
+        if (meta.title !== title) meta.title = title;
         const key = JSON.stringify([session.model, session.effort, session.access]);
         if (previousSettings !== key) {
           previousSettings = key;

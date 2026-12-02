@@ -11,11 +11,13 @@
 .codex-location, .codex-meta { overflow-wrap: anywhere; }
 .codex-location { font-size: .9rem; font-weight: 650; }
 .codex-session-status { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.codex-link-status:empty { display: none; }
 .codex-transcript { min-width: 0; overflow: auto; padding: .3rem; }
 .codex-turn + .codex-turn { margin-top: .8rem; }
-.codex-turn-items { display: grid; gap: .35rem; }
-.codex-message { max-width: 92%; padding: .55rem .75rem; border-radius: .65rem; background: var(--raised); }
+.codex-turn-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; }
+.codex-message { min-width: 0; max-width: 92%; padding: .55rem .75rem; border-radius: .65rem; background: var(--raised); }
 .codex-message a { color: var(--mint); text-decoration: underline; text-underline-offset: .15em; }
+.codex-message a[data-destination] { cursor: pointer; }
 .codex-user { justify-self: end; border: 1px solid var(--mint); }
 .codex-assistant { justify-self: start; border: 1px solid var(--line); }
 .codex-activity, .codex-approval { border: 1px solid var(--line); border-radius: .4rem; padding: .35rem .55rem; }

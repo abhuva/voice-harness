@@ -220,11 +220,18 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    images totaling up to 2 MiB. Remove any preview before sending. You can
    send images on their own or with text. Attachments go to the Codex service
    on the session's selected machine.
-   HTTP and HTTPS links in Codex prompts and answers open in your default browser.
+   Codex prompts and answers render headings, emphasis, lists, quotes, code,
+   links, and tables. HTTP and HTTPS links open in your default browser.
+   Use `[[docs/notes]]` or `[[docs/notes|Notes]]` to link to a Markdown file
+   from the session's project directory. Click a link to a supported text file
+   in a local session to open it in Monitor's editor. File links in remote
+   sessions point to that session's machine. A `#heading` link jumps within
+   its message, and a heading fragment on a Markdown file link opens that
+   heading in the editor preview.
    The tab shows a green dot when the session is ready and a yellow dot
    while a turn is active, including time spent waiting for approval.
-   Sessions pointed at the same folder share its working tree. Choose separate
-   worktrees if you want to isolate edits.
+   Sessions pointed at the same folder share its working tree. Use an
+   [isolated task](#codex-tasks-in-isolated-worktrees) for parallel edits.
 3. Use **Model**, **Reasoning effort**, and **Access** in the toolbar under
    the message box to choose settings for the next send. The session keeps
    the settings used for that send. Changing models updates the available
@@ -254,6 +261,29 @@ stopped during a turn, reopen the saved session and check its outcome before
 sending again. The service records interrupted submissions and never replays
 a prompt automatically. Keep the service's session references and keys in
 the ignored `var` directory private. [Codex runtime](codex-runtime.md)
+
+### Codex tasks in isolated worktrees
+
+Open two Codex panels and select the same Git project on the machine that
+will run the tasks. Use the repository's top-level folder and give each
+session a name. Click **Create task in an isolated worktree** in each panel.
+The service needs Git on its PATH and an existing commit in the project.
+On Office PC, select one of the registered project folders.
+
+Monitor shows the execution directory, task branch, and base commit above
+the transcript. Hover over the branch line to see the full commit ID and
+source folder. Each task starts with the tracked files from the selected
+project's current commit. Uncommitted edits and local runtime files stay in
+the source checkout. Every turn in the task uses the same worktree and branch.
+
+Closing Monitor retains the work. Choose the task under **Saved session** to
+reopen it and use the displayed worktree directory to inspect its status or
+review and commit its changes. If setup is interrupted, select the saved task
+and click **Complete worktree setup**. The service retries from the original
+base and preserves any checkout that needs operator review.
+
+Git gives each task its own checked-out files and staging area. Worktrees
+share Git history and retain the session's configured Codex access mode.
 
 ### Run Codex on Office PC
 
@@ -1451,7 +1481,8 @@ timeline.
 Use `.\scripts\test.ps1 -Pattern test_codex.py` for startup, concurrent sessions,
 approvals, cancellation, remote authorization, turn settings, and allowance.
 The native Monitor fixture requires the dedicated Qt WebEngine environment
-and checks the composer controls, allowance, transcript detail modes, and
+and checks the composer controls, allowance, transcript detail modes, Markdown
+tables and links, and
 approvals against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
 
 Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,

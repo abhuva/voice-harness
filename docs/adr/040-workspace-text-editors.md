@@ -43,6 +43,11 @@ jumps, other local documents, and HTTP or HTTPS addresses. The preview
 dispatches local documents and web addresses to distinct viewer callbacks.
 Viewers can use these targets without changes to Markdown parsing.
 
+Codex transcripts also open supported local text files. On link activation,
+Monitor obtains the working directory from the authenticated local Codex
+service for that session and grants a document handle only for a file within
+that directory. HTTP and HTTPS links keep the browser handoff.
+
 We considered handing every file to Windows, using an embedded rich-text
 editor, and persisting open documents in named workspace layouts. An internal
 source editor supplies the requested modes while keeping Markdown source

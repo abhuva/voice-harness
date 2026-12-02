@@ -14,6 +14,7 @@ from uuid import uuid4
 from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn_snapshot, turn_view, update_delta, update_item
 from .codex_media import MAX_IMAGE_BYTES, MAX_IMAGES, image_inputs
 from .codex_rpc import CodexRpc, NO_WINDOW
+from . import codex_worktrees
 from .contracts import VoiceError
 
 
@@ -55,6 +56,7 @@ class CodexSessions:
         self.usage_lock = Lock()
         self.usage_cache = None
         self.sessions = {}
+        self.preparing = set()
         self.closed = False
         for path in directory.glob("*.json"):
             if IDENT.fullmatch(path.stem):
@@ -97,6 +99,7 @@ class CodexSessions:
             return {**self.catalog_cache[1], "roots": sorted(self.roots) if scope == "remote" else [],
                     "defaultRoot": str(self.root) if scope == "local" else "",
                     "fullAccess": scope == "local" or self.remote_full, "turnSettings": True,
+                    "isolatedWorktrees": True,
                     "imageAttachments": {"count": MAX_IMAGES, "bytes": MAX_IMAGE_BYTES}}
 
     def list(self, scope):
@@ -155,30 +158,61 @@ class CodexSessions:
             raise VoiceError("Choose a supported Codex model and reasoning effort.")
 
     def create(self, scope, data):
-        ident, place, model, effort, access = (data.get(key) for key in ("id", "root", "model", "effort", "access"))
-        name = data.get("name", "")
-        if (not all(isinstance(value, str) for value in (ident, place, model, effort, access, name))
-                or not IDENT.fullmatch(ident) or len(name) > 80):
+        ident = data.get("id")
+        if not isinstance(ident, str) or not IDENT.fullmatch(ident):
             raise VoiceError("Invalid Codex session settings.")
-        with self.lock:
-            existing = self.sessions.get(ident)
-        if existing is not None:
-            return self.get(scope, ident).info()
-        root = self.root_for(scope, place)
-        catalog = self.catalog(scope)
-        self.check_settings(scope, model, effort, access, catalog)
-        record = {"scope": scope, "place": place, "root": root, "branch": branch(root), "model": model,
-                  "effort": effort, "access": access, "name": name.strip() or Path(root).name or root,
-                  "created": datetime.now(timezone.utc).isoformat(),
-                  "thread": None, "has_history": False, "pending": None, "receipts": [], "notice": ""}
         with self.lock:
             if self.closed:
                 raise VoiceError("The Codex service is stopping.")
-            if ident not in self.sessions:
-                session = CodexSession(self, ident, record)
-                session.save()
-                self.sessions[ident] = session
-        return self.get(scope, ident).info()
+            if ident in self.preparing:
+                raise VoiceError("This Codex task is already being prepared. Try again shortly.")
+            session = self.sessions.get(ident)
+            if session is not None and session.record["scope"] != scope:
+                raise VoiceError("This Codex session is unavailable on the selected machine.")
+            prepare = session is None or session.worktree_pending()
+            if prepare:
+                self.preparing.add(ident)
+        if not prepare:
+            return self.get(scope, ident).info()
+        try:
+            if session is None:
+                session = self.new_session(scope, ident, data)
+            if session.worktree_pending():
+                session.prepare_worktree()
+            return self.get(scope, ident).info()
+        finally:
+            with self.lock:
+                self.preparing.remove(ident)
+
+    def worktree_path(self, ident):
+        return str(self.directory.parent.resolve() / "codex-worktrees" / ident)
+
+    def new_session(self, scope, ident, data):
+        place, model, effort, access = (data.get(key) for key in ("root", "model", "effort", "access"))
+        name = data.get("name", "")
+        isolated = data.get("worktree", False)
+        if (not all(isinstance(value, str) for value in (place, model, effort, access, name))
+                or len(name) > 80 or type(isolated) is not bool):
+            raise VoiceError("Invalid Codex session settings.")
+        source = self.root_for(scope, place)
+        catalog = self.catalog(scope)
+        self.check_settings(scope, model, effort, access, catalog)
+        record = {"scope": scope, "place": place, "model": model,
+                  "effort": effort, "access": access, "name": name.strip() or Path(source).name or source,
+                  "created": datetime.now(timezone.utc).isoformat(),
+                  "thread": None, "has_history": False, "pending": None, "receipts": [], "notice": ""}
+        if isolated:
+            record.update(root=self.worktree_path(ident), branch=f"codex/task-{ident}",
+                          worktree=codex_worktrees.plan(source))
+        else:
+            record.update(root=source, branch=branch(source))
+        session = CodexSession(self, ident, record)
+        with self.lock:
+            if self.closed:
+                raise VoiceError("The Codex service is stopping.")
+            session.save()
+            self.sessions[ident] = session
+        return session
 
     def close(self):
         with self.lock:
@@ -213,19 +247,42 @@ class CodexSession:
             record["pending"] = None
             self.save()
 
-    def save(self):
+    def save(self, record=None):
         path = self.owner.directory / f"{self.id}.json"
         temporary = path.with_suffix(".tmp")
         with temporary.open("w", encoding="utf-8") as file:
-            json.dump(self.record, file, ensure_ascii=False)
+            json.dump(self.record if record is None else record, file, ensure_ascii=False)
             file.flush()
             os.fsync(file.fileno())
         temporary.replace(path)
 
     def check_root(self):
         scope, place, root = (self.record[key] for key in ("scope", "place", "root"))
-        if self.owner.root_for(scope, place) != root:
+        worktree = self.record.get("worktree")
+        if self.owner.root_for(scope, place) != (worktree["source"] if worktree else root):
             raise VoiceError("The session’s directory is no longer authorized on this machine.")
+        if worktree:
+            if self.worktree_pending():
+                raise VoiceError("Complete the isolated worktree setup from Saved session first.")
+            if (root != self.owner.worktree_path(self.id)
+                    or codex_worktrees.git_directory(root, worktree["common"], self.record["branch"])
+                    != worktree["gitDir"]):
+                raise VoiceError("The isolated Git worktree is unavailable at its saved path.")
+
+    def worktree_pending(self):
+        worktree = self.record.get("worktree")
+        return worktree is not None and "gitDir" not in worktree
+
+    def prepare_worktree(self):
+        scope, place, root, branch, worktree = (self.record[key] for key in
+                                                ("scope", "place", "root", "branch", "worktree"))
+        if self.owner.root_for(scope, place) != worktree["source"] or root != self.owner.worktree_path(self.id):
+            raise VoiceError("The source project is no longer authorized on this machine.")
+        git_dir = codex_worktrees.prepare(root, branch, worktree)
+        with self.changed:
+            ready = {**self.record, "worktree": {**worktree, "gitDir": git_dir}}
+            self.save(ready)
+            self.record = ready
 
     def allowed_access(self):
         if self.record["scope"] == "remote" and not self.owner.remote_full:
@@ -234,10 +291,13 @@ class CodexSession:
 
     def info(self):
         with self.changed:
-            return {"id": self.id, **{key: self.record[key] for key in
+            info = {"id": self.id, **{key: self.record[key] for key in
                     ("root", "branch", "model", "effort", "name", "created")},
-                    "access": self.allowed_access(),
-                    "active": self.active is not None}
+                    "access": self.allowed_access(), "active": self.active is not None}
+            if worktree := self.record.get("worktree"):
+                info["worktree"] = {"base": worktree["base"], "source": worktree["source"],
+                                    "pending": self.worktree_pending()}
+            return info
 
     def signal(self):
         self.revision += 1

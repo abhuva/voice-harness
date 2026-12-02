@@ -79,6 +79,14 @@ The service gives each started or resumed session its own App Server
 subprocess. Several sessions can run in parallel, and sessions using the
 same directory share its working tree.
 
+For an [isolated task](operations.md#codex-tasks-in-isolated-worktrees), the
+same service records an explicit commit from the selected repository, creates
+a dedicated branch and worktree, and uses that directory as the App Server
+working directory. The original source stays authorized for the lifetime
+of the task. Before attaching or submitting work, the service verifies the
+managed checkout and its branch. A retry of pending setup uses the same
+session ID and base commit.
+
 The service writes thread references, settings, and submission receipts in
 `var/codex-sessions/` on the execution host. Codex stores the full transcript
 in its CLI profile. Monitor displays up to eight recent turns with bounded
@@ -92,6 +100,7 @@ to recognize duplicate submissions.
 | Local file or directory | Contents |
 |---|---|
 | `var/codex-sessions/` | Session settings, Codex thread references, and request receipts on the execution host |
+| `var/codex-worktrees/` | Local checkouts for isolated tasks, retained for review across restarts |
 | `var/codex-service.key` | Local listener key |
 | `var/codex-service.json`, `var/codex-remote.key` | Project allowlist, remote access mode, and key on the execution host |
 | `var/codex-peers.json` | Configured remote endpoints and keys on the Monitor machine |
@@ -111,9 +120,36 @@ Run the native fixture in the Monitor WebEngine environment to check the compose
 weekly allowance bar, and transcript controls. The native
 fixture also checks that idle panels retain their geometry and DOM while a
 neighboring Codex session runs and an idle stream reconnects.
+The isolated-task fixture sends two edits to the same committed file through
+separate sessions, stages and commits each edit, and checks their branches and
+the source checkout. For visible Windows acceptance, repeat this with a
+disposable Git project and reopen each task from **Saved session** to verify
+its path, branch, and base commit.
 For live Tailnet acceptance, use the Office PC setup and read-only prompt
 procedure. Check that the selected host's allowance matches its signed-in
 Codex account. [Office PC setup and acceptance](operations.md#run-codex-on-office-pc)
 
 See [ADR-037](adr/037-headless-codex-sessions.md) for the service boundary
 and its alternatives.
+
+### Enclave pilot
+
+Run the pilot as a non-root user in a disposable WSL2 Linux distribution
+with Python 3.11 or newer, Git, Docker with Buildx, and an Enclave build
+that supports read-only worktree metadata. In that environment, run
+`python3 scripts/check-codex-enclave.py` from the Voice Harness checkout.
+The first execution may build Enclave's Codex image. [Enclave installation](https://enclave.eclipse.dev/docs/getting-started/)
+
+The script creates a synthetic repository, two linked worktrees, and a
+separate loopback service. It starts a sandbox for one worktree, verifies
+the permitted mounts and DNS policy, and initializes a signed-out Codex
+App Server. A synthetic App Server drives the Monitor service contract
+through reconnect, Stop, approval, and restart without sending prompts to
+a provider. The script stops its own sandbox and removes its temporary
+files. [Pilot decision](adr/043-pilot-enclave-codex.md)
+
+To include the embedded Windows panel in the pilot, provide the WSL path to
+the Python interpreter from `var/monitor-runtime` with `--windows-python`.
+This check uses a temporary Monitor instance and the pilot service's
+loopback port, so it can recreate the panel while an approval is pending
+and send Stop through the same controls used by the desktop.
