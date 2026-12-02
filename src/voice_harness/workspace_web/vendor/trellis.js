@@ -3477,12 +3477,16 @@ function createWorkspace(host, initialOptions) {
         const title = titleOf(viewId);
         if (tab.title.textContent !== title) tab.title.textContent = title;
         const badge = badges.get(viewId);
-        const dot = badge === true;
-        const text = badge === null || badge === void 0 || badge === "" || typeof badge === "boolean" ? "" : String(badge);
+        const statusDot = badge?.dot === true ? badge : null;
+        const dot = badge === true || statusDot !== null;
+        const text = badge == null || typeof badge === "boolean" || statusDot ? "" : String(badge);
         if (tab.badge.textContent !== text) tab.badge.textContent = text;
         setAttr(tab.badge, "hidden", text || dot ? null : "");
         setAttr(tab.badge, "data-dot", dot ? "" : null);
-        setAttr(tab.el, "data-badge", dot ? "dot" : text ? "" : null);
+        setAttr(tab.badge, "data-tone", statusDot?.tone ?? null);
+        setAttr(tab.badge, "title", statusDot?.label ?? null);
+        setAttr(tab.el, "data-badge", statusDot ? "status" : dot ? "dot" : text ? "" : null);
+        setAttr(tab.el, "aria-label", statusDot ? `${title} · ${statusDot.label}` : null);
         setAttr(tab.el, "data-type", doc.views[viewId]?.type ?? null);
         setAttr(tab.el, "aria-selected", String(selected));
         setAttr(tab.el, "tabindex", selected ? "0" : "-1");
@@ -5134,8 +5138,10 @@ function createWorkspace(host, initialOptions) {
     viewport = { w, h: hh };
     readMetrics();
     tween.stop();
-    sync();
-    render();
+    // Monitor: a viewport resize changes geometry, so keep the existing panels and tabs.
+    entries = layoutRects(doc.root, layoutMetrics());
+    nav.sync();
+    invalidate();
     schedule();
   });
   ro.observe(host);

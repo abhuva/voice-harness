@@ -276,6 +276,7 @@ def main():
     parser = argparse.ArgumentParser(description="Open the Voice Harness Monitor workspace.")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory used by the running harness")
     parser.add_argument("--assets", type=Path, help="Windows speech bundle for a host started from Monitor")
+    parser.add_argument("--software-rendering", action="store_true", help="Render Monitor without Chromium GPU acceleration")
     args = parser.parse_args()
     from PyQt6 import sip
     from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -288,7 +289,10 @@ def main():
                              "The Monitor window requires Qt WebEngine. Run scripts/setup-monitor.ps1.")
         return 1
 
-    app = QApplication([sys.argv[0]])
+    qt_args = [sys.argv[0]]
+    if args.software_rendering:
+        qt_args.extend(["--webEngineArgs", "--disable-gpu"])
+    app = QApplication(qt_args)
     app.setApplicationDisplayName("Voice Harness Monitor")
     with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,

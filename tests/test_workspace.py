@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PyQt6 import sip
-from PyQt6.QtCore import QUrl
+from PyQt6.QtCore import QPoint, Qt, QUrl
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -22,6 +22,15 @@ try:
     from voice_harness.workspace_window import WorkspaceWindow
 except ImportError:
     WorkspaceWindow = None
+
+
+def run_javascript(page, source):
+    results = []
+    page.runJavaScript(source, results.append)
+    deadline = monotonic() + 2
+    while not results and monotonic() < deadline:
+        QTest.qWait(10)
+    return results[0] if results else None
 
 
 class FixtureMonitor:
@@ -306,6 +315,64 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", preferences)[1]["theme"], "ember")
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_window_resizes_workspace_and_session_composer(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "chat", "views": ["sessions"], "selected": "sessions"},
+                  "views": {"sessions": {"type": "sessions"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+
+        def javascript(source):
+            return run_javascript(page, source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        surface = "document.querySelector('[data-trellis-part=surface][data-view=sessions]')"
+        wait_for(f"{surface}?.getBoundingClientRect().width > 0 && "
+                 "document.querySelector('.session-composer-grip')?.offsetWidth > 0")
+        size = javascript(f"window.fixtureResizeSurface = {surface}; [innerWidth, {surface}.offsetWidth]")
+        original_size = window.size()
+        window.resize(original_size.width() + 200, original_size.height() + 100)
+        wait_for(f"innerWidth > {size[0]} && {surface}.offsetWidth > {size[1]}")
+        self.assertTrue(javascript(f"window.fixtureResizeSurface === {surface}"))
+        window.resize(original_size)
+        wait_for(f"innerWidth === {size[0]} && {surface}.offsetWidth === {size[1]}")
+
+        composer_box = "document.querySelector('.session-composer textarea').getBoundingClientRect()"
+        grip_box = "document.querySelector('.session-composer-grip').getBoundingClientRect()"
+        x, y, width, height = javascript(f"[{composer_box}.x, {composer_box}.y, "
+                                         f"{composer_box}.width, {composer_box}.height]")
+        grip_x, grip_y, grip_width = javascript(
+            f"[{grip_box}.x + {grip_box}.width / 2, {grip_box}.y + {grip_box}.height / 2, {grip_box}.width]")
+        self.assertLess(x + width - grip_x, grip_width)
+        self.assertLess(grip_y, y + height / 2)
+        browser = window.web_view.focusProxy()
+        point = QPoint(round(grip_x), round(grip_y))
+        mouse = Qt.MouseButton.LeftButton
+        QTest.mousePress(browser, mouse, pos=point)
+        QTest.mouseMove(browser, point - QPoint(40, 0), 30)
+        self.assertAlmostEqual(javascript(f"{composer_box}.height"), height, delta=1)
+        QTest.mouseMove(browser, point - QPoint(40, 48), 30)
+        wait_for(f"{composer_box}.height > {height + 30}")
+        self.assertAlmostEqual(javascript(f"{composer_box}.width"), width, delta=1)
+        QTest.mouseMove(browser, point - QPoint(40, 0), 30)
+        wait_for(f"Math.abs({composer_box}.height - {height}) < 2")
+        QTest.mouseRelease(browser, mouse, pos=point - QPoint(40, 0))
+        javascript("document.querySelector('.session-composer-grip').focus();")
+        QTest.keyClick(browser, Qt.Key.Key_Up)
+        wait_for(f"{composer_box}.height > {height + 8}")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_trellis_runs_inside_the_native_monitor_window(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
@@ -336,12 +403,7 @@ class WorkspaceTests(unittest.TestCase):
         page = window.web_view.page()
 
         def javascript(source):
-            results = []
-            page.runJavaScript(source, results.append)
-            deadline = monotonic() + 2
-            while not results and monotonic() < deadline:
-                QTest.qWait(10)
-            return results[0] if results else None
+            return run_javascript(page, source)
 
         with patch("PyQt6.QtGui.QDesktopServices.openUrl") as open_url:
             deadline = monotonic() + 10
@@ -435,7 +497,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#voice-launchers button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
-                    "Sessions", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model", "SST", "TTS", "Voice cloning",
+                    "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
+                    "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Monitor Settings", "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
@@ -570,6 +633,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(page.url(), QUrl(self.server.origin + "/"))
         self.assertTrue(window.profile.isOffTheRecord())
         self.assertFalse(page.acceptNavigationRequest(QUrl("https://example.test/"), None, True))
+
         window.close()
         self.assertTrue(self.monitor.active)
 

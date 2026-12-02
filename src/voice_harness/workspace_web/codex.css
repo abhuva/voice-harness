@@ -14,6 +14,9 @@
 .codex-assistant { justify-self: start; border: 1px solid var(--line); }
 .codex-activity, .codex-approval { border: 1px solid var(--line); border-radius: .4rem; padding: .35rem .55rem; }
 .codex-activity summary { cursor: pointer; overflow-wrap: anywhere; }
+.codex-activity-kind { display: none; }
+.codex-transcript[data-activity-detail="simplified"] .codex-activity:not([open]) .codex-activity-kind { display: inline; }
+.codex-transcript[data-activity-detail="simplified"] .codex-activity:not([open]) .codex-activity-label { display: none; }
 .codex-activity, .codex-activity pre, .codex-approval pre { font-size: .8rem; }
 .codex-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex-approvals { display: grid; gap: .35rem; max-height: 10rem; overflow: auto; }
