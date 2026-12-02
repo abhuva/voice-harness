@@ -11,7 +11,8 @@ import unittest
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText
+from voice_harness.contracts import CallInput, DeliveryConfirmed, MicrophoneDropout, ReplyCompleted, ReplyFailed, ReplyText
+from voice_harness.echo import FRAME_SAMPLES, FRAME_SECONDS
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
 from voice_harness.speaker import SynthesizedSpeech
 from voice_harness.state import State
@@ -34,11 +35,51 @@ TAILNET_ORIGIN = "https://host.fixture.ts.net"
 IDENTITY = {"Tailscale-User-Login": "operator@example.invalid"}
 
 
+class PhoneCaptureTests(unittest.TestCase):
+    def test_hands_free_accepts_spaced_losses_but_discards_a_burst(self):
+        voice = np.full(FRAME_SAMPLES, 4000, dtype="<i2").tobytes()
+        silence = bytes(len(voice))
+        for gaps, accepted in (({20: 4, 140: 4, 259: 4, 273: 4}, True),
+                               ({20: 11}, False), ({20: 4, 40: 4, 70: 4}, False)):
+            with self.subTest(gaps=gaps):
+                audio = PhoneAudio("rtc")
+                mic = audio.microphone(lambda *_: None)
+                stop = Event()
+                blocks = []
+
+                def capture():
+                    return mic.capture(CallInput(finish=0.25), stop, lambda *_: None,
+                                       lambda block, _: blocks.append(block),
+                                       speech_started=lambda _: None, reply_pending=lambda: False)
+
+                with mic.open():
+                    for index in range(275):
+                        frame = voice if index < 250 else silence
+                        self.assertTrue(audio.feed((frame, index * FRAME_SECONDS, gaps.get(index, 0))))
+                    audio.feed(None)
+                    if accepted:
+                        self.assertTrue(capture())
+                        self.assertEqual(np.count_nonzero(np.concatenate(blocks)), 250 * FRAME_SAMPLES)
+                    else:
+                        with self.assertRaises(MicrophoneDropout):
+                            capture()
+                        audio.discard_buffered()
+                        blocks.clear()
+                        for index in range(85):
+                            frame = voice if 30 <= index < 60 else silence
+                            missing = 2 if index in (10, 20) else 0
+                            audio.feed((frame, index * FRAME_SECONDS, missing))
+                        audio.feed(None)
+                        self.assertTrue(capture())
+                        self.assertEqual(np.count_nonzero(np.concatenate(blocks)), 30 * FRAME_SAMPLES)
+
+
 @unittest.skipUnless(PHONE_MODULES, "requires scripts/setup-phone.ps1")
 class PhoneTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.calls = []
         self.sent = []
+        self.recognized = "Fixture words"
         self.errors = []
         self.receiver = None
         self.temp = TemporaryDirectory()
@@ -62,13 +103,14 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         speaker = SynthesizedSpeech(synth, (self.receiver or phone).playback(preferences, meter))
         provider = SimpleNamespace(send=self.send)
         mic = phone.microphone(meter)
-        recognizer = SimpleNamespace(transcribe=lambda _: "Fixture words")
+        recognizer = SimpleNamespace(transcribe=lambda _: self.recognized)
 
         def call():
             try:
                 run_call(mic, lambda *_: nullcontext(recognizer), speaker, provider, self.state,
                          CallInput(finish=0.25), stop, phone.say, phone.message, lambda: None,
                          continue_after_failure=True, record_reply=phone.record_reply,
+                         minimum_words=3 if phone.mode == "rtc" else 0,
                          issue=lambda label, text: phone.event("issue", label=label, text=text))
             except Exception as exc:
                 self.errors.append(exc)
@@ -308,14 +350,26 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         await self.until(ws, "ready")
         reply = await asyncio.wait_for(incoming.get(), timeout=4)
         samples = (tone(OUTPUT_RATE, 1) * 32767).astype("<i2").tobytes()
-        for _ in range(24):
-            microphone.output.put_nowait(samples)
-            await asyncio.sleep(0.018)
+
+        async def speak():
+            for _ in range(24):
+                microphone.output.put_nowait(samples)
+                await asyncio.sleep(0.018)
+
+        await speak()
+        async with asyncio.timeout(7):
+            while not (await self.until(ws, "status"))["text"].startswith("Listening · checking"):
+                pass
+            while (await self.until(ws, "status"))["text"] != "Listening · waiting for speech":
+                pass
+        self.assertEqual(self.sent, [])
+        self.recognized = "Three fixture words"
+        await speak()
         async with asyncio.timeout(7):
             while frame := await reply.recv():
                 if np.max(np.abs(frame.to_ndarray().astype(np.int32))) > 100:
                     break
-        self.assertEqual(self.sent, ["Fixture words"])
+        self.assertEqual(self.sent, ["Three fixture words"])
         await ws.close()
         await self.join_call(*self.calls[0])
 

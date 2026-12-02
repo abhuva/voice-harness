@@ -16,10 +16,12 @@ MAX_MISSING_FRAMES = round(0.1 / FRAME_SECONDS)
 
 
 class SpeechInput:
-    def __init__(self, device, enhancement, meter):
+    def __init__(self, device, enhancement, meter, *, loss_window_seconds=None):
         self.device = device
         self.enhancement = enhancement
         self.meter = meter
+        self.loss_window_frames = (round(loss_window_seconds / FRAME_SECONDS)
+                                   if loss_window_seconds is not None else None)
         self.last_speech_at = None
         self._recovering = False
 
@@ -48,6 +50,8 @@ class SpeechInput:
         last_active = None
         meter_frame = 0
         missing_frames = 0
+        frame_index = 0
+        recent_losses = deque()
         stage("Microphone dropout · pause, then speak again" if self._recovering
               else "Listening · waiting for speech")
 
@@ -65,32 +69,41 @@ class SpeechInput:
             candidate = None
             quiet = 0
             missing_frames = 0
+            recent_losses.clear()
             activity.clear()
             recent.clear()
 
         while (frame := self.device.read(stop)) is not None:
             samples, at, missing = frame
+            frame_index += 1 + missing
             malformed = len(samples) != FRAME_SAMPLES
             if missing or malformed:
-                quiet = 0
-                if not recording and candidate is None:
-                    reset_candidate()
-                    continue
                 missing += int(malformed)
-                missing_frames += missing
-                if missing_frames > MAX_MISSING_FRAMES:
-                    if recording:
-                        self._recovering = True
-                        stage("Microphone dropout · clearing the draft")
-                        raise MicrophoneDropout("Microphone audio lost during dictation.")
+                if self.loss_window_frames is None or missing > MAX_MISSING_FRAMES:
+                    quiet = 0
+                if recording or candidate is not None:
+                    if self.loss_window_frames is not None:
+                        # Use the media timeline so delayed batches do not look like bursts of loss.
+                        while recent_losses and recent_losses[0][0] <= frame_index - self.loss_window_frames:
+                            missing_frames -= recent_losses.popleft()[1]
+                        recent_losses.append((frame_index, missing))
+                    missing_frames += missing
+                    if missing_frames > MAX_MISSING_FRAMES:
+                        if recording:
+                            self._recovering = True
+                            stage("Microphone dropout · clearing the draft")
+                            raise MicrophoneDropout("Microphone audio lost during dictation.")
+                        reset_candidate()
+                        continue
+                    silence = np.zeros((FRAME_SAMPLES, 1), dtype=np.int16)
+                    for _ in range(missing):
+                        if recording:
+                            append(silence, False)
+                        else:
+                            candidate.append((silence, False))
+                elif self.loss_window_frames is None or not self._recovering:
                     reset_candidate()
                     continue
-                silence = np.zeros((FRAME_SAMPLES, 1), dtype=np.int16)
-                for _ in range(missing):
-                    if recording:
-                        append(silence, False)
-                    else:
-                        candidate.append((silence, False))
                 if malformed:
                     continue
             samples, probability, speaker_recent = self.enhancement.clean(samples, at)

@@ -140,7 +140,7 @@ class PhoneAudio:
 
     def microphone(self, meter):
         if self.mode == "rtc":
-            return SpeechInput(self, BrowserEchoControl(), meter)
+            return SpeechInput(self, BrowserEchoControl(), meter, loss_window_seconds=1.0)
         return PushToTalk(self, meter)
 
     def playback(self, settings, meter):

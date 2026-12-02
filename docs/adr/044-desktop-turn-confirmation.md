@@ -23,7 +23,8 @@ delimits phrases until confirmation. The microphone keeps its existing pre-roll
 and continues to buffer later audio while recognition runs. Once confirmed, the
 phrase and later chunks form a single draft through the finish pause.
 The existing audio-based interruption rules still govern speech that begins
-during a reply. Phone calls keep their own capture behavior.
+during a reply. We later extended the same three-word check to new hands-free
+phone turns. Push-to-talk uses the button release to confirm a turn.
 
 ## Alternatives considered
 
@@ -35,8 +36,8 @@ Reusing chunk boundaries allows confirmation while the microphone still records.
 ## Consequences
 
 The call can borrow recognition for a candidate that is later discarded.
-Short stand-alone utterances while the desktop call waits are intentionally
-discarded. Confirmation can first appear after a chunk pause or at the existing
-decode size limit during continuous speech.
+Desktop and hands-free phone calls discard short stand-alone utterances while
+waiting for a new turn. Confirmation can first appear after a chunk pause or at
+the existing decode size limit during continuous speech.
 
 Related [ADR-003](003-barge-in.md) and [ADR-007](007-on-demand-recognition.md).
