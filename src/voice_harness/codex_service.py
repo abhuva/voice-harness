@@ -195,7 +195,7 @@ class CodexHandler(BaseHTTPRequestHandler):
                 if match and match[2] not in ("events", "location"):
                     media = match[2] == "send-media"
                     data = self.read_body(MEDIA_BODY_LIMIT if media else BODY_LIMIT)
-                    session = sessions.get(scope, match[1])
+                    session = sessions.get(scope, match[1], for_stop=match[2] == "stop")
                     if media or match[2] == "send":
                         session.send(data, media=media)
                     elif match[2] == "stop":

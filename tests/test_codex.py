@@ -262,6 +262,17 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(code, 200, result)
         self.assertEqual((result["name"], result["text"], result["fragment"]),
                          ("Fixture Notes.md", "# Details\n", "Details"))
+        for destination, filename in (("Notes.v2", "Notes.v2.md"),
+                                      ("README", "README.md"), ("Notes.txt", "Notes.txt")):
+            with self.subTest(destination=destination):
+                (self.project / filename).write_text("Fixture contents\n", encoding="utf-8")
+                code, opened = self.request("PUT", "/api/editor", {**action, "destination": destination})
+                self.assertEqual(code, 200, opened)
+                self.assertEqual(opened["name"], filename)
+        code, result_plain = self.request("PUT", "/api/editor", {
+            **action, "wiki": False, "destination": "Notes.v2",
+        })
+        self.assertEqual(code, 409, result_plain)
         absolute = note.resolve().as_posix()
         for destination in (absolute, f"/{absolute}" if os.name == "nt" else note.name):
             code, opened = self.request("PUT", "/api/editor", {
@@ -341,6 +352,63 @@ class CodexTests(unittest.TestCase):
                 self.until(stream, lambda state: not state["session"]["active"])
         self.assertEqual((Path(first["root"]) / "shared.txt").read_text(encoding="utf-8"), "First task follow-up\n")
         self.assertEqual((Path(second["root"]) / "shared.txt").read_text(encoding="utf-8"), "Second task\n")
+
+    def test_isolated_task_branch_survives_failed_observation_and_legacy_records(self):
+        self.init_project_git()
+        endpoint = "/api/codex/local/sessions"
+        settings = self.isolated_settings()
+        code, result = self.request("PUT", endpoint, settings)
+        self.assertEqual(code, 200, result)
+        branch = result["session"]["branch"]
+        path = f"{endpoint}/{settings['id']}"
+        record_path = self.var / "codex-sessions" / f"{settings['id']}.json"
+        prompt = {"id": uuid4().hex, "text": "Check the saved task branch"}
+
+        with self.response("GET", path + "/events") as stream:
+            with patch("voice_harness.codex_sessions.branch", return_value=""):
+                self.assertEqual(self.request("PUT", path + "/send", prompt)[0], 202)
+                live = self.until(stream, lambda state: state["approvals"])
+            self.assertEqual(live["session"]["branch"], branch)
+            self.assertEqual(self.request("PUT", path + "/stop", {"id": prompt["id"]})[0], 202)
+            self.until(stream, lambda state: not state["session"]["active"])
+
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["worktree"].pop("branch"), branch)
+        record["branch"] = ""
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        restarted = self.restart()
+        with patch("voice_harness.codex_bridge.PORT", restarted.server_port):
+            with self.response("GET", path + "/events") as stream:
+                restored = self.until(stream, lambda state: state["turns"])
+            self.assertEqual(restored["session"]["branch"], branch)
+
+    def test_stop_reaches_active_isolated_turn_after_checkout_switches_branch(self):
+        self.init_project_git()
+        service, key = self.service.remote, self.service.remote.key
+        settings = self.isolated_settings("Project")
+        code, result = self.request("PUT", "/v1/sessions", settings, key=key, server=service)
+        self.assertEqual(code, 200, result)
+        path = f"/v1/sessions/{settings['id']}"
+        root = result["session"]["root"]
+        prompt = {"id": uuid4().hex, "text": "Wait for an interrupt"}
+        with self.response("GET", path + "/events", key=key, server=service) as stream:
+            self.assertEqual(self.request("PUT", path + "/send", prompt, key=key, server=service)[0], 202)
+            self.until(stream, lambda state: state["approvals"])
+            self.git(root, "switch", "--detach")
+            self.assertEqual(self.request("GET", path + "/events", key=key, server=service)[0], 409)
+            next_prompt = {**prompt, "id": uuid4().hex}
+            code, denied = self.request("PUT", path + "/send", next_prompt, key=key, server=service)
+            self.assertEqual(code, 409, denied)
+            self.assertIn("back to its task branch", denied["error"])
+
+            stop = {"id": prompt["id"]}
+            with patch.dict(self.service.sessions.roots, {"Project": str(self.root)}):
+                self.assertEqual(self.request("PUT", path + "/stop", stop, key=key, server=service)[0], 409)
+            self.assertEqual(self.request("PUT", path + "/stop", {"id": next_prompt["id"]},
+                                          key=key, server=service)[0], 409)
+            self.assertEqual(self.request("PUT", path + "/stop", stop, key=key, server=service)[0], 202)
+            interrupted = self.until(stream, lambda state: not state["session"]["active"])
+            self.assertEqual(interrupted["turns"][-1]["status"], "interrupted")
 
     def test_isolated_worktree_setup_resumes_from_its_recorded_commit(self):
         endpoint = "/api/codex/local/sessions"

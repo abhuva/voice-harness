@@ -141,8 +141,8 @@ class WorkspaceDocuments:
             if os.name == "nt" and re.match(r"^/[a-zA-Z]:/", path):
                 path = path[1:]
             candidate = Path(path)
-            if wiki and not candidate.suffix:
-                candidate = candidate.with_suffix(".md")
+            if wiki and (not candidate.suffix or document_kind(candidate.name) is None):
+                candidate = candidate.with_name(f"{candidate.name}.md")
             root = Path(root)
             relative = candidate.relative_to(root) if candidate.is_absolute() else candidate
             if candidate.anchor and not candidate.is_absolute():

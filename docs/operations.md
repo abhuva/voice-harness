@@ -229,11 +229,11 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    Codex prompts and answers render headings, emphasis, lists, quotes, code,
    links, and tables. HTTP and HTTPS links open in your default browser.
    Use `[[docs/notes]]` or `[[docs/notes|Notes]]` to link to a Markdown file
-   from the session's project directory. Click a link to a supported text file
-   in a local session to open it in Monitor's editor. File links in remote
-   sessions point to that session's machine. A `#heading` link jumps within
-   its message, and a heading fragment on a Markdown file link opens that
-   heading in the editor preview.
+   from the session's project directory. `[[Notes.v2]]` opens `Notes.v2.md`.
+   Click a link to a supported text file in a local session to open it in
+   Monitor's editor. File links in remote sessions point to that session's
+   machine. A `#heading` link jumps within its message, and a heading fragment
+   on a Markdown file link opens that heading in the editor preview.
    The tab shows a green dot when the session is ready and a yellow dot
    while a turn is active, including time spent waiting for approval.
    Sessions pointed at the same folder share its working tree. Use an
@@ -281,6 +281,9 @@ the transcript. Hover over the branch line to see the full commit ID and
 source folder. Each task starts with the tracked files from the selected
 project's current commit. Uncommitted edits and local runtime files stay in
 the source checkout. Every turn in the task uses the same worktree and branch.
+If the checkout changes branches during a turn, **Stop** can still interrupt
+it. Switch back to the task branch before reopening the session or sending
+another prompt.
 
 Closing Monitor retains the work. Choose the task under **Saved session** to
 reopen it and use the displayed worktree directory to inspect its status or

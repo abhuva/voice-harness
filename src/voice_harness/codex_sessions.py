@@ -140,12 +140,12 @@ class CodexSessions:
         finally:
             self.usage_lock.release()
 
-    def get(self, scope, ident):
+    def get(self, scope, ident, *, for_stop=False):
         with self.lock:
             session = self.sessions.get(ident)
         if session is None or session.record["scope"] != scope:
             raise VoiceError("This Codex session is unavailable on the selected machine.")
-        session.check_root()
+        session.check_root(for_stop=for_stop)
         return session
 
     def check_settings(self, scope, model, effort, access, catalog=None):
@@ -202,8 +202,7 @@ class CodexSessions:
                   "created": datetime.now(timezone.utc).isoformat(),
                   "thread": None, "has_history": False, "pending": None, "receipts": [], "notice": ""}
         if isolated:
-            record.update(root=self.worktree_path(ident), branch=f"codex/task-{ident}",
-                          worktree=codex_worktrees.plan(source))
+            record.update(root=self.worktree_path(ident), worktree=codex_worktrees.plan(source))
         else:
             record.update(root=source, branch=branch(source))
         session = CodexSession(self, ident, record)
@@ -231,6 +230,9 @@ def reject_unsolicited(rpc, message):
 class CodexSession:
     def __init__(self, owner, ident, record):
         self.owner, self.id, self.record = owner, ident, record
+        if worktree := record.get("worktree"):
+            # Older records only saved a branch field that could be overwritten by observation.
+            record["branch"] = worktree.setdefault("branch", f"codex/task-{ident}")
         self.changed = Condition()
         self.io = Lock()
         self.rpc = None
@@ -256,7 +258,7 @@ class CodexSession:
             os.fsync(file.fileno())
         temporary.replace(path)
 
-    def check_root(self):
+    def check_root(self, *, for_stop=False):
         scope, place, root = (self.record[key] for key in ("scope", "place", "root"))
         worktree = self.record.get("worktree")
         if self.owner.root_for(scope, place) != (worktree["source"] if worktree else root):
@@ -264,9 +266,10 @@ class CodexSession:
         if worktree:
             if self.worktree_pending():
                 raise VoiceError("Complete the isolated worktree setup from Saved session first.")
-            if (root != self.owner.worktree_path(self.id)
-                    or codex_worktrees.git_directory(root, worktree["common"], self.record["branch"])
-                    != worktree["gitDir"]):
+            if root != self.owner.worktree_path(self.id):
+                raise VoiceError("The isolated Git worktree is unavailable at its saved path.")
+            if not for_stop and codex_worktrees.git_directory(
+                    root, worktree["common"], worktree["branch"]) != worktree["gitDir"]:
                 raise VoiceError("The isolated Git worktree is unavailable at its saved path.")
 
     def worktree_pending(self):
@@ -274,11 +277,10 @@ class CodexSession:
         return worktree is not None and "gitDir" not in worktree
 
     def prepare_worktree(self):
-        scope, place, root, branch, worktree = (self.record[key] for key in
-                                                ("scope", "place", "root", "branch", "worktree"))
+        scope, place, root, worktree = (self.record[key] for key in ("scope", "place", "root", "worktree"))
         if self.owner.root_for(scope, place) != worktree["source"] or root != self.owner.worktree_path(self.id):
             raise VoiceError("The source project is no longer authorized on this machine.")
-        git_dir = codex_worktrees.prepare(root, branch, worktree)
+        git_dir = codex_worktrees.prepare(root, worktree["branch"], worktree)
         with self.changed:
             ready = {**self.record, "worktree": {**worktree, "gitDir": git_dir}}
             self.save(ready)
@@ -477,7 +479,8 @@ class CodexSession:
         rpc = None
         try:
             rpc = self.connect()
-            current_branch = branch(self.record["root"])
+            worktree = self.record.get("worktree")
+            current_branch = worktree["branch"] if worktree else branch(self.record["root"])
             with self.changed:
                 if self.active is not receipt:
                     return
