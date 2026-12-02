@@ -60,12 +60,12 @@
 }
 .explorer-folder:hover, .file-explorer button:hover:enabled { background: var(--raised); }
 .explorer-folder:has(> .explorer-name[aria-current="true"]) > button:hover:enabled { background: transparent; }
-.explorer-toolbar button, .explorer-expand {
+.explorer-toolbar button, .explorer-file-header button, .explorer-expand {
   display: grid;
   place-items: center;
   color: var(--muted);
 }
-.explorer-toolbar button { width: 2rem; height: 1.85rem; }
+.explorer-toolbar button, .explorer-file-header button { width: 2rem; height: 1.85rem; }
 .explorer-expand { width: 100%; height: 1.65rem; }
 .explorer-icon { display: inline-block; flex: none; }
 .explorer-icon-folder {
@@ -110,6 +110,7 @@
 .explorer-pages[hidden] { display: none; }
 .explorer-pages button { min-width: 1.65rem; min-height: 1.65rem; font-size: 1.15rem; }
 .explorer-icon-refresh { font: 1.35rem/1 "Segoe UI", sans-serif; }
+.explorer-icon-create { font: 1.25rem/1 "Segoe UI", sans-serif; }
 .explorer-count, .explorer-extension {
   color: var(--muted);
   font-size: .73em;
@@ -117,12 +118,20 @@
   letter-spacing: .045em;
 }
 .explorer-count[data-cached="true"] { opacity: .65; }
+.explorer-file-header {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) 2rem;
+  align-items: center;
+}
 .explorer-location {
+  grid-column: 2;
   padding: .3rem .45rem .45rem;
   color: var(--ink);
   text-align: center;
   font: 700 1rem/1.35 var(--explorer-mono);
 }
+.explorer-create-dialog p { overflow-wrap: anywhere; }
+.explorer-create-dialog .feedback:empty { display: none; }
 .explorer-files li { border-block-end: 1px solid var(--line); }
 .file-explorer .explorer-file { width: 100%; text-align: start; padding-inline: .35rem .5rem; border-radius: 2px; }
 .explorer-file[aria-current="true"] {

@@ -22,6 +22,9 @@ TEXT_SUFFIXES = {
     ".toml", ".xml", ".rst", ".adoc", ".py", ".js", ".css", ".html", ".ps1", ".bat", ".sh",
 }
 TEXT_NAMES = {"readme", "license", "licence", "copying", "changelog", "authors", "makefile", "dockerfile"}
+WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{port}{number}" for port in ("COM", "LPT") for number in "123456789¹²³"
+}
 
 
 def document_kind(name):
@@ -126,6 +129,7 @@ class WorkspaceExplorer:
         self.verified_since = time()
         self.cancel_root = Event()
         self.failures = set()
+        self.refresh_after_scan = set()
         self.save_error = ""
 
     def _changed(self):
@@ -222,7 +226,10 @@ class WorkspaceExplorer:
                 with self.condition:
                     self.running.remove(job)
                     if not cancelled():
-                        if failed:
+                        if not probe and parts in self.refresh_after_scan:
+                            self.refresh_after_scan.remove(parts)
+                            self._queue(parts)
+                        elif failed:
                             self.failures.add((parts, probe))
                         elif not probe:
                             self.failures.discard((parts, True))
@@ -261,6 +268,8 @@ class WorkspaceExplorer:
             if data.get("root") != self.selection[0]:
                 raise VoiceError("The explorer root changed. Select the folder again.")
             view = self._view(name)
+            if action == "createFile":
+                return self._create_file(view, data)
             if action == "select":
                 parts = path_parts(data.get("path"))
                 if view.selected != parts:
@@ -290,6 +299,40 @@ class WorkspaceExplorer:
             self._plan_visible()
             self._changed()
             return self._snapshot(view)
+
+    def _create_file(self, view, data):
+        parts = path_parts(data.get("path"))
+        if parts != view.selected:
+            raise VoiceError("The selected folder changed. Open Create file again.")
+        name = data.get("name")
+        if (not isinstance(name, str) or not name or name.endswith((".", " "))
+                or any(char in '/\\:*?"<>|' or ord(char) < 32 for char in name)
+                or name.partition(".")[0].rstrip(" ").upper() in WINDOWS_DEVICES):
+            raise VoiceError("Enter a valid filename for this folder.")
+        try:
+            name.encode("utf-8")
+        except UnicodeError:
+            raise VoiceError("Enter a valid filename for this folder.") from None
+
+        token, root = self.selection
+        folder = local_path(root, parts)
+        if not folder.is_dir():
+            raise VoiceError("The selected folder is unavailable.")
+        try:
+            with (folder / name).open("xb"):
+                pass
+        except FileExistsError:
+            raise VoiceError("An entry with that name already exists in this folder.") from None
+        except OSError:
+            raise VoiceError("Could not create the file in this folder.") from None
+
+        if (token, parts, False) in self.running:
+            # The running directory scan may have already passed the new file.
+            self.refresh_after_scan.add(parts)
+        else:
+            self._queue(parts)
+        self._changed()
+        return {"created": name}
 
     def _plan_visible(self):
         token, root = self.selection
