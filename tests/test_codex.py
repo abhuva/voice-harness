@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QPoint, Qt, QUrl
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -539,7 +539,9 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(javascript(f"{badge}.title"), "Ready")
         self.assertEqual(javascript(f"{badge}.dataset.tone"), "good")
         ready_color = javascript(f"getComputedStyle({badge}).backgroundColor")
-        javascript("document.querySelector('.codex-chat textarea').value = 'Switch to full fixture';"
+        prompt = ("Switch to full fixture (https://example.test/pull/10). "
+                  "(https://example.test/wiki/Topic_(example)).")
+        javascript(f"document.querySelector('.codex-chat textarea').value = {json.dumps(prompt)};"
                    "document.querySelector('.codex-chat button.primary').click()")
         wait_for("document.querySelector('.codex-approval')?.textContent.includes('fixture command')")
         self.assertEqual(javascript(f"{badge}.title"), "Working")
@@ -566,10 +568,27 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(javascript(f"{detail}.textContent"), "Detail · None")
         self.assertFalse(javascript(visible_activity))
         self.assertEqual(javascript("document.querySelector('.codex-user .message-markdown').innerText"),
-                         "Switch to full fixture")
+                         prompt)
         self.assertTrue(javascript("!!document.querySelector('.codex-approval button:enabled')"))
         javascript("document.querySelector('.codex-approval button').click()")
         wait_for("document.querySelector('.codex-assistant .message-markdown strong')?.textContent === 'reply'")
+        self.assertEqual(javascript("[...document.querySelectorAll('.codex-user a')].map(link => link.textContent)"),
+                         ["https://example.test/pull/10", "https://example.test/wiki/Topic_(example)"])
+        self.assertEqual(javascript("[...document.querySelectorAll('.codex-assistant a')].map(link => link.href)"),
+                         ["https://example.test/guide", "https://example.test/notes"])
+        self.assertTrue(javascript("""[...document.querySelectorAll('.codex-message a')].every(link =>
+            link.target === '_blank' && link.relList.contains('noopener'))"""))
+        with patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as open_url:
+            for selector, url in ((".codex-user a", "https://example.test/pull/10"),
+                                  (".codex-assistant a", "https://example.test/guide")):
+                javascript(f"document.querySelector({json.dumps(selector)}).focus()")
+                wait_for(f"document.activeElement === document.querySelector({json.dumps(selector)})")
+                QTest.keyClick(window.web_view.focusProxy(), Qt.Key.Key_Return)
+                deadline = monotonic() + 2
+                while not open_url.called and monotonic() < deadline:
+                    QTest.qWait(20)
+                open_url.assert_called_once_with(QUrl(url))
+                open_url.reset_mock()
         wait_for(f"{badge}.title === 'Ready'")
         self.assertFalse(javascript("!!document.querySelector('.codex-approval')"))
         self.assertFalse(javascript(visible_activity))

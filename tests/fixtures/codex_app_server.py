@@ -17,8 +17,10 @@ def notify(method, **params):
 def complete(status):
     turn.update(status=status)
     if status == "completed":
-        notify("item/agentMessage/delta", turnId=turn["id"], itemId="reply", delta="Fixture **reply**")
-        turn["items"].append({"type": "agentMessage", "id": "reply", "text": "Fixture **reply**"})
+        reply = ("Fixture **reply**. [Guide](https://example.test/guide) and <https://example.test/notes>. "
+                 "`https://example.test/literal` [Unsafe](javascript:alert(1))")
+        notify("item/agentMessage/delta", turnId=turn["id"], itemId="reply", delta=reply)
+        turn["items"].append({"type": "agentMessage", "id": "reply", "text": reply})
     archive = Path(f"{thread}.json")
     history = json.loads(archive.read_text()) if archive.exists() else []
     archive.write_text(json.dumps([turn, *history]))
@@ -68,7 +70,7 @@ for line in sys.stdin:
         assert thread == params["threadId"] and params["summary"] == "concise"
         assert (params["model"], params["effort"]) in (("fixture", "low"), ("fixture-next", "high"))
         prompt = next((item["text"] for item in params["input"] if item["type"] == "text"), "")
-        if prompt == "Switch to full fixture":
+        if prompt.partition(" (")[0] == "Switch to full fixture":
             assert (params["model"], params["effort"], sandbox) == ("fixture-next", "high", "danger-full-access")
         elif prompt == "Restore restricted fixture":
             assert (params["model"], params["effort"], sandbox) == ("fixture", "low", "workspace-write")

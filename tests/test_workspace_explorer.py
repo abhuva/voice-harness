@@ -186,6 +186,33 @@ class ExplorerTests(unittest.TestCase):
             self.assertEqual([row["name"] for row in next_folders["tree"]["children"]], folders[-2:])
             self.assertEqual(next_folders["files"], files[-1:])
 
+    def test_listing_encoding_failure_keeps_saved_rows_and_worker_capacity(self):
+        broken, later = self.root / "broken", self.root / "later"
+        broken.mkdir()
+        later.mkdir()
+        (broken / "saved.txt").touch()
+        (later / "ready.txt").touch()
+        explorer = self.open()
+        root = explorer.current()["root"]
+        explorer.change({"action": "select", "root": root, "path": ["broken"]})
+        self.wait_for(explorer, lambda result: result["files"] == ["saved.txt"])
+
+        def malformed_listing(path, **options):
+            if path == broken and not options["probe"]:
+                return [], ["broken\ud800.txt"]
+            return scan_directory(path, **options)
+
+        with patch("voice_harness.workspace_explorer.scan_directory", side_effect=malformed_listing) as scan:
+            explorer.change({"action": "refresh", "root": root})
+            failed = self.wait_for(explorer, lambda result: not result["checking"])
+            self.assertEqual(failed["files"], ["saved.txt"])
+            self.assertIn("Could not check", failed["status"])
+            explorer.change({"action": "select", "root": root, "path": ["later"]})
+            ready = self.wait_for(explorer, lambda result: not result["checking"])
+            self.assertEqual(ready["files"], ["ready.txt"])
+            self.assertEqual(sum(call.args == (broken,) and not call.kwargs["probe"]
+                                 for call in scan.call_args_list), 1)
+
     def test_panes_share_folder_checks_and_restore_independent_navigation(self):
         (self.root / "folder" / "nested").mkdir(parents=True)
         explorer = self.open()

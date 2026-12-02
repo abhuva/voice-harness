@@ -15,6 +15,7 @@
 .codex-turn + .codex-turn { margin-top: .8rem; }
 .codex-turn-items { display: grid; gap: .35rem; }
 .codex-message { max-width: 92%; padding: .55rem .75rem; border-radius: .65rem; background: var(--raised); }
+.codex-message a { color: var(--mint); text-decoration: underline; text-underline-offset: .15em; }
 .codex-user { justify-self: end; border: 1px solid var(--mint); }
 .codex-assistant { justify-self: start; border: 1px solid var(--line); }
 .codex-activity, .codex-approval { border: 1px solid var(--line); border-radius: .4rem; padding: .35rem .55rem; }

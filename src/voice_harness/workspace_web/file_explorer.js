@@ -228,9 +228,19 @@ export function fileExplorer(request, openEditor) {
       }
 
       async function watch() {
-        render(await send({ action: "open" }));
+        let watchError;
         while (!signal.aborted) {
-          render(await send({ action: "wait", revision: context.revision }));
+          try {
+            render(await send(context ? { action: "wait", revision: context.revision } : { action: "open" }));
+            if (!signal.aborted && watchError !== undefined && feedback.textContent === watchError)
+              setText(feedback, context?.notice);
+            watchError = undefined;
+          } catch (error) {
+            if (signal.aborted) return;
+            watchError = error.message;
+            report(error);
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
         }
       }
 

@@ -216,7 +216,7 @@ class WorkspaceExplorer:
                         self.cache.save_probe(root, json.dumps(parts), *result, started)
                     else:
                         self.cache.save_listing(root, json.dumps(parts), *result, cancelled)
-            except (OSError, VoiceError, sqlite3.Error):
+            except (OSError, ValueError, VoiceError, sqlite3.Error):
                 failed = True
             finally:
                 with self.condition:

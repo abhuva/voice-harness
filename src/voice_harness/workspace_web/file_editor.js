@@ -96,6 +96,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
 
   function edit(doc, text) {
     doc.text = text;
+    doc.loadFailed = false;
     clearTimeout(doc.timer);
     if (doc.failure?.code !== "file-changed") {
       doc.failure = null;
@@ -182,9 +183,10 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     const metadataText = element("code");
     metadata.append(metadataText);
     const body = element("div", "message-markdown");
-    const linkFeedback = status(preview);
+    const linkNotice = element("div", "file-editor-link-notice");
+    const linkFeedback = status(linkNotice);
     linkFeedback.classList.add("file-editor-link-status");
-    preview.append(metadata, body);
+    preview.append(linkNotice, metadata, body);
     panel.append(toolbar, editor, preview);
     root.append(panel);
 

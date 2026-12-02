@@ -4,13 +4,16 @@ import json
 from time import monotonic
 
 from PyQt6 import sip
-from PyQt6.QtCore import QTimer, QUrl, QUrlQuery
+from PyQt6.QtCore import Qt, QTimer, QUrl, QUrlQuery
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from .contracts import VoiceError
+
+
+CLOSE_SAVE_TIMEOUT = 10
 
 
 class WorkspacePage(QWebEnginePage):
@@ -120,6 +123,11 @@ class WorkspaceWindow(QMainWindow):
         self._close_attempt = 0
         self._close_deadline = None
         self._allow_close = False
+        self._close_confirming = False
+        self._close_watchdog = QTimer(self)
+        self._close_watchdog.setSingleShot(True)
+        self._close_watchdog.setTimerType(Qt.TimerType.PreciseTimer)
+        self._close_watchdog.timeout.connect(self._close_timed_out)
 
     def load_workspace(self):
         self.stack.setCurrentIndex(0)
@@ -129,35 +137,50 @@ class WorkspaceWindow(QMainWindow):
         self.stack.setCurrentIndex(0 if success else 1)
 
     def closeEvent(self, event):
-        if self._allow_close or self.stack.currentIndex() != 0:
+        pending = self._close_deadline is not None or self._close_confirming
+        if self._allow_close or (self.stack.currentIndex() != 0 and not pending):
             super().closeEvent(event)
             return
         event.ignore()
-        if self._close_deadline is None:
+        if not pending:
             self._close_attempt += 1
-            self._close_deadline = monotonic() + 10
+            self._close_deadline = monotonic() + CLOSE_SAVE_TIMEOUT
             self.web_view.setEnabled(False)
-            self._check_close()
+            self._close_watchdog.start(round(CLOSE_SAVE_TIMEOUT * 1000))
+            self._check_close(self._close_attempt)
 
-    def _check_close(self):
-        if sip.isdeleted(self):
+    def _current_close(self, attempt):
+        return not sip.isdeleted(self) and self._close_deadline is not None and attempt == self._close_attempt
+
+    def _check_close(self, attempt):
+        if not self._current_close(attempt):
             return
         self.web_view.page().runJavaScript(
-            f'window.monitorEditorClose?.({self._close_attempt}) ?? "ready"', self._finish_close)
+            f'window.monitorEditorClose?.({attempt}) ?? "ready"', lambda state: self._finish_close(attempt, state))
 
-    def _finish_close(self, state):
-        if sip.isdeleted(self):
+    def _close_timed_out(self):
+        self._finish_close(self._close_attempt, None)
+
+    def _finish_close(self, attempt, state):
+        if not self._current_close(attempt):
             return
-        if state == "saving" and monotonic() < self._close_deadline:
-            QTimer.singleShot(75, self._check_close)
+        if monotonic() >= self._close_deadline:
+            state = None
+        if state == "saving":
+            QTimer.singleShot(75, lambda: self._check_close(attempt))
             return
+        self._close_watchdog.stop()
+        self._close_deadline = None
         if state != "ready":
-            decision = QMessageBox.warning(
-                self, "Unsaved files", "Some editor changes could not be saved. Close Monitor and discard them?",
-                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel)
+            self._close_confirming = True
+            try:
+                decision = QMessageBox.warning(
+                    self, "Unsaved files", "Some editor changes could not be saved. Close Monitor and discard them?",
+                    QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel)
+            finally:
+                self._close_confirming = False
             if decision != QMessageBox.StandardButton.Discard:
-                self._close_deadline = None
                 self.web_view.setEnabled(True)
                 return
         self._allow_close = True

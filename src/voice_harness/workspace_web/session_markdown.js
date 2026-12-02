@@ -6,6 +6,7 @@ const linkLabel = /\[((?:\\[^\n]|[^\[\]\\\n])*)\]\([ \t]*/y;
 const linkTarget = /<([^<>\n]+)>|((?:\\[^\n]|[^()\s\\]|\([^()\n]*\))+)/y;
 const linkEnd = /(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/y;
 const autolink = /<(https?:\/\/[^<>\s]+)>/iy;
+const bareUrl = /https?:\/\/[^\s<>"'\\\x60]+/iy;
 
 function readLink(text, index) {
   if (text[index] === "<") {
@@ -26,11 +27,41 @@ function readLink(text, index) {
     end: linkEnd.lastIndex };
 }
 
+function readBareUrl(text, index, emphasis) {
+  bareUrl.lastIndex = index;
+  const match = bareUrl.exec(text);
+  if (!match) return null;
+  const depth = { ")": 0, "]": 0, "}": 0 };
+  const closers = { "(": ")", "[": "]", "{": "}" };
+  let end = bareUrl.lastIndex;
+  for (let cursor = index; cursor < end; cursor++) {
+    const char = text[cursor];
+    if (closers[char]) depth[closers[char]]++;
+    else if (char in depth && --depth[char] < 0) end = cursor;
+  }
+  let url = text.slice(index, end).replace(/[.,!?:;]+$/, "");
+  const marker = emphasis.marker?.repeat(emphasis.size);
+  if (marker && url.endsWith(marker)) url = url.slice(0, -marker.length).replace(/[.,!?:;]+$/, "");
+  return { label: url, destination: url, end: index + url.length, literal: true };
+}
+
+function browserUrl(destination) {
+  try {
+    const url = new URL(destination);
+    if ((url.protocol === "https:" || url.protocol === "http:") && url.hostname
+        && !url.username && !url.password && url.origin !== location.origin) return url.href;
+  } catch {
+    // Keep invalid destinations as text.
+  }
+  return null;
+}
+
 export function headingSlug(text) {
   return text.toLowerCase().trim().replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "").replace(/\s+/g, "-");
 }
 
 function inline(target, text, links = false) {
+  const browserLinks = links === "browser";
   const nextCode = new Map();
   const previousCode = new Map();
   for (const run of text.matchAll(/\x60+/g)) {
@@ -39,7 +70,7 @@ function inline(target, text, links = false) {
     previousCode.set(length, run.index);
   }
   const stack = [{ content: target }];
-  const tokens = /\\([\\\x60*_#>+.!~\[\]()<\-])|\x60+|\*+|_+|\[|</g;
+  const tokens = /\\([\\\x60*_#>+.!~\[\]()<\-])|\x60+|\*+|_+|\[|<|(?<![\p{L}\p{N}_:/])https?:\/\//giu;
   const append = (...nodes) => stack.at(-1).content.append(...nodes);
   let end = 0;
   for (let match; (match = tokens.exec(text));) {
@@ -50,19 +81,31 @@ function inline(target, text, links = false) {
       append(!links && match[1] === "<" ? token : match[1]);
       continue;
     }
-    if (token === "[" || token === "<") {
-      const link = links && readLink(text, match.index);
+    const plainUrl = browserLinks && /^https?:\/\//i.test(token);
+    if (plainUrl || token === "[" || token === "<") {
+      const link = plainUrl ? readBareUrl(text, match.index, stack.at(-1)) : links && readLink(text, match.index);
       if (!link) append(token);
       else {
+        const href = browserLinks && browserUrl(link.destination);
+        end = tokens.lastIndex = link.end;
+        if (browserLinks && !href) {
+          append(text.slice(match.index, end));
+          continue;
+        }
         const anchor = document.createElement("a");
-        anchor.setAttribute("role", "link");
-        anchor.tabIndex = 0;
-        anchor.dataset.destination = link.destination;
+        if (href) {
+          anchor.href = href;
+          anchor.target = "_blank";
+          anchor.rel = "noopener noreferrer";
+        } else {
+          anchor.setAttribute("role", "link");
+          anchor.tabIndex = 0;
+          anchor.dataset.destination = link.destination;
+        }
         anchor.title = link.destination;
         if (link.literal) anchor.textContent = link.label;
         else inline(anchor, link.label || link.destination);
         append(anchor);
-        end = tokens.lastIndex = link.end;
       }
       continue;
     }
@@ -193,7 +236,7 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
   if (previous?.text === text && previous.tables === tables && previous.links === links) return;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const contents = document.createDocumentFragment();
-  const headings = links ? new Map() : null;
+  const headings = links === true ? new Map() : null;
   for (let index = 0; index < lines.length;) {
     const table = tables && tableHeader(lines, index);
     if (table) {

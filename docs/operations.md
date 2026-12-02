@@ -220,6 +220,7 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    images totaling up to 2 MiB. Remove any preview before sending. You can
    send images on their own or with text. Attachments go to the Codex service
    on the session's selected machine.
+   HTTP and HTTPS links in Codex prompts and answers open in your default browser.
    The tab shows a green dot when the session is ready and a yellow dot
    while a turn is active, including time spent waiting for approval.
    Sessions pointed at the same folder share its working tree. Choose separate
@@ -1421,7 +1422,9 @@ synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
 workspace adapter, its local access checks, one-use recording selections,
 headless lifecycle commands, settings forwarding, and saving and switching
 layouts while the host stays active. Explorer fixtures check the local root
-boundary, folder navigation, pane arrangement, and the file-open handoff.
+boundary, folder navigation, background discovery, paging, pane arrangement,
+and the file-open handoff. Editor fixtures check Markdown and plain-text
+editing, autosave, conflicts with external changes, and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
 Sidebar fixtures cover catalog search, drag-and-drop ordering, keyboard
@@ -1431,12 +1434,19 @@ another group, save, switch workspaces, and restart Monitor. Check that the
 edited sidebar survives each step and that Modules can still open a panel whose
 shortcut you removed.
 
-For visible Windows acceptance, choose a disposable folder,
-resize the explorer panes, and open a test file in its associated app. Resize
-and maximize Monitor on the affected display with GPU and software rendering
-in separate launches. For installed-worker acceptance, use Monitor to check an
-approved worker's readings and activity with synthetic input. Close Monitor
-while the work runs, reopen it, and inspect the stages in the timeline.
+For visible Windows acceptance, choose a disposable folder, resize the
+explorer panes, and open a test file in its associated app. Edit a Markdown
+or plain-text file, wait for **Saved**, and reopen it to check the saved
+text. Change the file in another app while it is open in Monitor, then edit
+it in Monitor and check that autosave pauses and preserves both the draft
+and the on-disk change. Resolve the conflict, make another edit, and close
+Monitor before autosave runs. Reopen the file to check the final edit.
+
+Resize and maximize Monitor on the affected display with GPU and software
+rendering in separate launches. For installed-worker acceptance, use Monitor
+to check an approved worker's readings and activity with synthetic input.
+Close Monitor while the work runs, reopen it, and inspect the stages in the
+timeline.
 
 Use `.\scripts\test.ps1 -Pattern test_codex.py` for startup, concurrent sessions,
 approvals, cancellation, remote authorization, turn settings, and allowance.

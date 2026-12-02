@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, Qt, QUrl
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from voice_harness.contracts import VoiceError
 from voice_harness.monitor_ipc import MonitorServer
@@ -216,6 +216,22 @@ class WorkspaceTests(unittest.TestCase):
         (project / "README").touch()
         chosen = Path(self.enterContext(TemporaryDirectory()))
         (chosen / "chosen.txt").touch()
+        change = self.server.explorer.change
+        open_attempts = []
+        wait_revisions = []
+
+        def interrupted_watch(data):
+            if data["action"] == "open":
+                open_attempts.append(data)
+                if len(open_attempts) == 1:
+                    raise VoiceError("Temporary explorer open error.")
+            if data["action"] == "wait":
+                wait_revisions.append(data["revision"])
+                if len(wait_revisions) == 1:
+                    raise VoiceError("Temporary explorer watch error.")
+            return change(data)
+
+        self.enterContext(patch.object(self.server.explorer, "change", side_effect=interrupted_watch))
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
                   "root": {"kind": "panel", "id": "browser", "views": ["explorer"], "selected": "explorer"},
                   "views": {"explorer": {"type": "fileExplorer"}}}
@@ -234,7 +250,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertLess(monotonic(), deadline, source)
                 QTest.qWait(20)
 
+        notice = "document.querySelector('.explorer-toolbar p')?.textContent"
+        wait_for(f"{notice} === 'Temporary explorer open error.'")
+        wait_for(f"{notice} === 'Temporary explorer watch error.'")
         wait_for("[...document.querySelectorAll('.explorer-tree button')].some(button => button.textContent === 'Project')")
+        self.assertEqual(wait_revisions[:2], [wait_revisions[0]] * 2)
         wait_for("""[...document.querySelectorAll('.explorer-folder')].some(row =>
             row.querySelector('.explorer-name').textContent === 'Project' &&
             row.querySelector('.explorer-count').textContent === '2' &&
@@ -380,8 +400,9 @@ class WorkspaceTests(unittest.TestCase):
         javascript(f"document.querySelector({json.dumps(mode)}).click()")
         self.assertEqual(javascript(f"document.querySelector({json.dumps(note_editor)}).value"), content)
 
+        original_bytes = note.read_bytes()
         external = (
-            '---\n# External edit\n---\n\n'
+            '---\n# External edit\n---\n\n' + 'Long preview paragraph.\n\n' * 40 +
             '[Jump](#external-edit) [**Linked note**](<linked note.md#target>) '
             '[Plain](plain.txt) [Report](report.pdf) <https://example.test/>\n\n'
             '`[Literal](plain.txt)`\n'
@@ -391,10 +412,36 @@ class WorkspaceTests(unittest.TestCase):
         wait_for("document.querySelector('.file-editor-status').textContent.includes('changed on disk')")
         self.assertEqual(note.read_text(encoding="utf-8"), external)
         self.assertEqual(javascript(f"document.querySelector({json.dumps(note_editor)}).value"), "# Keep my draft\n")
-        javascript("""window.confirm = () => true;
-            [...document.querySelectorAll('.file-editor-toolbar button')]
-                .find(button => button.textContent === 'Reload from disk').click()""")
-        wait_for(f"document.querySelector({json.dumps(note_editor)})?.value === {json.dumps(external)}")
+        change_document = self.server.documents.change
+        retry_actions = []
+
+        def interrupted_reload(data):
+            retry_actions.append(data["action"])
+            if data["action"] == "read":
+                raise VoiceError("Temporary read error.")
+            if data["action"] == "save" and retry_actions.count("save") == 1:
+                raise VoiceError("Temporary save error.")
+            return change_document(data)
+
+        def click_editor_button(label):
+            javascript(f"""[...document.querySelectorAll('.file-editor-toolbar button')]
+                .find(button => button.textContent === {json.dumps(label)}).click()""")
+
+        javascript("window.confirm = () => true")
+        editor_status = "document.querySelector('.file-editor-status').textContent"
+        with patch.object(self.server.documents, "change", side_effect=interrupted_reload):
+            click_editor_button("Reload from disk")
+            wait_for(f"{editor_status} === 'Temporary read error.'")
+            click_editor_button("Retry")
+            wait_for(f"{editor_status} === 'Temporary read error.'")
+            self.assertEqual(retry_actions, ["read", "read"])
+            note.write_bytes(original_bytes)
+            self.assertEqual(edit(note_editor, external), "Unsaved changes")
+            wait_for(f"{editor_status} === 'Temporary save error.'")
+            click_editor_button("Retry")
+            wait_for(f"{editor_status} === 'Saved'")
+            self.assertEqual(retry_actions, ["read", "read", "save", "save"])
+        self.assertEqual(note.read_text(encoding="utf-8"), external)
         javascript(f"document.querySelector({json.dumps(mode)}).click()")
         self.assertTrue(javascript(f"""document.querySelector({json.dumps(metadata)}).disabled
             && document.querySelector('.file-editor-preview h1').textContent === 'External edit'
@@ -409,8 +456,20 @@ class WorkspaceTests(unittest.TestCase):
             javascript(f"""[...document.querySelectorAll('.file-editor-preview a[role=link]')]
                 .find(link => link.textContent === {json.dumps(name)}).click()""")
 
+        self.assertGreater(javascript("""(() => {
+            const preview = document.querySelector('.file-editor-preview');
+            preview.scrollTop = preview.scrollHeight;
+            return window.explorerFixtureScroll = preview.scrollTop;
+        })()"""), 0)
         click_link("Report")
         wait_for("document.querySelector('.file-editor-link-status').textContent.includes('report.pdf')")
+        self.assertTrue(javascript("""(() => {
+            const preview = document.querySelector('.file-editor-preview');
+            const status = preview.querySelector('.file-editor-link-status').getBoundingClientRect();
+            const area = preview.getBoundingClientRect();
+            return preview.scrollTop === window.explorerFixtureScroll
+                && status.top >= area.top && status.bottom <= area.bottom;
+        })()"""))
         click_link("https://example.test/")
         wait_for("document.querySelector('.file-editor-link-status').textContent.includes('A web viewer')")
         click_link("Jump")
@@ -438,6 +497,37 @@ class WorkspaceTests(unittest.TestCase):
             self.assertLess(monotonic(), deadline, "Monitor did not finish saving before close")
             QTest.qWait(20)
         self.assertEqual(plain.read_text(encoding="utf-8"), "Last keystrokes\n")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_close_watchdog_prompts_without_a_renderer_result(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        callbacks = []
+
+        def cancel(*_):
+            callbacks[0]("ready")
+            return QMessageBox.StandardButton.Cancel
+
+        with (patch("voice_harness.workspace_window.CLOSE_SAVE_TIMEOUT", .05),
+              patch.object(window.web_view.page(), "runJavaScript", side_effect=lambda _, reply: callbacks.append(reply)),
+              patch.object(QMessageBox, "warning", side_effect=cancel) as warning):
+            window.close()
+            deadline = monotonic() + 2
+            while not warning.called:
+                self.assertLess(monotonic(), deadline, "The hung renderer blocked the discard prompt")
+                QTest.qWait(20)
+            self.assertTrue(window.isVisible())
+            self.assertTrue(window.web_view.isEnabled())
+            self.assertFalse(window._close_watchdog.isActive())
+            window.close()
+            callbacks[0]("ready")
+            self.assertTrue(window.isVisible())
+            callbacks[1]("ready")
+            self.assertFalse(window.isVisible())
+            warning.assert_called_once()
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_explorer_wheel_zoom_skips_icon_only_content_layout(self):
