@@ -107,6 +107,12 @@ files below and prioritize a fresh check. Use **Refresh** to check the selected
 folder again. If a check fails, the last saved rows stay visible with a status
 message.
 
+Use the **Create file** (+) icon at the top of the Files pane. Enter the full
+filename, such as `hello.md` or `youm.csv`, then press Enter or click **Create
+file**. Monitor creates an empty file with that exact name in the selected
+folder and refreshes the list. Open the file separately when you are ready
+to edit it. If the name is already in use, choose another in the same prompt.
+
 A folder's direct file count appears after its background check or when you
 open it. Use the page arrows for longer folder or file lists. Drag the divider
 or focus it and use the arrow keys to resize the panes. Click a Markdown or
@@ -220,11 +226,18 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    images totaling up to 2 MiB. Remove any preview before sending. You can
    send images on their own or with text. Attachments go to the Codex service
    on the session's selected machine.
-   HTTP and HTTPS links in Codex prompts and answers open in your default browser.
+   Codex prompts and answers render headings, emphasis, lists, quotes, code,
+   links, and tables. HTTP and HTTPS links open in your default browser.
+   Use `[[docs/notes]]` or `[[docs/notes|Notes]]` to link to a Markdown file
+   from the session's project directory. `[[Notes.v2]]` opens `Notes.v2.md`.
+   Click a link to a supported text file in a local session to open it in
+   Monitor's editor. File links in remote sessions point to that session's
+   machine. A `#heading` link jumps within its message, and a heading fragment
+   on a Markdown file link opens that heading in the editor preview.
    The tab shows a green dot when the session is ready and a yellow dot
    while a turn is active, including time spent waiting for approval.
-   Sessions pointed at the same folder share its working tree. Choose separate
-   worktrees if you want to isolate edits.
+   Sessions pointed at the same folder share its working tree. Use an
+   [isolated task](#codex-tasks-in-isolated-worktrees) for parallel edits.
 3. Use **Model**, **Reasoning effort**, and **Access** in the toolbar under
    the message box to choose settings for the next send. The session keeps
    the settings used for that send. Changing models updates the available
@@ -254,6 +267,32 @@ stopped during a turn, reopen the saved session and check its outcome before
 sending again. The service records interrupted submissions and never replays
 a prompt automatically. Keep the service's session references and keys in
 the ignored `var` directory private. [Codex runtime](codex-runtime.md)
+
+### Codex tasks in isolated worktrees
+
+Open two Codex panels and select the same Git project on the machine that
+will run the tasks. Use the repository's top-level folder and give each
+session a name. Click **Create task in an isolated worktree** in each panel.
+The service needs Git on its PATH and an existing commit in the project.
+On Office PC, select one of the registered project folders.
+
+Monitor shows the execution directory, task branch, and base commit above
+the transcript. Hover over the branch line to see the full commit ID and
+source folder. Each task starts with the tracked files from the selected
+project's current commit. Uncommitted edits and local runtime files stay in
+the source checkout. Every turn in the task uses the same worktree and branch.
+If the checkout changes branches during a turn, **Stop** can still interrupt
+it. Switch back to the task branch before reopening the session or sending
+another prompt.
+
+Closing Monitor retains the work. Choose the task under **Saved session** to
+reopen it and use the displayed worktree directory to inspect its status or
+review and commit its changes. If setup is interrupted, select the saved task
+and click **Complete worktree setup**. The service retries from the original
+base and preserves any checkout that needs operator review.
+
+Git gives each task its own checked-out files and staging area. Worktrees
+share Git history and retain the session's configured Codex access mode.
 
 ### Run Codex on Office PC
 
@@ -339,6 +378,12 @@ the handset's recovery and replay behavior.
   continues recording while speech recognition loads. The
   default finish pause is four seconds. Chunk pauses can add words before the
   turn is sent. The microphone stays open until the call ends.
+- While a desktop call is listening for a new turn, the recognizer must find
+  at least three words in one phrase. The SST chunk pause separates phrases
+  and defaults to one second. A brief “yeah” or “mhm” alone stays out of the
+  transcript. The mic keeps buffering during the check. Once a phrase qualifies,
+  its opening words and the audio captured after it are available to dictation,
+  including short follow-ups before the finish pause.
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
@@ -1371,6 +1416,8 @@ temporary clone files and run without real audio devices or Kindroid.
 
 Audio fixtures also exercise two seconds of pre-roll, capture during a cold load,
 short overlaps, and sustained speech with brief microphone loss during a reply.
+The desktop call fixture discards short idle phrases across chunk pauses and
+keeps the audio buffered while the recognizer confirms a longer phrase.
 Recognition fixtures check expiry and reuse across calls in both residency modes.
 Settings fixtures check module-specific saves, failed writes, migration from
 version 1, and the saved model choices after a restart.
@@ -1423,8 +1470,9 @@ workspace adapter, its local access checks, one-use recording selections,
 headless lifecycle commands, settings forwarding, and saving and switching
 layouts while the host stays active. Explorer fixtures check the local root
 boundary, folder navigation, background discovery, paging, pane arrangement,
-and the file-open handoff. Editor fixtures check Markdown and plain-text
-editing, autosave, conflicts with external changes, and saving on close.
+exact-name file creation, and the file-open handoff. Editor fixtures check
+Markdown and plain-text editing, autosave, conflicts with external changes,
+and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
 Sidebar fixtures cover catalog search, drag-and-drop ordering, keyboard
@@ -1434,10 +1482,12 @@ another group, save, switch workspaces, and restart Monitor. Check that the
 edited sidebar survives each step and that Modules can still open a panel whose
 shortcut you removed.
 
-For visible Windows acceptance, choose a disposable folder, resize the
-explorer panes, and open a test file in its associated app. Edit a Markdown
-or plain-text file, wait for **Saved**, and reopen it to check the saved
-text. Change the file in another app while it is open in Monitor, then edit
+For visible Windows acceptance, choose a disposable folder and resize the
+explorer panes. Create `hello.md` with the plus icon in the Files pane and
+check that it appears in the list while the current view stays open. Open
+a test file in its associated app. Edit a Markdown or plain-text file, wait
+for **Saved**, and reopen it to check the saved text. Change the file in
+another app while it is open in Monitor, then edit
 it in Monitor and check that autosave pauses and preserves both the draft
 and the on-disk change. Resolve the conflict, make another edit, and close
 Monitor before autosave runs. Reopen the file to check the final edit.
@@ -1451,7 +1501,8 @@ timeline.
 Use `.\scripts\test.ps1 -Pattern test_codex.py` for startup, concurrent sessions,
 approvals, cancellation, remote authorization, turn settings, and allowance.
 The native Monitor fixture requires the dedicated Qt WebEngine environment
-and checks the composer controls, allowance, transcript detail modes, and
+and checks the composer controls, allowance, transcript detail modes, Markdown
+tables and links, and
 approvals against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
 
 Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
@@ -1464,14 +1515,18 @@ send a test message, restart, and continue the same session by voice. Use
 
 Physical acceptance requires a normal Windows desktop with the intended microphone
 and output device. With explicit approval and a disposable Kin, choose a session
-with that Kin configured. Use two planned utterances
+with that Kin configured. While the call is listening, make incidental sounds or
+say “yeah” and wait through a finish pause. Check that the call stays open without
+a new transcript or send. Speak a phrase of at least three words, then add a
+short follow-up before the finish pause and check that both arrive in one message.
+Use two planned utterances
 to test interruption of an in-flight reply. Check that the second starts with
 its first words, playback fades promptly, and both utterances are delivered at
 most once. Compare headphones and speakers and check that speaker-only playback
 does not trigger a new turn. Offline tests use generated and mocked audio.
 
 For live Vulkan acceptance, use an approved disposable conversation. Observe
-**GPU (Vulkan)** in the Monitor, speak a short utterance, verify the transcript
+**GPU (Vulkan)** in the Monitor, speak a phrase of at least three words, verify the transcript
 and reply, and click **Stop**. Switch back to CPU before the next call and verify
 that the old GPU worker releases its VRAM. Check the chosen residency mode after Stop.
 

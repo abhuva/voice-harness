@@ -128,6 +128,35 @@ class WorkspaceDocuments:
         return {"route": "document", "document": self._handle(root, target),
                 "name": target.name, "extension": target.suffix.lower(), "fragment": fragment}
 
+    def open_codex_link(self, root, destination, wiki):
+        if (not isinstance(destination, str) or not 1 <= len(destination) <= 8192
+                or any(ord(char) < 32 for char in destination) or type(wiki) is not bool):
+            raise VoiceError("This link has an invalid destination.")
+        address, _, anchor = destination.partition("#")
+        try:
+            path = unquote(address, errors="strict").replace("\\", "/")
+            fragment = unquote(anchor, errors="strict")
+            if not path or path.startswith("//"):
+                raise ValueError
+            if os.name == "nt" and re.match(r"^/[a-zA-Z]:/", path):
+                path = path[1:]
+            candidate = Path(path)
+            if wiki and (not candidate.suffix or document_kind(candidate.name) is None):
+                candidate = candidate.with_name(f"{candidate.name}.md")
+            root = Path(root)
+            relative = candidate.relative_to(root) if candidate.is_absolute() else candidate
+            if candidate.anchor and not candidate.is_absolute():
+                raise ValueError
+            parts = path_parts(list(relative.parts))
+        except (ValueError, VoiceError):
+            raise VoiceError("Use a file link within this Codex session’s project.") from None
+        kind = document_kind(relative.name)
+        if kind is None:
+            raise VoiceError("Choose a supported Markdown or text file in this Codex project.")
+        with self.lock:
+            target = local_file(root, parts)
+            return {**self._open(root, target, kind), "fragment": fragment}
+
     def change(self, request):
         if not isinstance(request, dict):
             raise ValueError

@@ -38,6 +38,7 @@ class SpeechInput:
         barge_frames = round(settings.barge_in / FRAME_SECONDS)
         candidate_gap = min(finish_frames, BARGE_GAP_FRAMES)
         candidate = None
+        candidate_overlapped = False
         candidate_voiced = 0
         candidate_age = 0
         recording = False
@@ -125,6 +126,7 @@ class SpeechInput:
                     if not active or sum(activity) < needed:
                         continue
                     candidate = list(recent)
+                    candidate_overlapped = block_reply
                     candidate_voiced = sum(activity)
                     candidate_age = len(activity) - activity.index(True)
                 else:
@@ -143,7 +145,7 @@ class SpeechInput:
 
                 recording = True
                 self.last_speech_at = last_active
-                speech_started()
+                speech_started(candidate_overlapped)
                 for cached, voiced in candidate:
                     append(cached, voiced)
                 candidate = None

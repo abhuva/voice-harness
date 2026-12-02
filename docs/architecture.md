@@ -72,8 +72,12 @@ The phone gateway attaches to the same operation through the controller.
 Turn and reply IDs
 keep incremental text in the same bubble. Pending dictation is capped at 32 chunks
 during capture, plus the final flush. Each decode chunk is at most eight seconds.
-The dictation worker borrows STT on qualifying speech and keeps recording
-through model preparation. Capture buffers overlap audio until the speaking span
+The dictation worker borrows STT on acoustic activity and keeps recording
+through model preparation. A new desktop turn that begins while listening stays
+provisional until STT finds three words in one phrase. The same decoded chunks
+carry the qualifying phrase and its continuation into the draft.
+[Desktop turn confirmation](adr/044-desktop-turn-confirmation.md)
+Capture buffers overlap audio until the speaking span
 has enough sustained speech to interrupt, or the reply ends with speech still active.
 Brief capture losses use a bounded silence fill while timing waits for a clean
 finish pause. Larger losses discard the current turn and keep the capture stream

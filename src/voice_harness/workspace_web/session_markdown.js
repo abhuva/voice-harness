@@ -7,6 +7,17 @@ const linkTarget = /<([^<>\n]+)>|((?:\\[^\n]|[^()\s\\]|\([^()\n]*\))+)/y;
 const linkEnd = /(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/y;
 const autolink = /<(https?:\/\/[^<>\s]+)>/iy;
 const bareUrl = /https?:\/\/[^\s<>"'\\\x60]+/iy;
+const wikiLink = /\[\[([^\[\]\n]+)\]\]/y;
+
+function readWikiLink(text, index) {
+  wikiLink.lastIndex = index;
+  const match = wikiLink.exec(text);
+  if (!match) return null;
+  const split = match[1].indexOf("|");
+  const destination = (split < 0 ? match[1] : match[1].slice(0, split)).trim();
+  const alias = split < 0 ? "" : match[1].slice(split + 1).trim();
+  return destination && { destination, label: alias || destination, literal: !alias, wiki: true, end: wikiLink.lastIndex };
+}
 
 function readLink(text, index) {
   if (text[index] === "<") {
@@ -56,12 +67,16 @@ function browserUrl(destination) {
   return null;
 }
 
+function projectLink(destination) {
+  return !/^(?:[/\\]{2}|\w[\w+.-]*:)/u.test(destination) || /^[a-z]:[/\\]/i.test(destination);
+}
+
 export function headingSlug(text) {
   return text.toLowerCase().trim().replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "").replace(/\s+/g, "-");
 }
 
 function inline(target, text, links = false) {
-  const browserLinks = links === "browser";
+  const codexLinks = links === "codex";
   const nextCode = new Map();
   const previousCode = new Map();
   for (const run of text.matchAll(/\x60+/g)) {
@@ -81,14 +96,15 @@ function inline(target, text, links = false) {
       append(!links && match[1] === "<" ? token : match[1]);
       continue;
     }
-    const plainUrl = browserLinks && /^https?:\/\//i.test(token);
+    const plainUrl = codexLinks && /^https?:\/\//i.test(token);
     if (plainUrl || token === "[" || token === "<") {
-      const link = plainUrl ? readBareUrl(text, match.index, stack.at(-1)) : links && readLink(text, match.index);
+      const link = plainUrl ? readBareUrl(text, match.index, stack.at(-1)) :
+        (codexLinks && token === "[" && readWikiLink(text, match.index)) || (links && readLink(text, match.index));
       if (!link) append(token);
       else {
-        const href = browserLinks && browserUrl(link.destination);
+        const href = codexLinks && browserUrl(link.destination);
         end = tokens.lastIndex = link.end;
-        if (browserLinks && !href) {
+        if (codexLinks && !href && !projectLink(link.destination)) {
           append(text.slice(match.index, end));
           continue;
         }
@@ -101,6 +117,7 @@ function inline(target, text, links = false) {
           anchor.setAttribute("role", "link");
           anchor.tabIndex = 0;
           anchor.dataset.destination = link.destination;
+          if (link.wiki) anchor.dataset.wiki = "";
         }
         anchor.title = link.destination;
         if (link.literal) anchor.textContent = link.label;
@@ -178,11 +195,12 @@ function readCode(lines, start, fence) {
   return [lines.slice(start, end).join("\n"), end + 1];
 }
 
-function tableCells(line) {
+function tableCells(line, links) {
   const cells = [];
   const text = line.trim();
   let start = 0;
-  for (const match of text.matchAll(/\\[\\|]|\|/g)) {
+  const separators = links === "codex" ? /\\[\\|\[]|\[\[[^\[\]\n]+\]\]|\|/g : /\\[\\|]|\|/g;
+  for (const match of text.matchAll(separators)) {
     if (match[0] !== "|") continue;
     if (match.index) cells.push(text.slice(start, match.index));
     start = match.index + 1;
@@ -192,12 +210,12 @@ function tableCells(line) {
   return cells.map(cell => cell.trim().replace(/\\([\\|])/g, (escape, char) => char === "|" ? char : escape));
 }
 
-function tableHeader(lines, index) {
+function tableHeader(lines, index, links) {
   if (!lines[index]?.includes("|") || !lines[index + 1]?.includes("-") || block(lines[index]).tag !== "p")
     return null;
-  const rules = tableCells(lines[index + 1]);
+  const rules = tableCells(lines[index + 1], links);
   if (!rules?.length || !rules.every(rule => /^:?-+:?$/.test(rule))) return null;
-  const titles = tableCells(lines[index]);
+  const titles = tableCells(lines[index], links);
   return titles?.length === rules.length ? { titles, rules } : null;
 }
 
@@ -222,7 +240,7 @@ function readTable(lines, index, { titles, rules }, links) {
   row(header, "th", titles);
   let next = index + 2;
   while (next < lines.length && block(lines[next]).tag === "p") {
-    const cells = tableCells(lines[next]);
+    const cells = tableCells(lines[next], links);
     if (!cells?.length) break;
     row(body.insertRow(), "td", cells);
     next++;
@@ -236,9 +254,9 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
   if (previous?.text === text && previous.tables === tables && previous.links === links) return;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const contents = document.createDocumentFragment();
-  const headings = links === true ? new Map() : null;
+  const headings = links === true || links === "codex" ? new Map() : null;
   for (let index = 0; index < lines.length;) {
-    const table = tables && tableHeader(lines, index);
+    const table = tables && tableHeader(lines, index, links);
     if (table) {
       const [node, next] = readTable(lines, index, table, links);
       contents.append(node);
@@ -269,7 +287,7 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
       if (current.tag === "p" || current.tag === "blockquote") {
         while (index < lines.length) {
           const next = block(lines[index]);
-          if (next.tag !== current.tag || (tables && current.tag === "p" && tableHeader(lines, index))) break;
+          if (next.tag !== current.tag || (tables && current.tag === "p" && tableHeader(lines, index, links))) break;
           content.push(next.text);
           index++;
         }

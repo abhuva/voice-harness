@@ -136,6 +136,29 @@ class WorkspaceTests(unittest.TestCase):
         self.server.explorer.select_root(project)
         self.assertEqual(self.request("PUT", "/api/explorer", entry)[0], 409)
 
+    def test_file_explorer_creates_exact_names_only_in_the_selected_folder(self):
+        project = self.root / "project"
+        project.mkdir()
+        (project / "existing.md").write_bytes(b"keep this")
+        (project / "existing-folder").mkdir()
+        root = self.server.explorer.selection[0]
+        selection = {"root": root, "view": "explorer", "path": ["project"]}
+        self.assertEqual(self.request("PUT", "/api/explorer", {**selection, "action": "select"})[0], 200)
+        create = {**selection, "action": "createFile"}
+        self.assertEqual(self.request("PUT", "/api/explorer", {**create, "name": "hello.md"}, auth=False)[0], 403)
+        for name in ("hello.md", "youm.csv", "notes", "Meeting Notes.v2.md"):
+            self.assertEqual(self.request("PUT", "/api/explorer", {**create, "name": name}), (200, {"created": name}))
+            self.assertEqual((project / name).read_bytes(), b"")
+        for name in ("", "..", "../escape.md", "nested\\escape.md", "alt:stream", "trailing. ",
+                     "NUL.txt", "COM¹", "control\t.txt", "existing.md", "existing-folder"):
+            self.assertEqual(self.request("PUT", "/api/explorer", {**create, "name": name})[0], 409, name)
+        self.assertEqual((project / "existing.md").read_bytes(), b"keep this")
+        self.assertEqual(self.request("PUT", "/api/explorer", {**create, "path": [], "name": "misplaced.md"})[0], 409)
+        self.server.explorer.select_root(project)
+        self.assertEqual(self.request("PUT", "/api/explorer", {**create, "name": "stale.md"})[0], 409)
+        self.assertEqual(sorted(path.name for path in project.iterdir()),
+                         ["Meeting Notes.v2.md", "existing-folder", "existing.md", "hello.md", "notes", "youm.csv"])
+
     def test_file_editor_saves_within_its_opened_root_and_detects_conflicts(self):
         project = self.root / "project"
         project.mkdir()
@@ -316,6 +339,28 @@ class WorkspaceTests(unittest.TestCase):
             deadline = monotonic() + 3
             while not open_url.called and monotonic() < deadline:
                 QTest.qWait(20)
+            open_url.assert_called_once_with(expected)
+            create_button = '.explorer-pane[aria-label="Files"] [aria-label="Create file"]'
+            QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=point_for(create_button))
+            wait_for("document.activeElement === document.querySelector('.explorer-create-dialog[open] input')")
+            QTest.keyClicks(browser, "cancelled.md")
+            QTest.keyClick(browser, Qt.Key.Key_Escape)
+            wait_for("!document.querySelector('.explorer-create-dialog[open]')")
+            self.assertFalse((project / "cancelled.md").exists())
+
+            QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=point_for(create_button))
+            wait_for("document.activeElement === document.querySelector('.explorer-create-dialog[open] input')")
+            QTest.keyClicks(browser, "README")
+            QTest.keyClick(browser, Qt.Key.Key_Return)
+            wait_for("document.querySelector('.explorer-create-dialog[open] [data-kind=error]')"
+                     "?.textContent.includes('already exists')")
+            QTest.keyClick(browser, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            QTest.keyClicks(browser, "hello.md")
+            QTest.keyClick(browser, Qt.Key.Key_Return)
+            wait_for("!document.querySelector('.explorer-create-dialog[open]')")
+            wait_for("""!!document.querySelector('.explorer-file[title="hello.md"]')""")
+            self.assertTrue(javascript("!document.querySelector('.file-editor-source')"))
+            self.assertEqual((project / "hello.md").read_bytes(), b"")
             open_url.assert_called_once_with(expected)
         with patch("PyQt6.QtWidgets.QFileDialog.getExistingDirectory", return_value=str(chosen)):
             QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=point_for(".explorer-toolbar button"))

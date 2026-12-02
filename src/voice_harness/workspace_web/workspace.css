@@ -545,6 +545,18 @@ th { color: var(--muted); white-space: nowrap; }
   white-space: pre-wrap;
 }
 .message-markdown hr { border: 0; border-top: 1px solid var(--line); }
+.markdown-table { overflow-x: auto; }
+.markdown-table table { width: auto; border-collapse: collapse; }
+.markdown-table :is(th, td) {
+  min-width: 4.5rem;
+  padding: .32rem .6rem;
+  border: 1px solid var(--line);
+  white-space: normal;
+  text-align: left;
+}
+.markdown-table th { color: var(--ink); background: var(--raised); }
+.markdown-table [data-align="center"] { text-align: center; }
+.markdown-table [data-align="right"] { text-align: right; }
 .operator-pre { margin: .45rem 0; max-height: 14rem; overflow: auto; }
 .session-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin-block: .5rem; }
 .session-meters meter { width: 100%; }

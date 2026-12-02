@@ -24,7 +24,7 @@ class Turn(Exchange):
 
 def run_call(microphone, open_recognizer, speaker, provider, state, settings, stop, stage, publish, ready,
              *, work=None, completed=lambda _message: None, continue_after_failure=False,
-             issue=lambda *_: None, record_reply=lambda _: nullcontext(), session=None):
+             issue=lambda *_: None, record_reply=lambda _: nullcontext(), session=None, minimum_words=0):
     """Own devices and turn order and obtain a recognizer for each utterance."""
     if not stop.is_set():
         stage("Opening microphone")
@@ -32,11 +32,13 @@ def run_call(microphone, open_recognizer, speaker, provider, state, settings, st
         with microphone.open(), online(telemetry, "Call orchestrator", "Microphone / speech detection"):
             ready()
             _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
-                          publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session)
+                          publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session,
+                          minimum_words)
 
 
 def _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
-                  publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session):
+                  publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session,
+                  minimum_words):
     closing = Event()
     capture_failed = Event()
     previous = None
@@ -48,14 +50,21 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
     cancel = CallStop()
 
     def collect(turn):
+        capturing = False
+
         def capture_stage(message):
             if not cancel.is_set() and (turn.started.is_set() or turn.reply_done.is_set()):
                 stage(message)
 
+        def capture_started():
+            nonlocal capturing
+            capturing = True
+            if work:
+                work.activity("dictation", True)
+
         def speech_started():
             turn.started.set()
             if work:
-                work.activity("dictation", True)
                 scope = work.job.work.scope
                 telemetry.add_turn(Lineage(scope.workflow_id, scope.job_id, turn.id), turn.timing)
 
@@ -68,17 +77,19 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
 
         try:
             while not cancel.is_set():
+                capturing = False
                 turn.timing = TurnTiming() if telemetry is not None else None
                 try:
                     text = capture_turn(microphone, recognize, settings, cancel, capture_stage, draft,
-                                        speech_started=speech_started,
-                                        reply_pending=lambda: not turn.reply_done.is_set(), timing=turn.timing)
+                                        capture_started=capture_started, speech_started=speech_started,
+                                        reply_pending=lambda: not turn.reply_done.is_set(),
+                                        minimum_words=minimum_words, timing=turn.timing)
                 except MicrophoneDropout:
                     publish(Message(turn.id, "Marc", turn.draft, "Not sent · microphone dropout"))
                     turn.id, turn.draft = uuid4().hex, ""
                     continue
                 finally:
-                    if work and turn.started.is_set():
+                    if work and capturing:
                         work.activity("dictation", False)
                 if text:
                     if not turn.reply_done.is_set():

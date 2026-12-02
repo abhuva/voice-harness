@@ -53,6 +53,30 @@ class ExplorerTests(unittest.TestCase):
             result = self.wait_for(explorer, lambda result: not result["checking"])
             self.assertEqual(result["tree"]["children"][0]["name"], "folder")
 
+    def test_create_file_refreshes_a_listing_already_in_progress(self):
+        scanned, release = Event(), Event()
+
+        def held_scan(path, **options):
+            result = scan_directory(path, **options)
+            if path == self.root and not options["probe"]:
+                scanned.set()
+                release.wait(5)
+            return result
+
+        with patch("voice_harness.workspace_explorer.scan_directory", side_effect=held_scan):
+            explorer = self.open()
+            try:
+                root = explorer.current()["root"]
+                self.assertTrue(scanned.wait(2))
+                result = explorer.change({"action": "createFile", "root": root, "path": [], "name": "hello.md"})
+                self.assertEqual(result, {"created": "hello.md"})
+                self.assertEqual((self.root / "hello.md").read_bytes(), b"")
+            finally:
+                release.set()
+            refreshed = self.wait_for(explorer, lambda result: not result["checking"])
+            self.assertEqual(refreshed["files"], ["hello.md"])
+            self.assertEqual(refreshed["tree"]["fileCount"], 1)
+
     def test_visible_probes_run_headlessly_and_leave_capacity_for_a_click(self):
         slow, target, branch = (self.root / name for name in ("A slow", "B target", "C branch"))
         for directory in (slow, target, branch / "nested"):

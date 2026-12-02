@@ -48,3 +48,6 @@ reviewed: 2026-12-02
 | [ADR-039 Discover local folders in the background](039-background-explorer-discovery.md) | Accepted |
 | [ADR-040 Autosave edits to local text files](040-workspace-text-editors.md) | Accepted |
 | [ADR-041 Shared Monitor sidebar with explicit saves](041-shared-monitor-navigation.md) | Accepted |
+| [ADR-042 Give isolated Codex tasks their own Git worktree](042-codex-task-worktrees.md) | Accepted |
+| [ADR-043 Pilot Eclipse Enclave at the Codex App Server boundary](043-pilot-enclave-codex.md) | Proposed |
+| [ADR-044 Confirm desktop turn starts with a recognized phrase](044-desktop-turn-confirmation.md) | Accepted |

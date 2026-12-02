@@ -24,6 +24,7 @@ from voice_harness.codex_bridge import CodexBridge
 from voice_harness.codex_rpc import CodexRpc, codex_executable
 from voice_harness.codex_service import CodexServer, key_file
 from voice_harness.codex_startup import CodexStartup
+from voice_harness import codex_worktrees
 from voice_harness.contracts import VoiceError
 from voice_harness.workspace_app import WorkspaceServer
 
@@ -214,6 +215,33 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(code, 200, result)
         return f"{base}/{ident}", ident
 
+    def git(self, directory, *arguments):
+        return subprocess.run(
+            ["git", "-C", str(directory), "-c", "user.name=Codex Fixture",
+             "-c", "user.email=codex@example.test", "-c", "commit.gpgsign=false",
+             "-c", f"core.hooksPath={os.devnull}", *arguments],
+            check=True, capture_output=True, encoding="utf-8", timeout=8,
+        ).stdout.strip()
+
+    def init_project_git(self):
+        self.git(self.project, "init", "--initial-branch=main")
+        self.git(self.project, "config", "core.autocrlf", "false")
+        (self.project / "shared.txt").write_text("Base text\n", encoding="utf-8")
+        (self.project / ".gitignore").write_text("local-only.tmp\n", encoding="utf-8")
+        self.git(self.project, "add", ".")
+        self.git(self.project, "commit", "-m", "Fixture base")
+        return self.git(self.project, "rev-parse", "HEAD")
+
+    def isolated_settings(self, root=None):
+        return {"id": uuid4().hex, "root": root or str(self.project), "worktree": True,
+                "model": "fixture", "effort": "low", "access": "restricted"}
+
+    def restart(self):
+        self.service.remote.shutdown()
+        self.service.shutdown()
+        self.service.server_close()
+        return self.start_service()
+
     def until(self, response, condition):
         deadline = monotonic() + 4
         while monotonic() < deadline:
@@ -222,6 +250,217 @@ class CodexTests(unittest.TestCase):
             if frame.strip() and condition(snapshot := json.loads(frame)):
                 return snapshot
         self.fail("Codex state did not arrive before the test deadline")
+
+    def test_codex_file_links_are_scoped_to_the_local_session_project(self):
+        _, ident = self.create("/api/codex/local/sessions")
+        note = self.project / "Fixture Notes.md"
+        note.write_text("# Details\n", encoding="utf-8")
+        outside = self.root / "outside.md"
+        outside.write_text("Outside project", encoding="utf-8")
+        action = {"action": "follow-codex", "session": ident, "wiki": True, "destination": "Fixture Notes#Details"}
+        code, result = self.request("PUT", "/api/editor", action)
+        self.assertEqual(code, 200, result)
+        self.assertEqual((result["name"], result["text"], result["fragment"]),
+                         ("Fixture Notes.md", "# Details\n", "Details"))
+        for destination, filename in (("Notes.v2", "Notes.v2.md"),
+                                      ("README", "README.md"), ("Notes.txt", "Notes.txt")):
+            with self.subTest(destination=destination):
+                (self.project / filename).write_text("Fixture contents\n", encoding="utf-8")
+                code, opened = self.request("PUT", "/api/editor", {**action, "destination": destination})
+                self.assertEqual(code, 200, opened)
+                self.assertEqual(opened["name"], filename)
+        code, result_plain = self.request("PUT", "/api/editor", {
+            **action, "wiki": False, "destination": "Notes.v2",
+        })
+        self.assertEqual(code, 409, result_plain)
+        absolute = note.resolve().as_posix()
+        for destination in (absolute, f"/{absolute}" if os.name == "nt" else note.name):
+            code, opened = self.request("PUT", "/api/editor", {
+                **action, "wiki": False, "destination": destination,
+            })
+            self.assertEqual(code, 200, (destination, opened))
+            self.assertEqual(opened["document"], result["document"])
+        for destination in ("../outside.md", "%2e%2e/outside.md", str(outside), "file:///outside.md"):
+            self.assertEqual(self.request("PUT", "/api/editor", {**action, "destination": destination})[0], 409)
+        self.assertEqual(self.request("PUT", "/api/editor", {**action, "session": uuid4().hex})[0], 409)
+        self.assertEqual(self.request("PUT", "/api/editor", action, key="unauthorized")[0], 403)
+
+    def test_isolated_sessions_edit_and_commit_the_same_file_independently(self):
+        base = self.init_project_git()
+        (self.project / "shared.txt").write_text("Uncommitted source edit\n", encoding="utf-8")
+        self.git(self.project, "add", "shared.txt")
+        (self.project / "local-only.tmp").write_text("Ignored fixture", encoding="utf-8")
+        endpoint = "/api/codex/local/sessions"
+        settings = [self.isolated_settings(), self.isolated_settings()]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda request: self.request("PUT", endpoint, request), settings))
+        sessions = []
+        for code, result in results:
+            self.assertEqual(code, 200, result)
+            session = result["session"]
+            sessions.append(session)
+            root = Path(session["root"])
+            self.assertEqual(root.parent, (self.var / "codex-worktrees").resolve())
+            self.assertEqual(session["worktree"], {"base": base, "source": str(self.project.resolve()),
+                                                  "pending": False})
+            self.assertEqual(self.git(root, "branch", "--show-current"), session["branch"])
+            self.assertEqual(self.git(root, "rev-parse", "HEAD"), base)
+            self.assertEqual((root / "shared.txt").read_text(encoding="utf-8"), "Base text\n")
+            self.assertFalse((root / "local-only.tmp").exists())
+        first, second = sessions
+        self.assertNotEqual(first["branch"], second["branch"])
+        self.assertNotEqual(first["root"], second["root"])
+        self.assertEqual(self.request("PUT", endpoint, settings[0]), (200, {"session": first}))
+        paths = [f"{endpoint}/{session['id']}" for session in sessions]
+
+        for path, value in zip(paths, ("First task", "Second task")):
+            self.assertEqual(self.request("PUT", path + "/send", {
+                "id": uuid4().hex, "text": f"Edit shared fixture: {value}",
+            })[0], 202)
+        for path, session, value in zip(paths, sessions, ("First task", "Second task")):
+            with self.response("GET", path + "/events") as stream:
+                approval = self.until(stream, lambda state: state["approvals"])["approvals"][0]["id"]
+                self.assertEqual(self.request("PUT", path + "/approve", {"id": approval, "decision": "accept"})[0], 202)
+                self.until(stream, lambda state: not state["session"]["active"])
+            self.assertEqual((Path(session["root"]) / "shared.txt").read_text(encoding="utf-8"), value + "\n")
+
+        self.git(first["root"], "add", "shared.txt")
+        self.assertEqual(self.git(second["root"], "diff", "--cached", "--name-only"), "")
+        for session, value in zip(sessions, ("First task", "Second task")):
+            root = session["root"]
+            self.git(root, "add", "shared.txt")
+            self.git(root, "commit", "-m", value)
+            self.assertEqual(self.git(root, "diff", "--name-only", base, "HEAD"), "shared.txt")
+            self.assertEqual(self.git(root, "show", "HEAD:shared.txt"), value)
+        self.assertEqual(self.git(self.project, "branch", "--show-current"), "main")
+        self.assertEqual(self.git(self.project, "rev-parse", "HEAD"), base)
+        self.assertEqual(self.git(self.project, "show", ":shared.txt"), "Uncommitted source edit")
+        self.assertEqual((self.project / "shared.txt").read_text(encoding="utf-8"), "Uncommitted source edit\n")
+
+        restarted = self.restart()
+        with patch("voice_harness.codex_bridge.PORT", restarted.server_port):
+            with self.response("GET", paths[0] + "/events") as stream:
+                recovered = self.until(stream, lambda state: state["turns"])
+                self.assertEqual(recovered["session"]["root"], first["root"])
+                self.assertEqual(recovered["session"]["worktree"]["base"], base)
+                self.assertEqual(self.request("PUT", paths[0] + "/send", {
+                    "id": uuid4().hex, "text": "Edit shared fixture: First task follow-up",
+                })[0], 202)
+                approval = self.until(stream, lambda state: state["approvals"])["approvals"][0]["id"]
+                self.assertEqual(self.request("PUT", paths[0] + "/approve",
+                                              {"id": approval, "decision": "accept"})[0], 202)
+                self.until(stream, lambda state: not state["session"]["active"])
+        self.assertEqual((Path(first["root"]) / "shared.txt").read_text(encoding="utf-8"), "First task follow-up\n")
+        self.assertEqual((Path(second["root"]) / "shared.txt").read_text(encoding="utf-8"), "Second task\n")
+
+    def test_isolated_task_branch_survives_failed_observation_and_legacy_records(self):
+        self.init_project_git()
+        endpoint = "/api/codex/local/sessions"
+        settings = self.isolated_settings()
+        code, result = self.request("PUT", endpoint, settings)
+        self.assertEqual(code, 200, result)
+        branch = result["session"]["branch"]
+        path = f"{endpoint}/{settings['id']}"
+        record_path = self.var / "codex-sessions" / f"{settings['id']}.json"
+        prompt = {"id": uuid4().hex, "text": "Check the saved task branch"}
+
+        with self.response("GET", path + "/events") as stream:
+            with patch("voice_harness.codex_sessions.branch", return_value=""):
+                self.assertEqual(self.request("PUT", path + "/send", prompt)[0], 202)
+                live = self.until(stream, lambda state: state["approvals"])
+            self.assertEqual(live["session"]["branch"], branch)
+            self.assertEqual(self.request("PUT", path + "/stop", {"id": prompt["id"]})[0], 202)
+            self.until(stream, lambda state: not state["session"]["active"])
+
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["worktree"].pop("branch"), branch)
+        record["branch"] = ""
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        restarted = self.restart()
+        with patch("voice_harness.codex_bridge.PORT", restarted.server_port):
+            with self.response("GET", path + "/events") as stream:
+                restored = self.until(stream, lambda state: state["turns"])
+            self.assertEqual(restored["session"]["branch"], branch)
+
+    def test_stop_reaches_active_isolated_turn_after_checkout_switches_branch(self):
+        self.init_project_git()
+        service, key = self.service.remote, self.service.remote.key
+        settings = self.isolated_settings("Project")
+        code, result = self.request("PUT", "/v1/sessions", settings, key=key, server=service)
+        self.assertEqual(code, 200, result)
+        path = f"/v1/sessions/{settings['id']}"
+        root = result["session"]["root"]
+        prompt = {"id": uuid4().hex, "text": "Wait for an interrupt"}
+        with self.response("GET", path + "/events", key=key, server=service) as stream:
+            self.assertEqual(self.request("PUT", path + "/send", prompt, key=key, server=service)[0], 202)
+            self.until(stream, lambda state: state["approvals"])
+            self.git(root, "switch", "--detach")
+            self.assertEqual(self.request("GET", path + "/events", key=key, server=service)[0], 409)
+            next_prompt = {**prompt, "id": uuid4().hex}
+            code, denied = self.request("PUT", path + "/send", next_prompt, key=key, server=service)
+            self.assertEqual(code, 409, denied)
+            self.assertIn("back to its task branch", denied["error"])
+
+            stop = {"id": prompt["id"]}
+            with patch.dict(self.service.sessions.roots, {"Project": str(self.root)}):
+                self.assertEqual(self.request("PUT", path + "/stop", stop, key=key, server=service)[0], 409)
+            self.assertEqual(self.request("PUT", path + "/stop", {"id": next_prompt["id"]},
+                                          key=key, server=service)[0], 409)
+            self.assertEqual(self.request("PUT", path + "/stop", stop, key=key, server=service)[0], 202)
+            interrupted = self.until(stream, lambda state: not state["session"]["active"])
+            self.assertEqual(interrupted["turns"][-1]["status"], "interrupted")
+
+    def test_isolated_worktree_setup_resumes_from_its_recorded_commit(self):
+        endpoint = "/api/codex/local/sessions"
+        settings = self.isolated_settings()
+        self.assertEqual(self.request("PUT", endpoint, settings)[0], 409)
+        self.assertEqual(self.request("GET", endpoint), (200, {"sessions": []}))
+        base = self.init_project_git()
+        subfolder = self.project / "subdirectory"
+        subfolder.mkdir()
+        self.assertEqual(self.request("PUT", endpoint, self.isolated_settings(str(subfolder)))[0], 409)
+
+        def finish_git_before_interruption(*args):
+            original(*args)
+            raise VoiceError("Simulated interruption after checkout.")
+
+        original = codex_worktrees.prepare
+        with patch.object(codex_worktrees, "prepare", side_effect=finish_git_before_interruption):
+            self.assertEqual(self.request("PUT", endpoint, settings)[0], 409)
+        pending = self.request("GET", endpoint)[1]["sessions"][0]
+        self.assertTrue(pending["worktree"]["pending"])
+        self.assertEqual(self.request("GET", f"{endpoint}/{pending['id']}/events")[0], 409)
+        (self.project / "shared.txt").write_text("New source commit\n", encoding="utf-8")
+        self.git(self.project, "commit", "-am", "Advance source")
+        restarted = self.restart()
+        with patch("voice_harness.codex_bridge.PORT", restarted.server_port):
+            file = Path(pending["root"]) / "shared.txt"
+            file.write_text("Retained worktree edit\n", encoding="utf-8")
+            self.assertEqual(self.request("PUT", endpoint, {"id": pending["id"]})[0], 409)
+            self.assertEqual(file.read_text(encoding="utf-8"), "Retained worktree edit\n")
+            file.write_text("Base text\n", encoding="utf-8")
+            code, result = self.request("PUT", endpoint, {"id": pending["id"]})
+            self.assertEqual(code, 200, result)
+            recovered = result["session"]
+            self.assertEqual(recovered["root"], pending["root"])
+            self.assertEqual(recovered["worktree"]["base"], base)
+            self.assertFalse(recovered["worktree"]["pending"])
+            self.assertEqual(self.git(recovered["root"], "rev-parse", "HEAD"), base)
+
+    def test_remote_isolated_tasks_use_the_registered_repository_on_the_service_host(self):
+        base = self.init_project_git()
+        service, key = self.service.remote, self.service.remote.key
+        settings = self.isolated_settings("Project")
+        self.assertEqual(self.request("PUT", "/v1/sessions", {**settings, "root": str(self.project)},
+                                      key=key, server=service)[0], 409)
+        code, result = self.request("PUT", "/v1/sessions", settings, key=key, server=service)
+        self.assertEqual(code, 200, result)
+        session = result["session"]
+        self.assertEqual(session["worktree"]["base"], base)
+        self.assertEqual(Path(session["root"]).parent, (self.var / "codex-worktrees").resolve())
+        self.assertEqual(self.request("GET", "/api/codex/local/sessions"), (200, {"sessions": []}))
+        with self.response("GET", f"/v1/sessions/{session['id']}/events", key=key, server=service) as stream:
+            self.assertEqual(self.until(stream, lambda _: True)["session"], session)
 
     def test_multiple_sessions_approvals_stop_and_reconnect(self):
         base = "/api/codex/local/sessions"
@@ -487,6 +726,8 @@ class CodexTests(unittest.TestCase):
     def test_codex_panel_switches_activity_detail_and_accepts_an_approval(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        (self.project / "Fixture Notes.md").write_text("# Details\n\nLinked fixture note.\n", encoding="utf-8")
+        base_commit = self.init_project_git()
         reset_at = int(time()) + 5 * 86400 + 20 * 3600 + 1800
         self.enterContext(patch.object(self.service.sessions, "usage", return_value={"windows": [
             {"durationMinutes": 10080, "remainingPercent": 72, "resetsAt": reset_at},
@@ -523,9 +764,15 @@ class CodexTests(unittest.TestCase):
         ensure_start.assert_called_once_with()
         badge = "document.querySelector('[data-type=codex] [data-trellis-part=tab-badge]')"
         self.assertTrue(javascript(f"{badge}.hidden"))
+        isolate = """[...document.querySelectorAll('.codex-setup button:not([hidden])')]
+            .find(button => button.textContent === 'Create task in an isolated worktree')"""
+        wait_for(f"({isolate})?.disabled === false")
         javascript(f"document.querySelector('.codex-setup input[type=text]').value = {json.dumps(str(self.project))};"
-                   "document.querySelector('.codex-setup button.primary').click()")
-        wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')")
+                   f"({isolate}).click()")
+        wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')", 15)
+        self.assertIn("codex-worktrees", javascript("document.querySelector('.codex-location').textContent"))
+        self.assertIn(base_commit, javascript("document.querySelector('.codex-meta').title"))
+        self.assertIn("Isolated worktree · codex/task-", javascript("document.querySelector('.codex-meta').textContent"))
         usage = "document.querySelector('.codex-usage')"
         wait_for(f"{usage}.querySelector('progress:not([hidden])')?.value === 72")
         self.assertTrue(javascript(f"{usage}.textContent === 'Weekly 72% left · 5d 20h' && {usage}.title.includes('Resets')"))
@@ -574,10 +821,25 @@ class CodexTests(unittest.TestCase):
         wait_for("document.querySelector('.codex-assistant .message-markdown strong')?.textContent === 'reply'")
         self.assertEqual(javascript("[...document.querySelectorAll('.codex-user a')].map(link => link.textContent)"),
                          ["https://example.test/pull/10", "https://example.test/wiki/Topic_(example)"])
-        self.assertEqual(javascript("[...document.querySelectorAll('.codex-assistant a')].map(link => link.href)"),
+        self.assertEqual(javascript("[...document.querySelectorAll('.codex-assistant a[href]')].map(link => link.href)"),
                          ["https://example.test/guide", "https://example.test/notes"])
-        self.assertTrue(javascript("""[...document.querySelectorAll('.codex-message a')].every(link =>
+        self.assertTrue(javascript("""[...document.querySelectorAll('.codex-message a[href]')].every(link =>
             link.target === '_blank' && link.relList.contains('noopener'))"""))
+        self.assertTrue(javascript("""(() => {
+            const body = document.querySelector('.codex-assistant .message-markdown');
+            const cells = body.querySelectorAll('tbody td');
+            return body.querySelector('h2')?.textContent === 'Fixture heading'
+                && body.querySelectorAll('ul li').length === 2
+                && body.querySelector('blockquote em')?.textContent === 'text'
+                && body.querySelector('code')?.textContent === 'https://example.test/literal'
+                && body.querySelector('thead th').scope === 'col'
+                && cells.length === 2 && cells[0].querySelector('a').textContent === 'Read the note'
+                && cells[1].dataset.align === 'right' && cells[1].textContent === 'Ready'
+                && body.textContent.includes('<img src=x>') && !body.querySelector('img')
+                && ![...body.querySelectorAll('a')].some(link => link.textContent === 'Unsafe');
+        })()"""))
+        javascript("document.querySelector('.codex-assistant [data-destination=\"#Fixture heading\"]').click()")
+        self.assertEqual(javascript("document.activeElement?.textContent"), "Fixture heading")
         with patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as open_url:
             for selector, url in ((".codex-user a", "https://example.test/pull/10"),
                                   (".codex-assistant a", "https://example.test/guide")):
@@ -612,6 +874,7 @@ class CodexTests(unittest.TestCase):
         window.web_view.reload()
         wait_for(f"!window.codexFixtureBeforeReload && {detail}?.textContent === 'Detail · Simplified'"
                  " && !!document.querySelector('.codex-assistant .message-markdown strong')", 10)
+        self.assertIn(base_commit, javascript("document.querySelector('.codex-meta').title"))
         wait_for(f"!{settings}[0].disabled")
         self.assertEqual(javascript(f"Array.from({settings}, field => field.value)"),
                          ["fixture-next", "high", "full"])
@@ -685,6 +948,14 @@ class CodexTests(unittest.TestCase):
         wait_for(f"{second_badge}.title === 'Working'")
         self.assertEqual(javascript(f"{first_badge}.title"), "Ready")
         self.assertTrue(javascript(f"{second_badge}.closest('[role=tab]').getAttribute('aria-label').endsWith('Working')"))
+        note = "document.querySelector('.codex-assistant td [data-wiki]')"
+        javascript(f"{note}.focus()")
+        wait_for(f"document.activeElement === {note}")
+        QTest.keyClick(browser, Qt.Key.Key_Return)
+        wait_for("document.querySelector('.file-editor-source')?.value.includes('Linked fixture note.')")
+        javascript("document.querySelector('.codex-assistant [data-destination=\"Fixture Notes.md#Details\"]').click()")
+        wait_for("!!document.querySelector('.file-editor-preview:not([hidden]) [data-heading=details]')")
+        self.assertEqual(javascript("document.querySelectorAll('.file-editor').length"), 1)
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_idle_panels_stay_stable_during_a_turn_and_stream_reconnect(self):

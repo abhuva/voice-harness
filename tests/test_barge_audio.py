@@ -43,7 +43,7 @@ class BargeAudioTests(unittest.TestCase):
                                   speech_started=onset, reply_pending=lambda: True)
         self.assertTrue(done)
         self.assertAlmostEqual(microphone.last_speech_at, 0.24)
-        onset.assert_called_once()
+        onset.assert_called_once_with(True)
         self.assertGreaterEqual(len(ended.call_args_list), 3)
         frames = np.concatenate([args[0][0] for args in ended.call_args_list])
         self.assertIn(100, frames)
@@ -76,7 +76,8 @@ class BargeAudioTests(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             result = pool.submit(capture_turn, microphone, open_recognizer, CallInput(finish=0.1),
-                                 Event(), stage, Mock(), speech_started=Mock(), reply_pending=lambda: False)
+                                 Event(), stage, Mock(), capture_started=Mock(),
+                                 speech_started=Mock(), reply_pending=lambda: False)
             try:
                 self.assertTrue(loading.wait(2))
                 self.assertTrue(buffered.wait(2))
@@ -101,7 +102,7 @@ class BargeAudioTests(unittest.TestCase):
         began, accepted = [], Mock()
         microphone = SpeechInput(device, processor, Mock())
         complete = microphone.capture(CallInput(finish=0.4), Event(), Mock(), accepted,
-                                      speech_started=lambda: began.append(device.read.call_count),
+                                      speech_started=lambda _: began.append(device.read.call_count),
                                       reply_pending=lambda: True)
         self.assertTrue(complete)
         self.assertEqual(began, [300])
@@ -120,7 +121,7 @@ class BargeAudioTests(unittest.TestCase):
         began, accepted = [], Mock()
         microphone = SpeechInput(device, processor, Mock())
         self.assertTrue(microphone.capture(CallInput(finish=1.5), Event(), Mock(), accepted,
-                                          speech_started=lambda: began.append(device.read.call_count),
+                                          speech_started=lambda _: began.append(device.read.call_count),
                                           reply_pending=lambda: True))
         self.assertEqual(began, [301])
         frames = np.concatenate([args.args[0] for args in accepted.call_args_list])
@@ -144,7 +145,7 @@ class BargeAudioTests(unittest.TestCase):
         voiced = np.full((FRAME_SAMPLES, 1), 3500, dtype=np.int16)
         quiet = np.zeros_like(voiced)
         short_overlap = 95
-        for reply_end, expected in ((140, []), (35, [36])):
+        for reply_end, expected in ((140, []), (35, [(36, True)])):
             with self.subTest(reply_end=reply_end):
                 device, processor = Mock(), Mock()
                 pattern = [voiced] * short_overlap + [quiet] * 55
@@ -153,7 +154,7 @@ class BargeAudioTests(unittest.TestCase):
                 began, accepted = [], Mock()
                 microphone = SpeechInput(device, processor, Mock())
                 complete = microphone.capture(CallInput(finish=0.4), Event(), Mock(), accepted,
-                                              speech_started=lambda: began.append(device.read.call_count),
+                                              speech_started=lambda overlap: began.append((device.read.call_count, overlap)),
                                               reply_pending=lambda: device.read.call_count <= reply_end)
                 self.assertEqual(complete, bool(expected))
                 self.assertEqual(began, expected)

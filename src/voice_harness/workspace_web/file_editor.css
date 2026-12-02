@@ -105,16 +105,4 @@
   border-radius: .3rem;
   background: var(--raised);
 }
-.file-editor-preview .markdown-table { overflow-x: auto; }
-.file-editor-preview .markdown-table table { width: auto; border-collapse: collapse; }
-.file-editor-preview .markdown-table :is(th, td) {
-  min-width: 4.5rem;
-  padding: .32rem .6rem;
-  border: 1px solid var(--line);
-  white-space: normal;
-  text-align: left;
-}
-.file-editor-preview .markdown-table th { color: var(--ink); background: var(--raised); }
-.file-editor-preview .markdown-table [data-align="center"] { text-align: center; }
-.file-editor-preview .markdown-table [data-align="right"] { text-align: right; }
 .file-editor [hidden] { display: none; }

@@ -312,6 +312,10 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
 
   return {
     type: { title: "File editor", icon: "▤", minSize: { width: 290, height: 220 }, mount },
+    async openCodexLink(session, destination, wiki, origin, signal) {
+      const target = await send({ action: "follow-codex", session, destination, wiki });
+      if (!signal.aborted) showDocument(target, origin);
+    },
     async open(entry, origin, signal) {
       const target = await send({ action: "open", entry });
       if (!signal.aborted) showDocument(target, origin);
