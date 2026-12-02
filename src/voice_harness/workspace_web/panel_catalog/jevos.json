@@ -1,0 +1,11 @@
+{
+  "id": "jevos",
+  "title": "JevOS",
+  "category": "Monitor",
+  "summary": "Configure and inspect JevOS conversation scoring.",
+  "tags": [
+    "scoring",
+    "decision",
+    "conversation"
+  ]
+}

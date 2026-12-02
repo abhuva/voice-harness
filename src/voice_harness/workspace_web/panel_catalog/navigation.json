@@ -1,0 +1,13 @@
+{
+  "id": "navigation",
+  "title": "Navigation",
+  "category": "UI",
+  "summary": "Arrange and save the groups and panel shortcuts in the shared sidebar.",
+  "tags": [
+    "sidebar",
+    "groups",
+    "shortcuts",
+    "launcher"
+  ],
+  "fixed": true
+}

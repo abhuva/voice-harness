@@ -1,0 +1,81 @@
+.sidebar-catalog {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: .35rem;
+  padding-bottom: .35rem;
+}
+
+#navigation-groups:not(:empty) + details {
+  border-top: 1px solid var(--line);
+  margin-top: .3rem;
+  padding-top: .28rem;
+}
+
+#sidebar-navigation-status { padding: .35rem; }
+#sidebar-navigation-status[data-kind="error"] { color: var(--danger); }
+
+.navigation-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .45rem;
+}
+
+.navigation-toolbar .field { min-width: 0; }
+.navigation-toolbar :is(input, select) { max-width: 100%; }
+.navigation-panel p { margin-block: .35rem; }
+
+.module-results,
+.navigation-shortcuts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.module-results > li {
+  padding-block: .7rem;
+  border-top: 1px solid var(--line);
+}
+
+.module-results h3 { margin: 0; }
+.module-results .navigation-toolbar { margin-top: .4rem; }
+
+.navigation-fields {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin-inline: 0;
+}
+
+.navigation-fields > * + * { margin-top: .65rem; }
+
+.navigation-edit-group {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-bottom: .35rem;
+}
+
+.navigation-edit-group summary {
+  padding: .48rem .6rem;
+  font-weight: 650;
+  cursor: grab;
+  user-select: none;
+}
+
+.navigation-edit-group summary:hover { background: var(--raised); }
+.navigation-group-actions { padding: .2rem .6rem .5rem; }
+.navigation-shortcuts { padding: .3rem .6rem; }
+.navigation-shortcuts > li { padding-block: .28rem; }
+
+.navigation-shortcut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+  border-top: 1px solid var(--line);
+}
+
+.navigation-shortcut > .navigation-toolbar { margin-inline-start: auto; }
+.navigation-drag-handle { cursor: grab; padding-inline: .25rem; color: var(--muted); user-select: none; }
+.navigation-edit-group [data-drop="before"] { box-shadow: inset 0 2px var(--mint); }
+.navigation-edit-group [data-drop="after"] { box-shadow: inset 0 -2px var(--mint); }
+.navigation-edit-group [data-drop="inside"] { outline: 1px solid var(--mint); outline-offset: -1px; }

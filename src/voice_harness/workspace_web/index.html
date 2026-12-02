@@ -8,8 +8,10 @@
   <link rel="stylesheet" href="/vendor/trellis.css">
   <link rel="stylesheet" href="/workspace_palettes.css">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/workspace_navigation.css">
   <link rel="stylesheet" href="/codex.css">
   <link rel="stylesheet" href="/file_explorer.css">
+  <link rel="stylesheet" href="/file_editor.css">
   <script type="module" src="/workspace.js"></script>
 </head>
 <body>
@@ -48,30 +50,12 @@
   </dialog>
   <div class="workspace-body">
     <nav id="workspace-sidebar" aria-label="Workspace sidebar" hidden>
-      <details open>
-        <summary>Monitor</summary>
-        <div id="launchers" class="action-list"></div>
-      </details>
-      <details open>
-        <summary>Chat</summary>
-        <div id="chat-launchers" class="action-list"></div>
-      </details>
-      <details open>
-        <summary>Voice</summary>
-        <div id="voice-launchers" class="action-list"></div>
-      </details>
-      <details open>
-        <summary>Hermes</summary>
-        <div id="hermes-launchers" class="action-list"></div>
-      </details>
-      <details open>
-        <summary>Codex</summary>
-        <div id="codex-launchers" class="action-list"></div>
-      </details>
-      <details open>
-        <summary>UI</summary>
-        <div id="ui-launchers" class="action-list"></div>
-      </details>
+      <div class="action-list sidebar-catalog">
+        <button id="open-modules" type="button">Modules</button>
+        <button id="open-navigation" type="button">Navigation</button>
+      </div>
+      <p id="sidebar-navigation-status" class="muted" role="status" hidden></p>
+      <div id="navigation-groups"></div>
       <details open>
         <summary>Workspace</summary>
         <div class="action-list">

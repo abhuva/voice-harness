@@ -1,0 +1,11 @@
+{
+  "id": "log",
+  "title": "Log",
+  "category": "Monitor",
+  "summary": "Read recent events and outcomes from the harness and its workers.",
+  "tags": [
+    "activity",
+    "events",
+    "errors"
+  ]
+}

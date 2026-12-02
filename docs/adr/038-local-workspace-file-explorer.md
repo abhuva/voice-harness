@@ -7,6 +7,10 @@ reviewed: 2026-12-02
 
 # ADR-038 Browse local files through Monitor
 
+[ADR-039](039-background-explorer-discovery.md) updates directory listing and
+root persistence. [ADR-040](040-workspace-text-editors.md) adds an internal
+editor for Markdown and plain-text files.
+
 ## Context
 
 The operator wants a folder-only tree and a separate list of the selected

@@ -105,7 +105,7 @@ function renderTurns(root, turns, rows, activityDetail) {
         setText(itemRow.summaryLabel, label);
         setText(itemRow.content, item.text);
       } else {
-        renderMarkdown(itemRow.content, item.text);
+        renderMarkdown(itemRow.content, item.text, { links: "browser" });
         const count = item.imageCount ?? 0;
         setText(itemRow.media, count ? `${count} ${count === 1 ? "image" : "images"} attached` : "");
         setHidden(itemRow.media, !count);
@@ -121,7 +121,7 @@ function renderTurns(root, turns, rows, activityDetail) {
 
 export function codexPanel(request, stream) {
   return {
-    title: "Codex", launcherTitle: "New Codex panel", icon: "⌘", singleton: false,
+    title: "Codex", icon: "⌘", singleton: false,
     minSize: { width: 365, height: 330 },
     mount(root, view) {
       const lifetime = new AbortController();

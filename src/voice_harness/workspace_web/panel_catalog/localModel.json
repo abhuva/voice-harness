@@ -1,0 +1,13 @@
+{
+  "id": "localModel",
+  "title": "Local Model",
+  "category": "Chat",
+  "summary": "Test text completion with an available local model or configured worker.",
+  "tags": [
+    "llm",
+    "inference",
+    "completion",
+    "prompt",
+    "workers"
+  ]
+}

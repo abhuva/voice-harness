@@ -1,0 +1,13 @@
+{
+  "id": "nodes",
+  "title": "Nodes",
+  "category": "Monitor",
+  "summary": "See connected machines, resource usage, and the models and workers available on each node.",
+  "tags": [
+    "cpu",
+    "gpu",
+    "memory",
+    "workers",
+    "tailnet"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "fileExplorer",
+  "title": "File Explorer",
+  "category": "Files",
+  "summary": "Browse local folders, open files in Windows, and open supported text files in Monitor.",
+  "tags": [
+    "files",
+    "folders",
+    "markdown",
+    "editor"
+  ]
+}

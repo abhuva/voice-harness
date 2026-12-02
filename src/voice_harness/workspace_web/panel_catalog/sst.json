@@ -1,0 +1,13 @@
+{
+  "id": "sst",
+  "title": "SST",
+  "category": "Voice",
+  "summary": "Choose the speech recognition model and review its recognition settings.",
+  "tags": [
+    "speech to text",
+    "transcription",
+    "recognition",
+    "microphone",
+    "stt"
+  ]
+}
