@@ -1,0 +1,28 @@
+.file-explorer { display: flex; flex-direction: column; gap: .45rem; overflow: hidden; }
+.explorer-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.explorer-toolbar p, .explorer-pane p { margin: 0; overflow-wrap: anywhere; }
+.explorer-toolbar p:empty, .explorer-pane p:empty { display: none; }
+.explorer-panes {
+  display: grid;
+  grid-template-rows: minmax(0, var(--folder-share, 50%)) 14px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.explorer-pane { min-width: 0; overflow: auto; scrollbar-color: var(--line) transparent; }
+.explorer-pane h3 { margin: 0 0 .35rem; font-size: .85rem; }
+.explorer-pane ul { list-style: none; margin: 0; padding: 0; }
+.explorer-tree ul { padding-inline-start: .85rem; }
+.explorer-folder { display: flex; align-items: center; gap: .15rem; }
+.explorer-folder button { flex-shrink: 0; }
+.explorer-folder .explorer-name { flex: 1 1 auto; }
+.file-explorer .explorer-name {
+  width: 100%; min-width: 0; padding: .24rem .4rem; text-align: start;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-explorer .explorer-expand { width: 1.6rem; padding: .24rem 0; }
+.explorer-expand[aria-expanded="true"] { rotate: 90deg; }
+.explorer-name[aria-current="true"] { background: var(--raised); color: var(--mint); }
+.explorer-location { color: var(--muted); font-size: .8rem; }
+.explorer-divider { display: grid; align-items: center; cursor: ns-resize; touch-action: none; }
+.explorer-divider::before { content: ""; height: 1px; background: var(--line); }
+.explorer-divider:is(:hover, :focus-visible)::before { background: var(--mint); height: 2px; }

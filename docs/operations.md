@@ -48,7 +48,7 @@ control and visible panel.
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel |
-| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS |
+| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -62,6 +62,15 @@ down to make it shorter. You can also focus the grip and use the arrow keys.
 Open **dB Meters** for microphone and output levels, **Profile** to select a
 session or edit its profiles, and **Sound Control** for playback settings.
 Open **Monitor → JevOS** to see the score heatmap.
+
+## File Explorer
+
+Open **Monitor → File Explorer** to browse the local checkout. Use **Choose
+folder** to browse a different local folder for this Monitor launch. The upper
+pane contains folders. Click a chevron to expand a branch and click a folder
+name to show its direct files below. Drag the divider or focus it and use the
+arrow keys to resize the panes. Use **Refresh** to reread the selected folder.
+Double-click a file or focus it and press Enter to open it in its Windows app.
 
 ## Hermes chat
 
@@ -135,13 +144,29 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    account. Complete any required Windows sandbox setup in the Codex CLI under
    the same account.
 2. Click **Create session**. Enter sends, and Shift+Enter puts a line break in
-   the message. Use **Send shortcut** to select Ctrl+Enter instead. Each session
-   admits one active turn. Open another panel to run a different session.
+   the message. Use **Send shortcut** to select Ctrl+Enter instead. Drag the
+   upper-right grip up or down to resize the message box, or focus it and use
+   the Up and Down arrow keys. Each session admits one active turn. Open
+   another panel to run a different session.
+   Click **+** below the message to attach up to four PNG, JPEG, or WebP
+   images totaling up to 2 MiB. Remove any preview before sending. You can
+   send images on their own or with text. Attachments go to the Codex service
+   on the session's selected machine.
    The tab shows a green dot when the session is ready and a yellow dot
    while a turn is active, including time spent waiting for approval.
    Sessions pointed at the same folder share its working tree. Choose separate
    worktrees if you want to isolate edits.
-3. Use **Detail** below the message box to cycle between **Full**, **Simplified**,
+3. Use **Model**, **Reasoning effort**, and **Access** in the toolbar under
+   the message box to choose settings for the next send. The session keeps
+   the settings used for that send. Changing models updates the available
+   reasoning efforts. Office PC offers **Full access** only when enabled on
+   that host.
+   The weekly bar shows the percentage left and time until reset for the
+   Codex account signed in on the selected machine. Hover over the bar for
+   the exact reset time. A dash means Codex has supplied no weekly value.
+   The bar refreshes about once a minute. On a narrow panel, scroll the
+   toolbar sideways to reach the remaining controls.
+4. Use **Detail** below the message box to cycle between **Full**, **Simplified**,
    and **None**. **Full** is the default and shows activity titles and status.
    **Simplified** uses **Thinking** and **Tool call** for collapsed rows.
    Expand a row in either mode to see available reasoning summaries, command
@@ -149,7 +174,7 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    prompts are visible in every mode. **Stop** interrupts the displayed turn.
    Machine, working directory, and detected Git branch appear above the
    conversation.
-4. Close Monitor or switch layouts while a turn is running. To reconnect,
+5. Close Monitor or switch layouts while a turn is running. To reconnect,
    select the machine and a **Saved session**, then choose **Open session**.
    **Save workspace** also remembers each Codex panel's session and detail mode.
    Monitor shows up to eight recent turns and limits oversized activity details.
@@ -1327,17 +1352,22 @@ headless launch, resource bars, settings commands, and reconnection during
 synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
 workspace adapter, its local access checks, one-use recording selections,
 headless lifecycle commands, settings forwarding, and saving and switching
-layouts while the host stays active. The embedded fixture checks panel geometry
-and view identity across window resizes. For visible Windows acceptance, resize
+layouts while the host stays active. Explorer fixtures check the local root
+boundary, folder navigation, pane arrangement, and the file-open handoff.
+The embedded fixtures check panel geometry and view identity across window
+resizes and confirm that icon-only panes skip layout writes during wheel zoom.
+For visible Windows acceptance, choose a disposable folder,
+resize the explorer panes, and open a test file in its associated app. Resize
 and maximize Monitor on the affected display with GPU and software rendering
 in separate launches. For installed-worker acceptance, use Monitor to check an
 approved worker's readings and activity with synthetic input. Close Monitor
 while the work runs, reopen it, and inspect the stages in the timeline.
 
 Use `.\scripts\test.ps1 -Pattern test_codex.py` for startup, concurrent sessions,
-approvals, cancellation, and remote authorization. The native Monitor fixture
-requires the dedicated Qt WebEngine environment and checks transcript detail
-modes and approvals against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
+approvals, cancellation, remote authorization, turn settings, and allowance.
+The native Monitor fixture requires the dedicated Qt WebEngine environment
+and checks the composer controls, allowance, transcript detail modes, and
+approvals against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
 
 Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
 settings snapshots, transcript paging, and delivery recovery. A synthetic

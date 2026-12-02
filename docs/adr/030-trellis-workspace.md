@@ -48,6 +48,11 @@ the important state and actions. The icon can provide a status indicator.
 Views can pause expensive rendering when reduced or hidden. Layout changes
 do not issue workflow commands.
 
+When Trellis zooms out to an icon-only frame, it scales the current pane
+layout until the icon replaces it. The icon frame then moves independently
+of the hidden pane. Trellis retains the mounted view so zooming back in
+preserves its UI state.
+
 We started with monitoring views and reused the same-user Monitor socket
 through a local browser adapter. The application controller validates and
 applies host commands. The layout and preferences belong to the client.

@@ -12,6 +12,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn_snapshot, turn_view, update_delta, update_item
+from .codex_media import MAX_IMAGE_BYTES, MAX_IMAGES, image_inputs
 from .codex_rpc import CodexRpc, NO_WINDOW
 from .contracts import VoiceError
 
@@ -24,6 +25,7 @@ APPROVALS = {
 }
 PERMISSIONS = "item/permissions/requestApproval"
 CATALOG_RPC_SECONDS = 48
+USAGE_SECONDS = 8
 LOG = logging.getLogger(__name__)
 
 
@@ -50,6 +52,8 @@ class CodexSessions:
         self.lock = Lock()
         self.catalog_lock = Lock()
         self.catalog_cache = None
+        self.usage_lock = Lock()
+        self.usage_cache = None
         self.sessions = {}
         self.closed = False
         for path in directory.glob("*.json"):
@@ -92,12 +96,46 @@ class CodexSessions:
                     rpc.close()
             return {**self.catalog_cache[1], "roots": sorted(self.roots) if scope == "remote" else [],
                     "defaultRoot": str(self.root) if scope == "local" else "",
-                    "fullAccess": scope == "local" or self.remote_full}
+                    "fullAccess": scope == "local" or self.remote_full, "turnSettings": True,
+                    "imageAttachments": {"count": MAX_IMAGES, "bytes": MAX_IMAGE_BYTES}}
 
     def list(self, scope):
         with self.lock:
             sessions = reversed(list(self.sessions.values()))
         return [session.info() for session in sessions if session.record["scope"] == scope]
+
+    def usage(self):
+        deadline = monotonic() + USAGE_SECONDS
+        if not self.usage_lock.acquire(timeout=USAGE_SECONDS):
+            return {"windows": []}
+        try:
+            if self.usage_cache and monotonic() - self.usage_cache[0] < 55:
+                return self.usage_cache[1]
+            windows = []
+            try:
+                rpc = CodexRpc(self.command, self.root, reject_unsolicited, lambda _: None)
+                try:
+                    rpc.initialize(deadline=deadline)
+                    result = rpc.call("account/rateLimits/read", None, deadline=deadline)
+                finally:
+                    rpc.close()
+                limits = (result.get("rateLimitsByLimitId") or {}).get("codex") or result.get("rateLimits") or {}
+                for key in ("primary", "secondary"):
+                    window = limits.get(key)
+                    if not isinstance(window, dict):
+                        continue
+                    used, duration, reset = (window.get(field) for field in
+                                             ("usedPercent", "windowDurationMins", "resetsAt"))
+                    if type(used) is int and type(duration) is int and duration > 0:
+                        windows.append({"remainingPercent": max(0, min(100, 100 - used)),
+                                        "durationMinutes": duration, "resetsAt": reset if type(reset) is int else None})
+            except (VoiceError, OSError):
+                pass
+            response = {"windows": windows}
+            self.usage_cache = monotonic(), response
+            return response
+        finally:
+            self.usage_lock.release()
 
     def get(self, scope, ident):
         with self.lock:
@@ -106,6 +144,15 @@ class CodexSessions:
             raise VoiceError("This Codex session is unavailable on the selected machine.")
         session.check_root()
         return session
+
+    def check_settings(self, scope, model, effort, access, catalog=None):
+        if access not in ("restricted", "full") or access == "full" and scope == "remote" and not self.remote_full:
+            raise VoiceError("Full access is disabled on this machine.")
+        if catalog is None:
+            cached = self.catalog_cache
+            catalog = cached[1] if cached else self.catalog(scope)
+        if not any(item["id"] == model and effort in item["efforts"] for item in catalog["models"]):
+            raise VoiceError("Choose a supported Codex model and reasoning effort.")
 
     def create(self, scope, data):
         ident, place, model, effort, access = (data.get(key) for key in ("id", "root", "model", "effort", "access"))
@@ -119,10 +166,7 @@ class CodexSessions:
             return self.get(scope, ident).info()
         root = self.root_for(scope, place)
         catalog = self.catalog(scope)
-        if access not in ("restricted", "full") or access == "full" and not catalog["fullAccess"]:
-            raise VoiceError("Full access is disabled on this machine.")
-        if not any(item["id"] == model and effort in item["efforts"] for item in catalog["models"]):
-            raise VoiceError("Choose a supported Codex model and reasoning effort.")
+        self.check_settings(scope, model, effort, access, catalog)
         record = {"scope": scope, "place": place, "root": root, "branch": branch(root), "model": model,
                   "effort": effort, "access": access, "name": name.strip() or Path(root).name or root,
                   "created": datetime.now(timezone.utc).isoformat(),
@@ -156,6 +200,7 @@ class CodexSession:
         self.changed = Condition()
         self.io = Lock()
         self.rpc = None
+        self.rpc_access = None
         self.revision = 0
         self.turns = []
         self.active = None
@@ -178,15 +223,20 @@ class CodexSession:
         temporary.replace(path)
 
     def check_root(self):
-        scope, place, root, access = (self.record[key] for key in ("scope", "place", "root", "access"))
-        if self.owner.root_for(scope, place) != root or (scope == "remote" and access == "full"
-                                                         and not self.owner.remote_full):
-            raise VoiceError("The session’s directory or access is no longer authorized on this machine.")
+        scope, place, root = (self.record[key] for key in ("scope", "place", "root"))
+        if self.owner.root_for(scope, place) != root:
+            raise VoiceError("The session’s directory is no longer authorized on this machine.")
+
+    def allowed_access(self):
+        if self.record["scope"] == "remote" and not self.owner.remote_full:
+            return "restricted"
+        return self.record["access"]
 
     def info(self):
         with self.changed:
             return {"id": self.id, **{key: self.record[key] for key in
-                    ("root", "branch", "model", "effort", "access", "name", "created")},
+                    ("root", "branch", "model", "effort", "name", "created")},
+                    "access": self.allowed_access(),
                     "active": self.active is not None}
 
     def signal(self):
@@ -250,8 +300,8 @@ class CodexSession:
                 self.loading = False
                 self.signal()
 
-    def options(self):
-        full = self.record["access"] == "full"
+    def options(self, access):
+        full = access == "full"
         return {"cwd": self.record["root"], "model": self.record["model"], "approvalsReviewer": "user",
                 "sandbox": "danger-full-access" if full else "workspace-write",
                 "approvalPolicy": "never" if full else "on-request"}
@@ -263,8 +313,10 @@ class CodexSession:
                 if self.closed:
                     raise VoiceError("The Codex service is stopping.")
                 original = self.rpc
-                if original and not original.closed:
+                access = self.allowed_access()
+                if original and not original.closed and self.rpc_access == access:
                     return original
+                self.rpc = None
                 thread = self.record["thread"]
             if original:
                 original.close()
@@ -274,7 +326,7 @@ class CodexSession:
                 history = []
                 if thread:
                     try:
-                        rpc.call("thread/resume", {**self.options(), "threadId": thread, "excludeTurns": True})
+                        rpc.call("thread/resume", {**self.options(access), "threadId": thread, "excludeTurns": True})
                     except VoiceError as exc:
                         # Codex assigns an ID before it writes the first-turn rollout.
                         if self.record["has_history"] or str(exc) != f"no rollout found for thread id {thread}":
@@ -288,7 +340,7 @@ class CodexSession:
                             if turn["status"] == "inProgress":
                                 turn["status"] = "interrupted"
                 if not thread and create:
-                    result = rpc.call("thread/start", self.options())
+                    result = rpc.call("thread/start", self.options(access))
                     thread = result["thread"]["id"]
                 with self.changed:
                     if self.closed or rpc.closed:
@@ -300,6 +352,7 @@ class CodexSession:
                     self.turns = (history + provisional)[-MAX_TURNS:]
                     self.hydrated = True
                     self.rpc = rpc if thread else None
+                    self.rpc_access = access
                     self.signal()
                 if thread:
                     return rpc
@@ -309,23 +362,37 @@ class CodexSession:
                 rpc.close()
                 raise
 
-    def send(self, data):
+    def send(self, data, *, media=False):
         ident, prompt = data.get("id"), data.get("text")
         if not isinstance(ident, str) or not IDENT.fullmatch(ident) or not isinstance(prompt, str) \
-                or not prompt.strip() or len(prompt) > MAX_TEXT:
+                or (not prompt.strip() and not media) or len(prompt) > MAX_TEXT:
             raise VoiceError(f"Enter a prompt of 1–{MAX_TEXT} characters.")
         try:
             prompt.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise VoiceError("The prompt contains invalid Unicode text.") from exc
+        settings = data.get("settings")
         with self.changed:
-            if ident in self.record["receipts"]:
+            if not self.check_send(ident):
                 return
-            if self.closed or self.active:
-                raise VoiceError("This session already has an active turn or is stopping.")
+        images = image_inputs(data.get("images")) if media else []
+        if not media and "images" in data:
+            raise VoiceError("Use the Codex media submission route for attachments.")
+        if settings is not None:
+            if not isinstance(settings, dict) or not all(isinstance(settings.get(key), str)
+                                                         for key in ("model", "effort", "access")):
+                raise VoiceError("Invalid Codex turn settings.")
+            model, effort, access = (settings[key] for key in ("model", "effort", "access"))
+            self.owner.check_settings(self.record["scope"], model, effort, access)
+        with self.changed:
+            if not self.check_send(ident):
+                return
             receipt = {"id": None, "rpc": None, "stopping": False, "interrupting": False}
             old = self.record.copy()
             self.record.update(pending=ident, receipts=[*old["receipts"], ident], notice="")
+            if settings is not None:
+                self.record.update(model=model, effort=effort, access=access)
+            self.record["access"] = self.allowed_access()
             try:
                 self.save()
             except OSError:
@@ -334,12 +401,19 @@ class CodexSession:
             self.active = receipt
             display = turn_view({"id": "pending", "status": "inProgress"})
             display["key"] = ident
-            put_item(display, "prompt", "user", "You", prompt, "completed")
+            put_item(display, "prompt", "user", "You", prompt, "completed", image_count=len(images))
             self.turns = (self.turns + [display])[-MAX_TURNS:]
             self.signal()
-        background(self._send, receipt, prompt)
+        background(self._send, receipt, prompt, images)
 
-    def _send(self, receipt, prompt):
+    def check_send(self, ident):
+        if ident in self.record["receipts"]:
+            return False
+        if self.closed or self.active or self.loading:
+            raise VoiceError("This session already has an active turn, is loading or is stopping.")
+        return True
+
+    def _send(self, receipt, prompt, images=()):
         rpc = None
         try:
             rpc = self.connect()
@@ -353,8 +427,11 @@ class CodexSession:
                 receipt["rpc"] = rpc
                 self.record["branch"] = current_branch
                 thread = self.record["thread"]
-            result = rpc.call("turn/start", {"threadId": thread, "input": [{"type": "text", "text": prompt}],
-                                            "effort": self.record["effort"], "summary": "concise"})
+            inputs = [{"type": "text", "text": prompt}] if prompt.strip() else []
+            inputs.extend(images)
+            result = rpc.call("turn/start", {"threadId": thread, "input": inputs,
+                                            "model": self.record["model"], "effort": self.record["effort"],
+                                            "summary": "concise"})
             with self.changed:
                 if self.active is receipt:
                     self.bind_turn(result["turn"]["id"])

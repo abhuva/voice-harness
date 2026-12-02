@@ -42,6 +42,7 @@ class CompletionTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(patch("voice_harness.model_discovery.runtime_home", return_value=self.root / "runtime-home"))
         self.posts = []
         self.release = Event()
         self.addCleanup(self.release.set)
@@ -360,8 +361,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Ready).serve_forever()
             "gguf": [{"id": "custom", "file": str(custom), "runner": str(runner),
                       "backend": "cpu", "context": 4096, "ram_mib": 32, "zero_thinking_budget": False}],
         }), "utf-8")
-        with (patch("voice_harness.model_discovery.runtime_home", return_value=pi.parent),
-              patch("voice_harness.model_discovery.shutil.which", return_value="node.exe")):
+        with patch("voice_harness.model_discovery.shutil.which", return_value="node.exe"):
             runtime = CompletionRuntime(local)
             first = runtime.inventory()
             bonsai = Offer("completion", BONSAI_COMPLETION_ID, "cuda")
@@ -442,8 +442,9 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Ready).serve_forever()
         origin = f"http://127.0.0.1:{server.server_port}"
         with requests.get(origin + "/node/v1/status", headers={"Authorization": "Bearer " + KEY}, timeout=2) as reply:
             self.assertEqual(reply.json()["offers"], [])  # Older clients still decode this worker.
-        self.assertIn(OFFER, NodeClient(origin, KEY, ident).status().offers)
-        self.assertEqual(NodeClient(origin, KEY, ident).status().discovered[0].model, OFFER.model)
+        status = NodeClient(origin, KEY, ident).status()
+        self.assertIn(OFFER, status.offers)
+        self.assertEqual([item.model for item in status.discovered], [OFFER.model])
 
         settings = Settings(self.root / "caller", self.root / "assets")
         self.configure(settings.local)

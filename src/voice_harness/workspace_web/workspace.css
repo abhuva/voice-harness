@@ -460,16 +460,16 @@ th { color: var(--muted); white-space: nowrap; }
 .operator-message p, .operator-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sessions-view { display: flex; flex-direction: column; gap: .45rem; container-type: size; }
 .sessions-view > :is(.feedback, .muted):empty { display: none; }
-.session-composer { grid-template-columns: minmax(0, 1fr); flex-shrink: 0; }
-.session-composer :is(textarea, .session-composer-grip) { grid-area: 2 / 1; }
-.session-composer textarea {
+.resizable-composer { grid-template-columns: minmax(0, 1fr); flex-shrink: 0; }
+.resizable-composer :is(textarea, .composer-grip) { grid-area: 2 / 1; }
+.resizable-composer textarea {
   width: 100%;
-  min-height: 3rem;
-  max-height: max(3rem, 60cqh);
+  min-height: var(--composer-min-height, 3rem);
+  max-height: max(var(--composer-min-height, 3rem), 60cqh);
   padding-inline-end: 2rem;
   resize: none;
 }
-.session-composer-grip {
+.composer-grip {
   display: grid;
   place-items: center;
   align-self: start;
@@ -483,8 +483,8 @@ th { color: var(--muted); white-space: nowrap; }
   touch-action: none;
   user-select: none;
 }
-.session-composer-grip:is(:hover, :focus-visible) { background: var(--surface); color: var(--ink); }
-.session-composer-grip::before {
+.composer-grip:is(:hover, :focus-visible) { background: var(--surface); color: var(--ink); }
+.composer-grip::before {
   content: "";
   width: .75rem;
   height: 6px;

@@ -14,6 +14,7 @@ from tempfile import NamedTemporaryFile
 from threading import Thread
 
 from .codex_rpc import codex_executable
+from .codex_media import MEDIA_BODY_LIMIT
 from .codex_sessions import CodexSessions
 from .contracts import VoiceError
 
@@ -23,7 +24,7 @@ REMOTE_PORT = 18774
 BODY_LIMIT = 64 * 1024
 FRAME_LIMIT = 16 * 1024 * 1024
 KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
-SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|send|stop|approve)")
+SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|send|send-media|stop|approve)")
 LOG = logging.getLogger(__name__)
 POSIX = os.name == "posix"
 
@@ -149,11 +150,11 @@ class CodexHandler(BaseHTTPRequestHandler):
     def do_PUT(self):
         self.dispatch()
 
-    def read_body(self):
+    def read_body(self, limit=BODY_LIMIT):
         values = self.headers.get_all("Content-Length") or []
         if (len(values) != 1 or self.headers.get("Transfer-Encoding")
                 or self.headers.get_content_type() != "application/json"
-                or not 0 < (size := int(values[0])) <= BODY_LIMIT):
+                or not 0 < (size := int(values[0])) <= limit):
             raise ValueError
         data = json.loads(self.rfile.read(size))
         if not isinstance(data, dict):
@@ -169,6 +170,8 @@ class CodexHandler(BaseHTTPRequestHandler):
             if self.command == "GET":
                 if self.path == "/v1/catalog":
                     return self.json(200, sessions.catalog(scope))
+                if self.path == "/v1/usage":
+                    return self.json(200, sessions.usage())
                 if self.path == "/v1/sessions":
                     return self.json(200, {"sessions": sessions.list(scope)})
                 match = SESSION_ROUTE.fullmatch(self.path)
@@ -187,17 +190,18 @@ class CodexHandler(BaseHTTPRequestHandler):
             else:
                 match = SESSION_ROUTE.fullmatch(self.path)
                 if match and match[2] != "events":
-                    data = self.read_body()
+                    media = match[2] == "send-media"
+                    data = self.read_body(MEDIA_BODY_LIMIT if media else BODY_LIMIT)
                     session = sessions.get(scope, match[1])
-                    if match[2] == "send":
-                        session.send(data)
+                    if media or match[2] == "send":
+                        session.send(data, media=media)
                     elif match[2] == "stop":
                         session.stop(data)
                     else:
                         session.approve(data)
                     return self.json(202, {"accepted": True})
             return self.json(404, {"error": "Unknown Codex route."})
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (ConnectionError, TimeoutError):
             pass
         except VoiceError as exc:
             self.json(409, {"error": str(exc)})

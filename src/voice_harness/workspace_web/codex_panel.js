@@ -1,4 +1,4 @@
-import { button, field, status } from "./operator_forms.js";
+import { button, field, resizableComposer, status } from "./operator_forms.js";
 import { renderMarkdown } from "./session_markdown.js";
 import { choiceList, element, localTime, reconcile, setHidden, setText } from "./view.js";
 
@@ -10,18 +10,75 @@ const stateName = value => stateNames[value] ?? value ?? "";
 const activityDetails = [["full", "Full"], ["simplified", "Simplified"], ["none", "None"]];
 const readyBadge = { dot: true, tone: "good", label: "Ready" };
 const workingBadge = { dot: true, tone: "warn", label: "Working" };
+const imageTypes = ["image/png", "image/jpeg", "image/webp"];
+const accessOptions = full => [["restricted", "Restricted"], ...(full ? [["full", "Full access"]] : [])];
+const weeklyMinutes = 7 * 24 * 60;
+const resetTime = new Intl.DateTimeFormat(undefined, {
+  weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+});
+
+function timeUntilReset(date) {
+  const remaining = date.getTime() - Date.now();
+  if (remaining <= 0) return "Reset due";
+  const minutes = Math.floor(remaining / 60_000);
+  if (!minutes) return "<1m";
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+const turnKey = turn => turn.key ?? turn.id;
+
+function sameTurn(before, next) {
+  return before?.id === next.id && before.status === next.status && before.truncated === next.truncated
+    && before.items.length === next.items.length && next.items.every((item, index) => {
+      const previous = before.items[index];
+      return item.id === previous.id && item.kind === previous.kind && item.title === previous.title
+        && item.text === previous.text && item.status === previous.status && item.imageCount === previous.imageCount;
+    });
+}
+
+function mergeTurns(history, { reset, turns }) {
+  if (!reset) {
+    const latest = turns[0];
+    if (!latest || sameTurn(history.at(-1), latest)) return history;
+    return [...history.slice(0, -1), latest];
+  }
+  const previous = new Map(history.map(turn => [turnKey(turn), turn]));
+  const next = turns.map(turn => {
+    const existing = previous.get(turnKey(turn));
+    return sameTurn(existing, turn) ? existing : turn;
+  });
+  return next.length === history.length && next.every((turn, index) => turn === history[index]) ? history : next;
+}
+
+function setDisabled(control, disabled) {
+  if (control.disabled !== disabled) control.disabled = disabled;
+}
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read the selected image."));
+    reader.readAsDataURL(file);
+  });
+}
 
 function renderTurns(root, turns, rows, activityDetail) {
   const follow = root.scrollHeight - root.clientHeight - root.scrollTop < 36;
-  root.dataset.activityDetail = activityDetail;
+  const detailChanged = root.dataset.activityDetail !== activityDetail;
+  if (detailChanged) root.dataset.activityDetail = activityDetail;
   const hideActivity = activityDetail === "none";
-  reconcile(root, turns, rows, turn => turn.key ?? turn.id, () => {
+  reconcile(root, turns, rows, turnKey, () => {
     const node = element("article", "codex-turn");
     const items = element("div", "codex-turn-items");
     const note = element("p", "muted");
     node.append(items, note);
     return Object.assign(node, { items, note, rows: new Map() });
   }, (row, turn) => {
+    if (row.turn === turn && !detailChanged) return;
+    row.turn = turn;
     setText(row.note, [turn.truncated && !hideActivity ? "Earlier activity omitted." : "",
       ["failed", "interrupted"].includes(turn.status) ? stateName(turn.status) : ""].filter(Boolean).join(" "));
     setHidden(row.note, !row.note.textContent);
@@ -29,8 +86,9 @@ function renderTurns(root, turns, rows, activityDetail) {
       if (item.kind === "user" || item.kind === "assistant") {
         const node = element("section", `codex-message codex-${item.kind}`);
         const content = element("div", "message-markdown");
-        node.append(element("strong", "", item.title), content);
-        return Object.assign(node, { content });
+        const media = element("small", "muted");
+        node.append(element("strong", "", item.title), content, media);
+        return Object.assign(node, { content, media });
       }
       const node = element("details", "codex-activity");
       const summary = element("summary");
@@ -48,11 +106,17 @@ function renderTurns(root, turns, rows, activityDetail) {
         setText(itemRow.content, item.text);
       } else {
         renderMarkdown(itemRow.content, item.text);
+        const count = item.imageCount ?? 0;
+        setText(itemRow.media, count ? `${count} ${count === 1 ? "image" : "images"} attached` : "");
+        setHidden(itemRow.media, !count);
       }
     });
     setHidden(row, hideActivity && row.note.hidden && !row.items.querySelector(".codex-message"));
   });
-  if (follow) root.scrollTop = root.scrollHeight;
+  if (follow) {
+    const bottom = Math.max(0, root.scrollHeight - root.clientHeight);
+    if (Math.abs(root.scrollTop - bottom) >= 1) root.scrollTop = bottom;
+  }
 }
 
 export function codexPanel(request, stream) {
@@ -90,32 +154,74 @@ export function codexPanel(request, stream) {
 
       const location = element("p", "codex-location");
       const meta = element("p", "muted codex-meta");
-      chat.append(location, meta);
-      const info = status(chat);
+      const sessionStatus = element("div", "codex-session-status");
+      chat.append(location, meta, sessionStatus);
+      const info = status(sessionStatus);
+      const retry = button(sessionStatus, "Retry connection", () => startAttached());
+      retry.hidden = true;
       const transcript = element("div", "codex-transcript");
       transcript.tabIndex = 0;
       transcript.setAttribute("aria-label", "Codex conversation and activity");
       chat.append(transcript);
       const approvalBox = element("div", "codex-approvals");
       chat.append(approvalBox);
-      const composer = field(chat, "Message", "textarea", { rows: 3, maxLength: 6000 });
+      const composer = resizableComposer(chat, "Message", "codex-composer", { rows: 3, maxLength: 6000 });
+      const picker = element("input");
+      picker.type = "file";
+      picker.accept = imageTypes.join(",");
+      picker.multiple = true;
+      picker.hidden = true;
+      const previews = element("ul", "codex-image-previews");
+      previews.setAttribute("aria-label", "Attached images");
+      composer.before(previews, picker);
+
       const actions = element("div", "codex-actions");
+      actions.setAttribute("role", "group");
+      actions.setAttribute("aria-label", "Message controls");
       chat.append(actions);
       const send = button(actions, "Send", submit, true);
       const stop = button(actions, "Stop", () => command("stop", { id: current.activeRequest }));
+      const addMedia = button(actions, "+", () => picker.click());
+      addMedia.classList.add("codex-add-media");
+      addMedia.title = "Attach images";
+      addMedia.setAttribute("aria-label", "Attach images");
+      function messageSelect(label) {
+        const select = element("select");
+        select.title = label;
+        select.setAttribute("aria-label", label);
+        actions.append(select);
+        return select;
+      }
+      const turnModel = messageSelect("Model");
+      turnModel.classList.add("codex-model");
+      const turnEffort = messageSelect("Reasoning effort");
+      const turnAccess = messageSelect("Access");
       const detail = button(actions, "", cycleActivityDetail);
       detail.classList.add("codex-activity-detail");
       detail.title = "Cycle Codex activity detail";
-      const retry = button(actions, "Retry connection", () => startAttached());
-      retry.hidden = true;
-      const enter = field(actions, "Send shortcut", "select");
-      choiceList(enter, [["enter", "Enter to send"], ["ctrl", "Ctrl+Enter to send"]],
+      const enter = messageSelect("Send shortcut");
+      choiceList(enter, [["enter", "Enter"], ["ctrl", "Ctrl+Enter"]],
         view.params.shortcut === "ctrl" ? "ctrl" : "enter");
       enter.addEventListener("change", () => view.setParams({ shortcut: enter.value }));
+
+      const usage = element("div", "codex-usage");
+      usage.title = "Checking weekly Codex allowance";
+      const usageLabel = element("span", "", "Weekly —");
+      const usageTrack = element("div", "codex-usage-track");
+      const usageBar = element("progress");
+      usageBar.max = 100;
+      usageBar.hidden = true;
+      usageBar.setAttribute("aria-label", "Weekly Codex allowance remaining");
+      usageTrack.append(usageBar);
+      usage.append(usageLabel, usageTrack);
+      actions.append(usage);
       const feedback = status(chat);
 
       let machines = new Map(), catalog, generation = 0, creating = false, createKey;
       let route, online = false, current, busy = false, draft;
+      let selection, previousSettings, usageTimer, attachedCatalog;
+      let attachments = [], readingImages = false;
+      const previewRows = new Map();
       let history = [];
       let detailIndex = Math.max(0, activityDetails.findIndex(([mode]) => mode === view.params.activityDetail));
       let startAttached;
@@ -123,8 +229,12 @@ export function codexPanel(request, stream) {
       const routeFor = machine => `${api}/${encodeURIComponent(machine)}`;
       const machineName = machine => machines.get(machine) || view.params.machine || machine;
 
+      let renderedHistory;
       function renderTranscript() {
-        renderTurns(transcript, history, turns, activityDetails[detailIndex][0]);
+        const detail = activityDetails[detailIndex][0];
+        if (history === renderedHistory && transcript.dataset.activityDetail === detail) return;
+        renderTurns(transcript, history, turns, detail);
+        renderedHistory = history;
       }
 
       function updateActivityDetail() {
@@ -210,8 +320,7 @@ export function codexPanel(request, stream) {
           const selected = catalog.models.find(item => item.default) ?? catalog.models[0];
           choiceList(model, catalog.models.map(item => [item.id, item.name]), selected?.id ?? "");
           populateEfforts();
-          choiceList(access, [["restricted", "Restricted"], ...(catalog.fullAccess ? [["full", "Full access"]] : [])],
-            "restricted");
+          choiceList(access, accessOptions(catalog.fullAccess), "restricted");
           setupStatus.textContent = !catalog.signedIn ? "Sign in to Codex CLI on this machine, then refresh."
             : !catalog.models.length ? "No models are available from Codex." : typeof notice === "string" ? notice : "";
         } else {
@@ -255,6 +364,21 @@ export function codexPanel(request, stream) {
         info.textContent = "Connecting to session…";
         if (session) identify(session, name);
         chatControls();
+        const connect = () => {
+          const base = routeFor(machine);
+          attachedCatalog = catalog;
+          if (attachedCatalog && session) renderSettings(session);
+          if (!attachedCatalog) {
+            request(`${base}/catalog`).then(result => {
+              if (signal.aborted) return;
+              attachedCatalog = result;
+              if (current) renderSettings(current.session);
+              chatControls();
+            }).catch(() => {});
+          }
+          refreshUsage(base);
+          watch(name);
+        };
         if (restored && machine === "local") {
           startAttached = async () => {
             retry.hidden = true;
@@ -268,20 +392,77 @@ export function codexPanel(request, stream) {
               }
               return;
             }
-            if (!signal.aborted) watch(name);
+            if (!signal.aborted) connect();
           };
           startAttached();
         } else {
-          watch(name);
+          connect();
         }
       }
 
       function identify(session, name) {
         const label = `Codex · ${session.name} · ${name}`;
         if (view.title !== label) view.setTitle(label);
-        location.textContent = `${name} · ${session.root}`;
-        meta.textContent = [session.branch, session.model, session.effort,
-          session.access === "full" ? "Full access" : "Restricted"].filter(Boolean).join(" · ");
+        setText(location, `${name} · ${session.root}`);
+        setText(meta, session.branch);
+        const key = JSON.stringify([session.model, session.effort, session.access]);
+        if (previousSettings !== key) {
+          previousSettings = key;
+          renderSettings(session);
+        }
+      }
+
+      function renderSettings(session) {
+        const choice = selection ?? session;
+        const models = attachedCatalog?.models ?? [];
+        const selected = models.find(item => item.id === choice.model);
+        const modelOptions = models.map(item => [item.id, item.name]);
+        if (!selected) modelOptions.unshift([choice.model, choice.model]);
+        choiceList(turnModel, modelOptions, choice.model);
+        const efforts = selected?.efforts ?? [choice.effort];
+        choiceList(turnEffort, efforts.map(value => [value, value]),
+          efforts.includes(choice.effort) ? choice.effort : selected?.defaultEffort);
+        const full = attachedCatalog?.fullAccess ?? session.access === "full";
+        choiceList(turnAccess, accessOptions(full), full ? choice.access : "restricted");
+      }
+
+      function turnSettings() {
+        return { model: turnModel.value, effort: turnEffort.value, access: turnAccess.value };
+      }
+
+      turnModel.addEventListener("change", () => {
+        selection = turnSettings();
+        renderSettings(current.session);
+        selection = turnSettings();
+      });
+      for (const control of [turnEffort, turnAccess])
+        control.addEventListener("change", () => { selection = turnSettings(); });
+
+      async function refreshUsage(base) {
+        let windows = [];
+        try {
+          windows = (await request(`${base}/usage`)).windows ?? [];
+        } catch {
+          // Quota reporting is independent of the conversation connection.
+        }
+        if (signal.aborted) return;
+        const week = windows.find(window => window.durationMinutes === weeklyMinutes);
+        const remaining = week?.remainingPercent;
+        const available = Number.isFinite(remaining) && remaining >= 0 && remaining <= 100;
+        const left = available ? `${remaining}% left` : "";
+        const date = Number.isFinite(week?.resetsAt) ? new Date(week.resetsAt * 1000) : null;
+        const resetKnown = date && Number.isFinite(date.getTime());
+        const reset = resetKnown ? ` · Resets ${resetTime.format(date)}` : "";
+        const countdown = resetKnown ? ` · ${timeUntilReset(date)}` : "";
+        const label = available ? `${left}${reset}` : "Codex did not report a weekly allowance";
+        setText(usageLabel, available ? `Weekly ${left}${countdown}` : "Weekly —");
+        if (usage.title !== label) usage.title = label;
+        setHidden(usageBar, !available);
+        if (available) {
+          if (!usageBar.hasAttribute("value") || usageBar.value !== remaining) usageBar.value = remaining;
+          if (usageBar.getAttribute("aria-valuetext") !== label) usageBar.setAttribute("aria-valuetext", label);
+        }
+        usageTimer = setTimeout(() => refreshUsage(base), 60_000);
       }
 
       async function watch(name) {
@@ -292,13 +473,14 @@ export function codexPanel(request, stream) {
               if (signal.aborted) return;
               received = online = true;
               current = next;
+              if (selection && ["model", "effort", "access"].every(key => selection[key] === next.session[key]))
+                selection = undefined;
               identify(next.session, name);
               const stage = next.loading ? "Loading recent Codex turns…" : next.stopping ? "Stopping…"
                 : next.approvals.length ? "Waiting for approval" : next.starting ? "Starting Codex…"
                 : next.session.active ? "Running…" : "Ready";
-              info.textContent = [stage, next.notice].filter(Boolean).join(" · ");
-              if (next.reset) history = next.turns;
-              else if (next.turns.length) history[history.length - 1] = next.turns[0];
+              setText(info, [stage, next.notice].filter(Boolean).join(" · "));
+              history = mergeTurns(history, next);
               renderTranscript();
               renderApprovals(next.approvals);
               chatControls();
@@ -306,7 +488,7 @@ export function codexPanel(request, stream) {
           } catch (error) {
             if (signal.aborted) break;
             online = false;
-            info.textContent = error.message || "Connection lost. Reconnecting…";
+            setText(info, error.message || "Connection lost. Reconnecting…");
             chatControls();
           }
           if (!received) await new Promise(resolve => setTimeout(resolve, 1250));
@@ -324,13 +506,70 @@ export function codexPanel(request, stream) {
         }, () => {});
       }
 
+      function renderAttachments() {
+        reconcile(previews, attachments, previewRows, image => image.id, image => {
+          const item = element("li");
+          const thumbnail = element("img");
+          thumbnail.src = image.url;
+          thumbnail.alt = "";
+          const name = element("span", "", image.name);
+          name.title = image.name;
+          item.append(thumbnail, name);
+          item.removeButton = button(item, "×", () => {
+            attachments = attachments.filter(entry => entry !== image);
+            renderAttachments();
+          });
+          item.removeButton.setAttribute("aria-label", `Remove ${image.name}`);
+          return item;
+        }, () => {});
+        chatControls();
+      }
+
+      picker.addEventListener("change", async () => {
+        const files = [...picker.files];
+        picker.value = "";
+        const limits = attachedCatalog?.imageAttachments;
+        if (!files.length || !limits || readingImages || busy) return;
+        const total = [...attachments, ...files].reduce((sum, image) => sum + image.size, 0);
+        if (attachments.length + files.length > limits.count || total > limits.bytes) {
+          setText(feedback, `Attach up to ${limits.count} images and ${limits.bytes / (1024 * 1024)} MiB per message.`);
+          return;
+        }
+        if (files.some(file => !imageTypes.includes(file.type) || !file.size)) {
+          setText(feedback, "Choose non-empty PNG, JPEG, or WebP images.");
+          return;
+        }
+        readingImages = true;
+        setText(feedback, "Reading images…");
+        chatControls();
+        try {
+          const ready = await Promise.all(files.map(async file => ({
+            id: requestId(), name: file.name, size: file.size, url: await readImage(file),
+          })));
+          if (signal.aborted) return;
+          attachments = [...attachments, ...ready];
+          setText(feedback, "");
+          renderAttachments();
+        } catch (error) {
+          if (!signal.aborted) setText(feedback, error.message);
+        } finally {
+          readingImages = false;
+          if (!signal.aborted) chatControls();
+        }
+      });
+
       function chatControls() {
         const badge = !online || current.loading ? null : current.session.active ? workingBadge : readyBadge;
         if (view.badge !== badge) view.setBadge(badge);
-        send.disabled = !online || busy || current?.loading || current?.session.active;
-        stop.disabled = !online || busy || !current?.activeRequest || current.stopping;
+        setDisabled(send, !online || busy || readingImages || current.loading || current.session.active);
+        const imageLimit = attachedCatalog?.imageAttachments?.count;
+        setDisabled(addMedia, busy || readingImages || !imageLimit || attachments.length >= imageLimit);
+        for (const row of previewRows.values()) setDisabled(row.removeButton, busy || readingImages);
+        for (const control of [turnModel, turnEffort, turnAccess])
+          setDisabled(control, send.disabled || !attachedCatalog?.turnSettings || !attachedCatalog.models.length);
+        setDisabled(stop, !online || busy || !current.activeRequest || current.stopping);
         for (const row of approvals.values())
-          for (const control of row.controls) control.disabled = !online || busy;
+          for (const control of row.controls) setDisabled(control, !online || busy);
       }
 
       async function command(action, data) {
@@ -352,10 +591,20 @@ export function codexPanel(request, stream) {
 
       async function submit() {
         const text = composer.value;
-        if (!text.trim() || send.disabled) return;
-        if (draft?.text !== text) draft = { id: requestId(), text };
-        if (await command("send", draft) && !signal.aborted) {
+        const images = attachments;
+        if ((!text.trim() && !images.length) || send.disabled) return;
+        if (draft?.text !== text || draft.attachments !== images) draft = { id: requestId(), text, attachments: images };
+        const settings = turnSettings();
+        const knownModel = attachedCatalog?.models.some(model => model.id === settings.model);
+        const data = { id: draft.id, text };
+        if (attachedCatalog?.turnSettings && (selection || knownModel)) data.settings = settings;
+        if (images.length) data.images = images.map(image => image.url);
+        if (await command(images.length ? "send-media" : "send", data) && !signal.aborted) {
           if (composer.value === text) composer.value = "";
+          if (attachments === images && images.length) {
+            attachments = [];
+            renderAttachments();
+          }
           draft = null;
         }
       }
@@ -373,7 +622,10 @@ export function codexPanel(request, stream) {
       updateActivityDetail();
       if (view.params.host && view.params.session) attach(view.params.host, view.params.session, undefined, true);
       else loadHosts();
-      return () => lifetime.abort();
+      return () => {
+        lifetime.abort();
+        clearTimeout(usageTimer);
+      };
     },
   };
 }

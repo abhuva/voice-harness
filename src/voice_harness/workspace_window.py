@@ -2,7 +2,7 @@
 
 import json
 
-from PyQt6.QtCore import QUrl
+from PyQt6.QtCore import QUrl, QUrlQuery
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -12,11 +12,12 @@ from .contracts import VoiceError
 
 
 class WorkspacePage(QWebEnginePage):
-    def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None):
+    def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None):
         super().__init__(profile, parent)
         self.origin = origin
         self.choose_recordings = choose_recordings
         self.choose_prompt = choose_prompt
+        self.explorer = explorer
         self.newWindowRequested.connect(self.open_link)
         self.settings().setAttribute(QWebEngineSettings.WebAttribute.NavigateOnDropEnabled, False)
 
@@ -25,6 +26,11 @@ class WorkspacePage(QWebEnginePage):
             self.origin.scheme(), self.origin.host(), self.origin.port(), "")
 
     def chooseFiles(self, mode, old_files, mime_types):
+        if mode == self.FileSelectionMode.FileSelectOpenMultiple and mime_types and all(
+                mime in ("image/png", "image/jpeg", "image/webp") for mime in mime_types):
+            paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Attach images to Codex", "",
+                                                    "Images (*.png *.jpg *.jpeg *.webp)")
+            return paths
         if mode == self.FileSelectionMode.FileSelectUploadFolder:
             path = QFileDialog.getExistingDirectory(self.parent(), "Choose the Jevos installation")
             self.publish_selection("jevos-folder", {"path": path})
@@ -52,21 +58,44 @@ class WorkspacePage(QWebEnginePage):
     def publish_selection(self, event, detail):
         self.runJavaScript(f"window.dispatchEvent(new CustomEvent({json.dumps(event)}, {{detail: {json.dumps(detail)}}}))")
 
-    @staticmethod
-    def open_link(request):
+    def open_link(self, request):
         url = request.requestedUrl()
-        if request.isUserInitiated() and url.scheme() in ("http", "https") and url.host() and not url.userInfo():
+        if not request.isUserInitiated():
+            return
+        if url.path().startswith("/native/explorer/") and self.acceptNavigationRequest(url, None, False):
+            if self.explorer is not None:
+                self.explorer_action(url)
+        elif url.scheme() in ("http", "https") and url.host() and not url.userInfo():
             QDesktopServices.openUrl(url)
+
+    def explorer_action(self, url):
+        try:
+            if url.path() == "/native/explorer/choose":
+                path = QFileDialog.getExistingDirectory(self.parent(), "Choose a folder for File Explorer",
+                                                        str(self.explorer.selection[1]))
+                if path:
+                    self.explorer.select_root(path)
+                self.publish_selection("explorer-action", {"rootChanged": bool(path)})
+            elif url.path() == "/native/explorer/open":
+                query = QUrlQuery(url)
+                data = query.queryItemValue("entry", QUrl.ComponentFormattingOption.FullyDecoded)
+                path = self.explorer.file(json.loads(data))
+                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                    raise VoiceError("Windows could not open the selected file.")
+        except (VoiceError, ValueError, RecursionError) as exc:
+            message = str(exc) if isinstance(exc, VoiceError) else "Choose a file to open."
+            self.publish_selection("explorer-action", {"error": message})
 
 
 class WorkspaceWindow(QMainWindow):
-    def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None):
+    def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None):
         super().__init__()
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1240, 800)
         self.profile = QWebEngineProfile(app)
         self.web_view = QWebEngineView(self)
-        self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt))
+        self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
+                                            explorer))
         self.url = QUrl(origin)
         self.url.setPath("/")
         self.url.setFragment(token)
