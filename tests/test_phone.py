@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from importlib.util import find_spec
 from pathlib import Path
@@ -7,11 +8,13 @@ from types import SimpleNamespace
 from uuid import uuid4
 import asyncio
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, MicrophoneDropout, ReplyCompleted, ReplyFailed, ReplyText
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText
+from voice_harness.dictation import capture_turn
 from voice_harness.echo import FRAME_SAMPLES, FRAME_SECONDS
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
 from voice_harness.speaker import SynthesizedSpeech
@@ -36,11 +39,11 @@ IDENTITY = {"Tailscale-User-Login": "operator@example.invalid"}
 
 
 class PhoneCaptureTests(unittest.TestCase):
-    def test_hands_free_accepts_spaced_losses_but_discards_a_burst(self):
+    def test_hands_free_preserves_received_audio_across_loss(self):
         voice = np.full(FRAME_SAMPLES, 4000, dtype="<i2").tobytes()
         silence = bytes(len(voice))
-        for gaps, accepted in (({20: 4, 140: 4, 259: 4, 273: 4}, True),
-                               ({20: 11}, False), ({20: 4, 40: 4, 70: 4}, False)):
+        for gaps, breaks in (({20: 4, 140: 4, 259: 4, 273: 4}, 0),
+                             ({20: 11}, 1), ({20: 4, 40: 4, 70: 4}, 1)):
             with self.subTest(gaps=gaps):
                 audio = PhoneAudio("rtc")
                 mic = audio.microphone(lambda *_: None)
@@ -57,21 +60,79 @@ class PhoneCaptureTests(unittest.TestCase):
                         frame = voice if index < 250 else silence
                         self.assertTrue(audio.feed((frame, index * FRAME_SECONDS, gaps.get(index, 0))))
                     audio.feed(None)
-                    if accepted:
-                        self.assertTrue(capture())
-                        self.assertEqual(np.count_nonzero(np.concatenate(blocks)), 250 * FRAME_SAMPLES)
-                    else:
-                        with self.assertRaises(MicrophoneDropout):
-                            capture()
-                        audio.discard_buffered()
-                        blocks.clear()
-                        for index in range(85):
-                            frame = voice if 30 <= index < 60 else silence
-                            missing = 2 if index in (10, 20) else 0
-                            audio.feed((frame, index * FRAME_SECONDS, missing))
+                    self.assertTrue(capture())
+                    self.assertEqual(sum(block is None for block in blocks), breaks)
+                    self.assertEqual(sum(np.count_nonzero(block) for block in blocks if block is not None),
+                                     250 * FRAME_SAMPLES)
+
+    def test_gap_preserves_confirmed_draft_and_requires_a_new_finish_pause(self):
+        for first, last, pause, expected in (
+                ("Include both sides", "second half", 25, "Include both sides [...] second half"),
+                ("Include both sides", "", 24, ""),
+                ("Include both sides", "", 25, "Include both sides [...]"),
+                ("Two words", "two more", 25, ""),
+                ("Two words", "Start over now", 25, "Start over now")):
+            with self.subTest(first=first, last=last, pause=pause):
+                audio = PhoneAudio("rtc")
+                mic = audio.microphone(lambda *_: None)
+                drafts = []
+                gap_shown = Event()
+                stop = Event()
+
+                def draft(text):
+                    drafts.append(text)
+                    if text.endswith("[...]"):
+                        gap_shown.set()
+
+                def transcribe(block):
+                    levels = set(np.unique(block)) - {0}
+                    self.assertIn(levels, ({4000}, {5000}))
+                    return first if 4000 in levels else last
+
+                recognizer = SimpleNamespace(transcribe=transcribe)
+                before_gap = [4000] * 30 + [0] * 20
+                after_gap = ([5000] * 30 if last else []) + [0] * pause
+                with mic.open(), ThreadPoolExecutor(1) as pool:
+                    for index, level in enumerate(before_gap + after_gap):
+                        frame = np.full(FRAME_SAMPLES, level, dtype="<i2").tobytes()
+                        audio.feed((frame, index * FRAME_SECONDS, 65 if index == len(before_gap) else 0))
+                    capture = pool.submit(capture_turn, mic, lambda *_: nullcontext(recognizer),
+                                          CallInput(finish=0.25), stop, lambda *_: None, draft,
+                                          capture_started=lambda: None, speech_started=lambda: None,
+                                          reply_pending=lambda: False, minimum_words=3)
+                    try:
+                        if pause < 25:
+                            self.assertTrue(gap_shown.wait(2))
+                            self.assertFalse(capture.done())
                         audio.feed(None)
-                        self.assertTrue(capture())
-                        self.assertEqual(np.count_nonzero(np.concatenate(blocks)), 30 * FRAME_SAMPLES)
+                        self.assertEqual(capture.result(2), expected)
+                    finally:
+                        stop.set()
+                if first == "Include both sides":
+                    self.assertIn("Include both sides [...]", drafts)
+
+    def test_waiting_for_audio_is_reported_once_and_clears_on_resume(self):
+        audio = PhoneAudio("rtc")
+        waiting = Event()
+        stop = Event()
+
+        def publish(kind, **values):
+            audio.events.append({"type": kind, **values})
+            if kind == "mic_stream" and values["waiting"]:
+                waiting.set()
+
+        with (audio.open(), patch.object(audio, "event", side_effect=publish),
+              patch("voice_harness.phone_audio.MIC_STALL_SECONDS", 0.05), ThreadPoolExecutor(1) as pool):
+            read = pool.submit(audio.read, stop)
+            try:
+                self.assertTrue(waiting.wait(2))
+                self.assertFalse(read.done())
+                audio.feed((bytes(2 * FRAME_SAMPLES), 0.0, 0))
+                self.assertIsNotNone(read.result(2))
+            finally:
+                stop.set()
+        self.assertEqual([event["waiting"] for event in audio.events if event["type"] == "mic_stream"],
+                         [True, False])
 
 
 @unittest.skipUnless(PHONE_MODULES, "requires scripts/setup-phone.ps1")

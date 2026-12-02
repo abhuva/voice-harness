@@ -60,8 +60,9 @@ class Message:
 class Microphone(Protocol):
     def open(self) -> AbstractContextManager: ...
     def discard_buffered(self) -> None: ...
+    # A None block marks an audio discontinuity in a capture that can continue.
     def capture(self, settings: CallInput, stop: Cancellation, stage: Stage,
-                accept: Callable[[object, bool], None], *,
+                accept: Callable[[object | None, bool], None], *,
                 speech_started: Callable[[bool], None], reply_pending: Callable[[], bool]) -> bool: ...
 
 

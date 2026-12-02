@@ -51,3 +51,4 @@ reviewed: 2026-12-02
 | [ADR-042 Give isolated Codex tasks their own Git worktree](042-codex-task-worktrees.md) | Accepted |
 | [ADR-043 Pilot Eclipse Enclave at the Codex App Server boundary](043-pilot-enclave-codex.md) | Proposed |
 | [ADR-044 Confirm desktop turn starts with a recognized phrase](044-desktop-turn-confirmation.md) | Accepted |
+| [ADR-045 Continue hands-free phone dictation after audio loss](045-phone-audio-gap-recovery.md) | Accepted |

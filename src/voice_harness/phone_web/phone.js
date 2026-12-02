@@ -7,6 +7,7 @@ const enableAudio = byId("enable-audio");
 const replayAudio = byId("replay-audio");
 const enableReplay = byId("enable-replay");
 const screenStatus = byId("screen-status");
+const micStreamStatus = byId("mic-stream-status");
 const conversation = byId("conversation");
 const phase = byId("phase");
 const issue = byId("issue");
@@ -262,6 +263,9 @@ async function receive(call, data) {
     case "issue":
       showIssue(message.label, message.text);
       break;
+    case "mic_stream":
+      micStreamStatus.hidden = !message.waiting;
+      break;
     case "replay_available":
     case "replay_evicted":
       replayAvailability(call, message.id, message.type === "replay_available");
@@ -377,6 +381,7 @@ form.addEventListener("submit", async (event) => {
   form.hidden = true;
   issue.hidden = true;
   issueDetail.hidden = true;
+  micStreamStatus.hidden = true;
   issue.setAttribute("aria-expanded", "false");
   byId("elapsed").textContent = "00:00";
   byId("start").disabled = true;
