@@ -21,10 +21,9 @@ grants one selected recording list to the host without exposing paths
 through workspace JavaScript. The browser presents saved settings and holds
 unsaved edits locally.
 
-The old desktop retains its embedded host for Chat while those controls are
-being migrated. Close the old desktop window to stop its host.
-The desktop and the headless entry point remain exclusive owners of
-the same installation. Monitor voice controls work with either current host.
+The standard launcher uses the headless entry point. A legacy desktop host
+continues to own its own process lifetime and stops when its window closes.
+Only one voice host can own an installation. [Operator views in Trellis](033-trellis-operator-workspace.md)
 
 Related [ADR-016](016-headless-application.md),
 [ADR-029](029-standalone-monitor.md), and

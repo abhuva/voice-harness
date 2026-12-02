@@ -1,6 +1,6 @@
 [project]
 site_name = "Voice Harness"
-site_description = "Windows setup, voice calls, local speech tools, and architecture decisions."
+site_description = "Windows setup, the Monitor workspace, voice calls, coding sessions, and architecture decisions."
 site_url = "https://abhuva.github.io/voice-harness/"
 repo_url = "https://github.com/abhuva/voice-harness"
 repo_name = "abhuva/voice-harness"
@@ -17,6 +17,7 @@ nav = [
         { "Implementation review" = "harness/review.md" },
     ] },
     { "Voice runtime" = "architecture.md" },
+    { "Codex runtime" = "codex-runtime.md" },
     { "Decision records" = [
         "adr/README.md",
         { "001 · Single-host runtime" = "adr/001-single-host-call.md" },
@@ -44,11 +45,16 @@ nav = [
         { "023 · Long-context completion and Strata" = "adr/023-context-and-strata.md" },
         { "024 · Host-owned SQLite chat sessions" = "adr/024-sqlite-chat-sessions.md" },
         { "025 · Tailscale Serve identity for phone access" = "adr/025-phone-serve-identity.md" },
+        { "026 · Local Hermes chat runs" = "adr/026-hermes-chat-runs.md" },
         { "029 · Standalone Monitor client" = "adr/029-standalone-monitor.md" },
         { "030 · Trellis workspace" = "adr/030-trellis-workspace.md" },
+        { "031 · Embedded Monitor window" = "adr/031-embedded-monitor-window.md" },
+        { "032 · Monitor voice settings and host lifecycle" = "adr/032-monitor-voice-and-lifecycle.md" },
+        { "033 · Operator workflows in Trellis" = "adr/033-trellis-operator-workspace.md" },
         { "034 · Named workspaces" = "adr/034-named-workspaces.md" },
         { "035 · Workspace Map" = "adr/035-workspace-map.md" },
         { "036 · Explicit workspace saves" = "adr/036-explicit-workspace-saves.md" },
+        { "037 · Headless Codex sessions" = "adr/037-headless-codex-sessions.md" },
     ] },
 ]
 

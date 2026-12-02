@@ -12,11 +12,9 @@ with individually designed levels of detail.
 
 ## Context
 
-Monitor has an independent client and a headless data contract. The desktop
-call runs in the application controller, but the existing Qt desktop still
-closes its embedded host when the window closes. Operators need to arrange
-the views they use together and focus on one or a group without interrupting
-work.
+Monitor already had an independent process and a headless data contract.
+The operator needed to arrange and focus the views used together without
+interrupting the underlying work.
 
 ## Decision
 
@@ -28,8 +26,8 @@ layout.
 
 Named window groups are outer panels with their own Trellis workspace inside.
 The inner workspace owns its docked splits, tabs, and focus. Moving the outer
-panel moves its layout together. A drag across workspace boundaries transfers
-the panel or tab in one saved layout update. The workspace document carries
+panel moves its layout together. A drag across group boundaries transfers
+the panel or tab in the current layout. An explicit workspace save carries
 inner layouts across Monitor launches. Saved tabbed groups are
 restored as containers with their original tabs inside.
 See [ADR-034](034-named-workspaces.md) for named snapshots and
@@ -43,24 +41,17 @@ The Monitor shell shares the selected palette, zoom behavior, palette edits,
 and the top-bar theme cycle across workspaces. These preferences belong to
 the local Monitor adapter.
 
-Each view defines useful **full**, **compact**, and **icon** presentations.
-The view uses its on-screen size and zoom to switch between them. The full
+Views can define **full**, **compact**, and **icon** presentations and use
+their on-screen size and zoom to switch between them. The full
 presentation can offer filters and controls. The compact presentation shows
 the important state and actions. The icon can provide a status indicator.
 Views can pause expensive rendering when reduced or hidden. Layout changes
 do not issue workflow commands.
 
-We chose Monitor as the first set of views. The workspace uses the existing
-same-user Monitor socket through a local browser adapter. The browser
-adapter owns only the workspace session and saved layout. The application
-controller continues to validate and apply routing and phone settings.
-[ADR-031](031-embedded-monitor-window.md) defines the window that now hosts
-the frontend.
-
-The desktop call target is a headless host that starts, runs, and stops a
-local call independently of all windows. A client can disconnect and
-reconnect to the same call. Migrating Chat requires verifying that boundary
-with native capture and playback and with synthetic fixtures.
+We started with monitoring views and reused the same-user Monitor socket
+through a local browser adapter. The application controller validates and
+applies host commands. The layout and preferences belong to the client.
+[Embedded window](031-embedded-monitor-window.md) · [Operator command migration](033-trellis-operator-workspace.md)
 
 ## Alternatives considered
 
@@ -72,10 +63,8 @@ local web frontend so that model can be used directly.
 
 ## Consequences
 
-The existing Monitor contract remains usable by different clients. Monitor
-can close and reopen independently of the host. The first workspace does not
-migrate Chat and its desktop process lifetime. The Trellis dependency follows
-its non-commercial terms and carries its license and attribution.
+The host can accept commands from different clients. Monitor can close and
+reopen during a call. Trellis carries its license and attribution.
 
 Related [ADR-016](016-headless-application.md),
 [ADR-029](029-standalone-monitor.md), and

@@ -11,6 +11,7 @@ import { GROUP_TYPE, migrateGroups } from "./workspace_layout.js";
 import { workspaceGroups } from "./workspace_groups.js";
 import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
+import { codexPanel } from "./codex_panel.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
 import { sessions } from "./sessions.js";
@@ -69,6 +70,30 @@ async function request(path, data, keepalive = false) {
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;
+}
+
+async function codexStream(path, signal, receive) {
+  const response = await fetch(path, { signal, cache: "no-store",
+    headers: { Authorization: `Bearer ${token ?? ""}` } });
+  if (!response.ok) {
+    const result = await response.json();
+    throw new Error(result.error);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    for (let part; !(part = await reader.read()).done;) {
+      buffer += part.value;
+      let end;
+      while ((end = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        if (line) receive(JSON.parse(line));
+      }
+    }
+  } finally {
+    await reader.cancel();
+  }
 }
 
 function retainUnchanged(previous, next) {
@@ -219,6 +244,7 @@ async function start() {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
+    codex: codexPanel(request, codexStream),
   };
   const view = id => L.view(id, { id });
   const initial = createDocument(L.row([

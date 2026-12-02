@@ -1,0 +1,526 @@
+"""Headless ownership of Codex threads, turns and approval decisions."""
+
+from datetime import datetime, timezone
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+from threading import Condition, Lock, Thread
+from time import monotonic
+from uuid import uuid4
+
+from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn_snapshot, turn_view, update_delta, update_item
+from .codex_rpc import CodexRpc, NO_WINDOW
+from .contracts import VoiceError
+
+
+IDENT = re.compile(r"[0-9a-f]{32}")
+APPROVALS = {
+    "item/commandExecution/requestApproval": "Run a command",
+    "item/fileChange/requestApproval": "Apply file changes",
+    "item/permissions/requestApproval": "Grant permissions for this turn",
+}
+PERMISSIONS = "item/permissions/requestApproval"
+CATALOG_RPC_SECONDS = 48
+LOG = logging.getLogger(__name__)
+
+
+def background(target, *args):
+    Thread(target=target, args=args, name="codex-session", daemon=True).start()
+
+
+def branch(root):
+    try:
+        result = subprocess.run(["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"],
+                                capture_output=True, timeout=2, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    name = result.stdout.decode("utf-8", "replace").strip()
+    return ("Detached HEAD" if name == "HEAD" else name[:240]) if result.returncode == 0 else ""
+
+
+class CodexSessions:
+    def __init__(self, directory, root, command, remote_config=None):
+        self.directory, self.root, self.command = directory, root, command
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.roots = (remote_config or {}).get("roots", {})
+        self.remote_full = (remote_config or {}).get("allow_full") is True
+        self.lock = Lock()
+        self.catalog_lock = Lock()
+        self.catalog_cache = None
+        self.sessions = {}
+        self.closed = False
+        for path in directory.glob("*.json"):
+            if IDENT.fullmatch(path.stem):
+                record = json.loads(path.read_text(encoding="utf-8"))
+                self.sessions[path.stem] = CodexSession(self, path.stem, record)
+
+    def root_for(self, scope, value):
+        raw = self.roots.get(value) if scope == "remote" else value
+        if (not raw or not Path(raw).is_absolute() or raw.startswith(("\\\\", "//"))
+                or not (root := Path(raw).resolve()).is_dir() or str(root).startswith(("\\\\", "//"))):
+            raise VoiceError("Choose an available project directory on the selected machine.")
+        return str(root)
+
+    def catalog(self, scope):
+        deadline = monotonic() + CATALOG_RPC_SECONDS
+        with self.catalog_lock:
+            if self.catalog_cache is None or monotonic() - self.catalog_cache[0] > 45:
+                if monotonic() >= deadline:
+                    raise VoiceError("Timed out waiting for the Codex model catalog.")
+                rpc = CodexRpc(self.command, self.root, reject_unsolicited, lambda _: None)
+                try:
+                    rpc.initialize(deadline=deadline)
+                    models = []
+                    cursor = None
+                    while True:
+                        page = rpc.call("model/list", {"limit": 100, "cursor": cursor}, deadline=deadline)
+                        models.extend({
+                            "id": model["model"], "name": model["displayName"],
+                            "efforts": [effort["reasoningEffort"] for effort in model["supportedReasoningEfforts"]],
+                            "defaultEffort": model["defaultReasoningEffort"], "default": model["isDefault"],
+                        } for model in page["data"] if not model.get("hidden"))
+                        cursor = page.get("nextCursor")
+                        if not cursor or len(models) >= 300:
+                            break
+                    auth = rpc.call("account/read", {"refreshToken": False}, deadline=deadline)
+                    ready = bool(auth.get("account")) or not auth.get("requiresOpenaiAuth", True)
+                    self.catalog_cache = monotonic(), {"models": models, "signedIn": ready}
+                finally:
+                    rpc.close()
+            return {**self.catalog_cache[1], "roots": sorted(self.roots) if scope == "remote" else [],
+                    "defaultRoot": str(self.root) if scope == "local" else "",
+                    "fullAccess": scope == "local" or self.remote_full}
+
+    def list(self, scope):
+        with self.lock:
+            sessions = reversed(list(self.sessions.values()))
+        return [session.info() for session in sessions if session.record["scope"] == scope]
+
+    def get(self, scope, ident):
+        with self.lock:
+            session = self.sessions.get(ident)
+        if session is None or session.record["scope"] != scope:
+            raise VoiceError("This Codex session is unavailable on the selected machine.")
+        session.check_root()
+        return session
+
+    def create(self, scope, data):
+        ident, place, model, effort, access = (data.get(key) for key in ("id", "root", "model", "effort", "access"))
+        name = data.get("name", "")
+        if (not all(isinstance(value, str) for value in (ident, place, model, effort, access, name))
+                or not IDENT.fullmatch(ident) or len(name) > 80):
+            raise VoiceError("Invalid Codex session settings.")
+        with self.lock:
+            existing = self.sessions.get(ident)
+        if existing is not None:
+            return self.get(scope, ident).info()
+        root = self.root_for(scope, place)
+        catalog = self.catalog(scope)
+        if access not in ("restricted", "full") or access == "full" and not catalog["fullAccess"]:
+            raise VoiceError("Full access is disabled on this machine.")
+        if not any(item["id"] == model and effort in item["efforts"] for item in catalog["models"]):
+            raise VoiceError("Choose a supported Codex model and reasoning effort.")
+        record = {"scope": scope, "place": place, "root": root, "branch": branch(root), "model": model,
+                  "effort": effort, "access": access, "name": name.strip() or Path(root).name or root,
+                  "created": datetime.now(timezone.utc).isoformat(),
+                  "thread": None, "has_history": False, "pending": None, "receipts": [], "notice": ""}
+        with self.lock:
+            if self.closed:
+                raise VoiceError("The Codex service is stopping.")
+            if ident not in self.sessions:
+                session = CodexSession(self, ident, record)
+                session.save()
+                self.sessions[ident] = session
+        return self.get(scope, ident).info()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            sessions = list(self.sessions.values())
+        for session in sessions:
+            session.close()
+
+
+def reject_unsolicited(rpc, message):
+    if "id" in message:
+        rpc.write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported client request."}},
+                  wait=False)
+
+
+class CodexSession:
+    def __init__(self, owner, ident, record):
+        self.owner, self.id, self.record = owner, ident, record
+        self.changed = Condition()
+        self.io = Lock()
+        self.rpc = None
+        self.revision = 0
+        self.turns = []
+        self.active = None
+        self.approvals = {}
+        self.hydrated = not record["thread"]
+        self.loading = False
+        self.closed = False
+        if record["pending"]:
+            record["notice"] = "The service stopped during a turn. Check the conversation before sending again."
+            record["pending"] = None
+            self.save()
+
+    def save(self):
+        path = self.owner.directory / f"{self.id}.json"
+        temporary = path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as file:
+            json.dump(self.record, file, ensure_ascii=False)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+
+    def check_root(self):
+        scope, place, root, access = (self.record[key] for key in ("scope", "place", "root", "access"))
+        if self.owner.root_for(scope, place) != root or (scope == "remote" and access == "full"
+                                                         and not self.owner.remote_full):
+            raise VoiceError("The session’s directory or access is no longer authorized on this machine.")
+
+    def info(self):
+        with self.changed:
+            return {"id": self.id, **{key: self.record[key] for key in
+                    ("root", "branch", "model", "effort", "access", "name", "created")},
+                    "active": self.active is not None}
+
+    def signal(self):
+        self.revision += 1
+        self.changed.notify_all()
+
+    def frames(self):
+        self.load()
+        last = -1
+        last_keys = None
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            with self.changed:
+                if self.closed:
+                    return
+                if last == self.revision:
+                    self.changed.wait_for(lambda: last != self.revision or self.closed, timeout=1.5)
+                if self.closed:
+                    return
+                if last == self.revision:
+                    frame = None
+                else:
+                    last = self.revision
+                    keys = tuple(turn.get("key", turn["id"]) for turn in self.turns)
+                    reset = keys != last_keys
+                    last_keys = keys
+                    turns = self.turns if reset else self.turns[-1:]
+                    frame = {
+                        "session": self.info(), "loading": self.loading,
+                        "activeRequest": self.record["pending"],
+                        "starting": bool(self.active and not self.active["id"]),
+                        "stopping": bool(self.active and self.active["stopping"]),
+                        "notice": self.record["notice"],
+                        "approvals": [request["view"] for request in self.approvals.values()],
+                        "reset": reset,
+                        "turns": [turn_snapshot(turn) for turn in turns],
+                    }
+                    frame = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            yield (frame or b"") + b"\n"
+            # Coalesce token bursts while retaining the latest state for reconnect.
+            if frame:
+                with self.changed:
+                    self.changed.wait_for(lambda: self.closed, timeout=0.1)
+
+    def load(self):
+        with self.changed:
+            if self.hydrated or self.loading or self.active or self.closed:
+                return
+            self.loading = True
+            self.signal()
+        background(self._load)
+
+    def _load(self):
+        try:
+            self.connect(create=False)
+        except (VoiceError, OSError) as exc:
+            with self.changed:
+                self.record["notice"] = bounded(str(exc))
+        finally:
+            with self.changed:
+                self.loading = False
+                self.signal()
+
+    def options(self):
+        full = self.record["access"] == "full"
+        return {"cwd": self.record["root"], "model": self.record["model"], "approvalsReviewer": "user",
+                "sandbox": "danger-full-access" if full else "workspace-write",
+                "approvalPolicy": "never" if full else "on-request"}
+
+    def connect(self, create=True):
+        with self.io:
+            self.check_root()
+            with self.changed:
+                if self.closed:
+                    raise VoiceError("The Codex service is stopping.")
+                original = self.rpc
+                if original and not original.closed:
+                    return original
+                thread = self.record["thread"]
+            if original:
+                original.close()
+            rpc = CodexRpc(self.owner.command, self.record["root"], self.event, self.disconnected)
+            try:
+                rpc.initialize()
+                history = []
+                if thread:
+                    try:
+                        rpc.call("thread/resume", {**self.options(), "threadId": thread, "excludeTurns": True})
+                    except VoiceError as exc:
+                        # Codex assigns an ID before it writes the first-turn rollout.
+                        if self.record["has_history"] or str(exc) != f"no rollout found for thread id {thread}":
+                            raise
+                        thread = None
+                    if thread:
+                        page = rpc.call("thread/turns/list", {"threadId": thread, "limit": MAX_TURNS,
+                                                              "itemsView": "full", "sortDirection": "desc"})
+                        history = [turn_view(turn) for turn in reversed(page["data"])]
+                        for turn in history:
+                            if turn["status"] == "inProgress":
+                                turn["status"] = "interrupted"
+                if not thread and create:
+                    result = rpc.call("thread/start", self.options())
+                    thread = result["thread"]["id"]
+                with self.changed:
+                    if self.closed or rpc.closed:
+                        raise VoiceError("Codex disconnected before the session opened.")
+                    self.record["thread"] = thread
+                    self.record["has_history"] |= bool(history)
+                    self.save()
+                    provisional = [turn for turn in self.turns if turn["id"] == "pending"]
+                    self.turns = (history + provisional)[-MAX_TURNS:]
+                    self.hydrated = True
+                    self.rpc = rpc if thread else None
+                    self.signal()
+                if thread:
+                    return rpc
+                rpc.close()
+                return None
+            except BaseException:
+                rpc.close()
+                raise
+
+    def send(self, data):
+        ident, prompt = data.get("id"), data.get("text")
+        if not isinstance(ident, str) or not IDENT.fullmatch(ident) or not isinstance(prompt, str) \
+                or not prompt.strip() or len(prompt) > MAX_TEXT:
+            raise VoiceError(f"Enter a prompt of 1–{MAX_TEXT} characters.")
+        try:
+            prompt.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise VoiceError("The prompt contains invalid Unicode text.") from exc
+        with self.changed:
+            if ident in self.record["receipts"]:
+                return
+            if self.closed or self.active:
+                raise VoiceError("This session already has an active turn or is stopping.")
+            receipt = {"id": None, "rpc": None, "stopping": False, "interrupting": False}
+            old = self.record.copy()
+            self.record.update(pending=ident, receipts=[*old["receipts"], ident], notice="")
+            try:
+                self.save()
+            except OSError:
+                self.record = old
+                raise
+            self.active = receipt
+            display = turn_view({"id": "pending", "status": "inProgress"})
+            display["key"] = ident
+            put_item(display, "prompt", "user", "You", prompt, "completed")
+            self.turns = (self.turns + [display])[-MAX_TURNS:]
+            self.signal()
+        background(self._send, receipt, prompt)
+
+    def _send(self, receipt, prompt):
+        rpc = None
+        try:
+            rpc = self.connect()
+            current_branch = branch(self.record["root"])
+            with self.changed:
+                if self.active is not receipt:
+                    return
+                if receipt["stopping"]:
+                    self.finish("interrupted")
+                    return
+                receipt["rpc"] = rpc
+                self.record["branch"] = current_branch
+                thread = self.record["thread"]
+            result = rpc.call("turn/start", {"threadId": thread, "input": [{"type": "text", "text": prompt}],
+                                            "effort": self.record["effort"], "summary": "concise"})
+            with self.changed:
+                if self.active is receipt:
+                    self.bind_turn(result["turn"]["id"])
+                    if result["turn"]["status"] != "inProgress":
+                        self.finish(result["turn"]["status"])
+                    else:
+                        self.interrupt_if_ready()
+        except (VoiceError, OSError) as exc:
+            # An ambiguous send must retire this transport before another turn is admitted.
+            with self.changed:
+                if self.active is not receipt:
+                    return
+                if rpc is not None and rpc is self.rpc:
+                    self.rpc = None
+                    receipt["rpc"] = None
+                    self.approvals.clear()
+                    self.signal()
+            try:
+                if rpc:
+                    rpc.close()
+            finally:
+                with self.changed:
+                    if self.active is receipt:
+                        self.finish("failed", str(exc))
+
+    def bind_turn(self, ident):
+        self.active["id"] = ident
+        self.turns[-1]["id"] = ident
+        self.signal()
+
+    def finish(self, status, notice=""):
+        self.turns[-1]["status"] = status
+        if self.turns[-1]["id"] == "pending":
+            self.turns[-1]["id"] = self.record["pending"]
+        self.active = None
+        self.approvals.clear()
+        self.record.update(pending=None, notice=bounded(notice))
+        try:
+            self.save()
+        except OSError:
+            LOG.exception("Could not save terminal Codex session metadata.")
+        self.signal()
+
+    def stop(self, data):
+        with self.changed:
+            if self.active and data.get("id") == self.record["pending"]:
+                self.active["stopping"] = True
+                self.interrupt_if_ready()
+                self.signal()
+            elif self.active:
+                raise VoiceError("That turn is no longer active.")
+
+    def interrupt_if_ready(self):
+        receipt = self.active
+        if receipt["stopping"] and receipt["id"] and receipt["rpc"] and not receipt["interrupting"]:
+            receipt["interrupting"] = True
+            background(self._interrupt, receipt["rpc"], receipt)
+
+    def _interrupt(self, rpc, receipt):
+        try:
+            rpc.call("turn/interrupt", {"threadId": self.record["thread"], "turnId": receipt["id"]})
+        except VoiceError as exc:
+            with self.changed:
+                if self.active is receipt:
+                    receipt.update(stopping=False, interrupting=False)
+                    self.record["notice"] = bounded(str(exc))
+                    self.signal()
+
+    def approve(self, data):
+        ident, decision = data.get("id"), data.get("decision")
+        with self.changed:
+            request = self.approvals.get(ident) if isinstance(ident, str) else None
+            if not request or decision not in ("accept", "decline") or decision not in request["decisions"]:
+                raise VoiceError("This approval is no longer available.")
+            result = {"decision": decision}
+            if request["permissions"] is not None:
+                result = {"permissions": request["permissions"] if decision == "accept" else {}, "scope": "turn"}
+            self.rpc.write({"id": request["rpc_id"], "result": result})
+            del self.approvals[ident]
+            self.signal()
+
+    def event(self, rpc, message):
+        method, params = message["method"], message.get("params") or {}
+        with self.changed:
+            if rpc is self.rpc and method == "serverRequest/resolved":
+                for ident, request in list(self.approvals.items()):
+                    if params.get("requestId") == request["rpc_id"]:
+                        del self.approvals[ident]
+                        self.signal()
+                return
+            if (rpc is not self.rpc or not self.active or self.active["rpc"] is not rpc
+                    or params.get("threadId") != self.record["thread"]):
+                reject_unsolicited(rpc, message)
+                return
+            ident = (params.get("turn") or {}).get("id") or params.get("turnId")
+            if not self.active["id"] and method in ("turn/started", "turn/completed"):
+                self.bind_turn(ident)
+            if not ident or self.active["id"] != ident:
+                reject_unsolicited(rpc, message)
+                return
+            display = self.turns[-1]
+            if "id" in message:
+                if method in APPROVALS:
+                    self._approval(message["id"], method, params, display)
+                else:
+                    reject_unsolicited(rpc, message)
+            elif method in ("item/started", "item/completed"):
+                update_item(display, params["item"], "running" if method == "item/started" else "completed")
+            elif method in DELTAS:
+                update_delta(display, method, params)
+            elif method == "turn/diff/updated":
+                put_item(display, "turn-diff", "tool", "Turn diff", params["diff"], "running")
+            elif method == "turn/completed":
+                turn = params["turn"]
+                if "turn-diff" in display["items"]:
+                    display["items"]["turn-diff"]["status"] = turn["status"]
+                self.record["has_history"] = True
+                for item in turn.get("items", []):
+                    update_item(display, item, "completed")
+                self.finish(turn["status"], (turn.get("error") or {}).get("message", ""))
+                return
+            elif method == "turn/started":
+                self.interrupt_if_ready()
+            else:
+                return
+            self.signal()
+
+    def _approval(self, rpc_id, method, params, turn):
+        ident = uuid4().hex
+        item = turn["items"].get(params.get("itemId"), {})
+        details = [params.get("command") or item.get("title"), params.get("cwd") or params.get("grantRoot"),
+                   params.get("reason"), item.get("text") if method.startswith("item/fileChange") else None]
+        permissions = None
+        if method == PERMISSIONS:
+            permissions = params.get("permissions") or {}
+            details.append(json.dumps(permissions, ensure_ascii=False, indent=2))
+        network = params.get("networkApprovalContext") or {}
+        if network.get("host"):
+            details.append(f"Network destination: {network['host']} ({network.get('protocol', '')})")
+        allowed = params.get("availableDecisions")
+        decisions = [value for value in ("accept", "decline") if allowed is None or value in allowed]
+        text = "\n".join(filter(None, details))
+        can_inspect = (method == PERMISSIONS or method.startswith("item/fileChange") and item.get("text")
+                       or method.startswith("item/commandExecution") and (params.get("command") or network.get("host")))
+        if not can_inspect or len(text) > MAX_TEXT:
+            decisions = [value for value in decisions if value != "accept"]
+            text = "Full approval details are unavailable.\n" + text
+        if not decisions:
+            reject_unsolicited(self.rpc, {"id": rpc_id})
+            return
+        self.approvals[ident] = {"rpc_id": rpc_id, "decisions": decisions, "permissions": permissions,
+                                 "view": {"id": ident, "title": APPROVALS[method], "decisions": decisions,
+                                          "text": bounded(text)}}
+
+    def disconnected(self, rpc):
+        with self.changed:
+            if rpc is self.rpc and self.active and self.active["rpc"] is rpc:
+                self.finish("interrupted", "Codex disconnected during a turn. Check the conversation before sending again.")
+
+    def close(self):
+        with self.changed:
+            self.closed = True
+            if self.active:
+                self.finish("interrupted", "The Codex service stopped during a turn.")
+            self.signal()
+        with self.io:
+            rpc = self.rpc
+            if rpc:
+                rpc.close()

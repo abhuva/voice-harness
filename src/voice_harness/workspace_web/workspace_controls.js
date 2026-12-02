@@ -21,9 +21,10 @@ export function workspaceControls(workspace, specs, groups) {
   const sections = { sst: "voice", tts: "voice", cloning: "voice",
     sessions: "chat", dbMeters: "chat", profile: "chat", soundControl: "chat",
     localModel: "chat", cloudModel: "chat", hermesChat: "hermes", hermesSettings: "hermes",
-    monitorSettings: "ui", colorThemes: "ui" };
+    monitorSettings: "ui", colorThemes: "ui", codex: "codex" };
   function openPanel(id) {
-    const open = groups.windows().find(view => view.type === id);
+    const multiple = specs[id].singleton === false;
+    const open = multiple ? null : groups.windows().find(view => view.type === id);
     if (open) {
       open.focus(true);
       return;
@@ -31,11 +32,12 @@ export function workspaceControls(workspace, specs, groups) {
     const details = ["diagnostics", "routing", "settings"].includes(id) &&
       workspace.views().some(info => info.type !== GROUP_TYPE &&
         info.panelId === "details-group" && info.placement !== "hidden");
-    const view = workspace.open(id, { id, placement: details ? { into: "details-group" } : "side" });
+    const view = workspace.open(id, { ...(multiple ? {} : { id }),
+      placement: details ? { into: "details-group" } : "side" });
     if (view) workspace.navigation.frame(view.panelId);
   }
   for (const [id, spec] of Object.entries(specs)) {
-    const launch = button(spec.title, () => openPanel(id), "launcher");
+    const launch = button(spec.launcherTitle ?? spec.title, () => openPanel(id), "launcher");
     const icon = element("span", "launcher-icon", spec.icon);
     icon.setAttribute("aria-hidden", "true");
     launch.prepend(icon);

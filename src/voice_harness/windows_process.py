@@ -147,7 +147,7 @@ def launch_in_job(job, command, *, stdin, stdout, stderr, env=None, cwd=None):
         return WindowsProcess(_winapi, info, command)
 
 
-def windows_owns_listener(port, pids):
+def windows_listener_pids(port):
     get_table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
                           wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
@@ -161,8 +161,12 @@ def windows_owns_listener(port, pids):
             count = wintypes.DWORD.from_buffer(table).value
             rows = ((wintypes.DWORD * 6) * count).from_buffer(table, ctypes.sizeof(wintypes.DWORD))
             local = int.from_bytes(inet_aton("127.0.0.1"), sys.byteorder)
-            owners = {row[5] for row in rows if row[1] in (0, local) and ntohs(row[2] & 0xffff) == port}
-            return bool(owners) and owners.issubset(pids)
+            return {row[5] for row in rows if row[1] in (0, local) and ntohs(row[2] & 0xffff) == port}
         if result != 122:  # ERROR_INSUFFICIENT_BUFFER
             break
-    return False
+    return None
+
+
+def windows_owns_listener(port, pids):
+    owners = windows_listener_pids(port)
+    return bool(owners) and owners.issubset(pids)

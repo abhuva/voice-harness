@@ -1,0 +1,23 @@
+.codex-panel { height: 100%; }
+.codex-setup, .codex-chat { display: grid; gap: .55rem; }
+.codex-setup { align-content: start; max-width: 32rem; margin-inline: auto; }
+.codex-chat { grid-template-rows: auto auto auto minmax(7rem, 1fr) auto auto auto auto; height: 100%; }
+.codex-setup[hidden], .codex-chat[hidden], .codex-panel .field[hidden] { display: none; }
+.codex-panel p { margin: 0; }
+.codex-location, .codex-meta { overflow-wrap: anywhere; }
+.codex-location { font-size: .9rem; font-weight: 650; }
+.codex-transcript { min-width: 0; overflow: auto; padding: .3rem; }
+.codex-turn + .codex-turn { margin-top: .8rem; }
+.codex-turn-items { display: grid; gap: .35rem; }
+.codex-message { max-width: 92%; padding: .55rem .75rem; border-radius: .65rem; background: var(--raised); }
+.codex-user { justify-self: end; border: 1px solid var(--mint); }
+.codex-assistant { justify-self: start; border: 1px solid var(--line); }
+.codex-activity, .codex-approval { border: 1px solid var(--line); border-radius: .4rem; padding: .35rem .55rem; }
+.codex-activity summary { cursor: pointer; overflow-wrap: anywhere; }
+.codex-activity, .codex-activity pre, .codex-approval pre { font-size: .8rem; }
+.codex-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.codex-approvals { display: grid; gap: .35rem; max-height: 10rem; overflow: auto; }
+.codex-approval { border-color: var(--mint); }
+.codex-approval button + button { margin-left: .35rem; }
+.codex-panel textarea { min-height: 3.5rem; resize: vertical; }
+.codex-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }

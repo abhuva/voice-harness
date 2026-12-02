@@ -9,24 +9,24 @@ reviewed: 2026-11-30
 
 ## Context
 
-Marc requested a separate desktop tab for interacting with and monitoring
-Hermes as a replaceable module. The first workflow is a manually submitted
-chat turn.
+Marc requested a replaceable Hermes interface with live run activity and
+explicit submission of chat turns.
 
 ## Decision
 
-The desktop uses a loopback Hermes Runs API adapter. The host owns the chat
+We put a loopback Hermes Runs API adapter in the voice host. The host owns the chat
 transcript and admits one run at a time on explicit Send. It records a local
 claim before submitting and saves the Hermes run ID when admitted. It reads
 progress from the event stream, uses run status for the terminal outcome,
-and forwards explicit cancellation. Closing the client detaches monitoring
-and leaves a receipt available for operator recovery.
+and forwards explicit cancellation. Monitor displays run state and sends
+commands through the host's operator contract. Closing Monitor leaves the
+run with its owner and the receipt available for recovery.
 
 The API origin is operator-configured. The Windows launcher uses a dedicated
 local profile and a generated gateway key scoped to the default origin.
 Separately configured gateways use `HERMES_API_KEY` in the host's local
 environment file. The Hermes profile owns model and tool configuration. The
-desktop sends only the Hermes chat's bounded context. It renders replies and
+adapter sends the Hermes chat's bounded context. Monitor renders replies and
 activity as plain text.
 
 ## Consequences

@@ -7,7 +7,7 @@ reviewed: 2026-11-27
 
 # ADR-012 Phone audio over a private connection
 
-[ADR-025](025-phone-serve-identity.md) replaced the pairing PIN described below.
+[ADR-025](025-phone-serve-identity.md) superseded the original per-launch pairing PIN.
 See the [operator guide](../operations.md#phone-calls) for the current gateway
 setup and playback controls, and [ADR-029](029-standalone-monitor.md) for the
 settings boundary.
@@ -21,11 +21,10 @@ separates microphone capture, recognition, delivery and playback.
 ## Decision
 
 We added an opt-in browser client behind a loopback server suitable for
-Tailscale Serve. The page starts a call explicitly and pairs using a
-per-launch numeric PIN with rate-limited attempts. The operator can replace
-the PIN in the desktop Phone tab. Each connection uses the desktop's foreground slot, saved
-settings, model leases and durable delivery guard. Provider credentials stay
-on the laptop. Disconnect cancels the matching call.
+Tailscale Serve. The page starts a call explicitly. Each connection uses the
+host's foreground slot, saved settings, model leases, and durable delivery
+guard. Provider credentials stay on the laptop. Disconnect cancels the
+matching call.
 
 Push-to-talk sends microphone PCM over a WebSocket only while held and uses
 release to finish capture. The same connection streams synthesized PCM to
@@ -34,8 +33,8 @@ pause-based capture and interruption rules. Echo cancellation takes place in
 the phone browser. The HTTPS proxy carries control traffic and the phone
 initiates WebRTC connectivity checks to the laptop's offered address.
 
-The desktop Phone tab also lets the operator save the Windows default audio
-output as the reply destination for new phone calls. Phone input and control
+The operator can route replies to the Windows default audio output. Phone
+input and control
 remain connected. With audible Windows playback, hands-free capture waits
 through replies because the playback bypasses the phone's echo canceller.
 

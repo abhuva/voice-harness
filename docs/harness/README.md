@@ -4,7 +4,7 @@ description: Design and responsibility boundaries for the local harness and its 
 kind: design
 scope: harness
 status: target
-reviewed: 2026-11-25
+reviewed: 2026-12-02
 ---
 
 # Harness design
@@ -34,11 +34,11 @@ workflow step to take, and the harness enforces the authority it requires.
 A recommendation can guide the current discussion. A lasting behavior change
 needs an explicit activation decision, provenance, and a way to reverse it.
 
-The operator opens one [Trellis workspace](../adr/030-trellis-workspace.md).
-Its views can present the same runtime state at full, compact, and icon
-sizes. Closing or rearranging the views leaves work with its headless owner.
-The desktop call target includes reconnecting to an active call after every
-operator window closes.
+Monitor presents a Trellis workspace. Its views can present the same runtime
+state at full, compact, and icon sizes. Closing or rearranging views leaves
+work with its headless owner. Reopening Monitor reconnects to an active
+voice call. Codex panels reconnect to sessions through the service on the
+selected machine. [Trellis decision](../adr/030-trellis-workspace.md) · [Codex runtime](../codex-runtime.md)
 
 ## Voice as the first workflow
 
