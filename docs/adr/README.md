@@ -45,3 +45,6 @@ reviewed: 2026-12-02
 | [ADR-036 Save workspace layouts explicitly](036-explicit-workspace-saves.md) | Accepted |
 | [ADR-037 Run Codex sessions on the selected machine](037-headless-codex-sessions.md) | Accepted |
 | [ADR-038 Browse local files through Monitor](038-local-workspace-file-explorer.md) | Accepted |
+| [ADR-039 Discover local folders in the background](039-background-explorer-discovery.md) | Accepted |
+| [ADR-040 Autosave edits to local text files](040-workspace-text-editors.md) | Accepted |
+| [ADR-041 Shared Monitor sidebar with explicit saves](041-shared-monitor-navigation.md) | Accepted |

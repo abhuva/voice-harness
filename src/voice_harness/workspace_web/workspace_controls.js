@@ -10,19 +10,14 @@ function button(text, activate, className = "") {
 
 export function workspaceControls(workspace, specs, groups) {
   const byId = id => document.getElementById(id);
-  const sidebar = byId("workspace-sidebar");
-  const sidebarToggle = byId("workspace-sidebar-toggle");
   const jump = byId("group-jump");
   const editor = byId("group-editor");
   const groupName = byId("group-name");
   const feedback = byId("group-feedback");
   const overview = byId("workspace-overview");
   const overviewContents = byId("overview-contents");
-  const sections = { sst: "voice", tts: "voice", cloning: "voice",
-    sessions: "chat", dbMeters: "chat", profile: "chat", soundControl: "chat",
-    localModel: "chat", cloudModel: "chat", hermesChat: "hermes", hermesSettings: "hermes",
-    monitorSettings: "ui", colorThemes: "ui", codex: "codex" };
   function openPanel(id) {
+    if (!Object.hasOwn(specs, id)) return;
     const multiple = specs[id].singleton === false;
     const open = multiple ? null : groups.windows().find(view => view.type === id);
     if (open) {
@@ -36,14 +31,6 @@ export function workspaceControls(workspace, specs, groups) {
       placement: details ? { into: "details-group" } : "side" });
     if (view) workspace.navigation.frame(view.panelId);
   }
-  for (const [id, spec] of Object.entries(specs)) {
-    const launch = button(spec.launcherTitle ?? spec.title, () => openPanel(id), "launcher");
-    const icon = element("span", "launcher-icon", spec.icon);
-    icon.setAttribute("aria-hidden", "true");
-    launch.prepend(icon);
-    byId(sections[id] ? sections[id] + "-launchers" : "launchers").append(launch);
-  }
-
   function refreshGroups() {
     const current = new Map(groups.groups().map(group => [group.id, group.title]));
     choiceList(jump, [["", "Jump to group"], ...current], "");
@@ -131,12 +118,5 @@ export function workspaceControls(workspace, specs, groups) {
     overview.showModal();
   });
   byId("reset").addEventListener("click", () => workspace.reset());
-  sidebarToggle.addEventListener("click", () => {
-    const opening = sidebar.hidden;
-    sidebar.hidden = !opening;
-    sidebarToggle.setAttribute("aria-expanded", String(opening));
-    sidebarToggle.title = opening ? "Hide workspace sidebar" : "Show workspace sidebar";
-  });
-  sidebarToggle.disabled = false;
   return openPanel;
 }

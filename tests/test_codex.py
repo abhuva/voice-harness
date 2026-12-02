@@ -515,9 +515,10 @@ class CodexTests(unittest.TestCase):
                     self.fail(f"{source}\n{contents}")
                 QTest.qWait(20)
 
-        wait_for("!!document.querySelector('#codex-launchers button')", 10)
-        javascript("document.querySelector('#workspace-sidebar-toggle').click();"
-                   "document.querySelector('#codex-launchers button').click()")
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false", 10)
+        javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        wait_for("!!document.querySelector('[data-navigation-group=codex] button')", 10)
+        javascript("document.querySelector('[data-navigation-group=codex] button').click()")
         wait_for("!!document.querySelector('.codex-setup button.primary:enabled')")
         ensure_start.assert_called_once_with()
         badge = "document.querySelector('[data-type=codex] [data-trellis-part=tab-badge]')"

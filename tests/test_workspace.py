@@ -106,7 +106,7 @@ class WorkspaceTests(unittest.TestCase):
                 QTest.qWait(10)
             return future.result(timeout=.1)
 
-    def test_file_explorer_lists_one_folder_under_the_selected_root(self):
+    def test_file_explorer_discovers_one_folder_under_the_selected_root(self):
         project = self.root / "project"
         project.mkdir()
         (project / "nested").mkdir()
@@ -116,15 +116,94 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/explorer", auth=False)[0], 403)
         code, root = self.request("GET", "/api/explorer")
         self.assertEqual(code, 200)
-        self.assertIn("project", root["folders"])
-        entry = {"root": root["root"], "path": ["project"]}
+        self.assertEqual(root["tree"]["path"], [])
+        entry = {"root": root["root"], "action": "select", "path": ["project"]}
         self.assertEqual(self.request("PUT", "/api/explorer", entry, auth=False)[0], 403)
-        self.assertEqual(self.request("PUT", "/api/explorer", entry),
-                         (200, {"folders": ["nested"], "files": ["alpha.txt", "Zebra.txt"]}))
-        for path in ([".."], [str(project)], ["project/nested"], ["project", "missing"]):
+        code, result = self.request("PUT", "/api/explorer", entry)
+        self.assertEqual(code, 200)
+        self.assertEqual(result["path"], ["project"])
+        self.assertTrue(result["checking"])
+        while result["checking"]:
+            code, result = self.request("PUT", "/api/explorer", {
+                "action": "wait", "revision": result["revision"],
+            })
+            self.assertEqual(code, 200)
+        self.assertEqual(result["files"], ["alpha.txt", "Zebra.txt"])
+        for path in ([".."], [str(project)], ["project/nested"]):
             self.assertEqual(self.request("PUT", "/api/explorer", {**entry, "path": path})[0], 409)
+        with self.assertRaises(VoiceError):
+            self.server.explorer.file({"root": root["root"], "path": ["project", "missing"]})
         self.server.explorer.select_root(project)
         self.assertEqual(self.request("PUT", "/api/explorer", entry)[0], 409)
+
+    def test_file_editor_saves_within_its_opened_root_and_detects_conflicts(self):
+        project = self.root / "project"
+        project.mkdir()
+        note = project / "note.md"
+        note.write_bytes(b"\xef\xbb\xbf# First\r\n")
+        (project / "other.pdf").touch()
+        self.server.explorer.select_root(project)
+        root = self.server.explorer.selection[0]
+        open_note = {"action": "open", "entry": {"root": root, "path": ["note.md"]}}
+        self.assertEqual(self.request("PUT", "/api/editor", open_note, auth=False)[0], 403)
+        for path in (["..", "note.md"], ["other.pdf"]):
+            entry = {"root": root, "path": path}
+            self.assertEqual(self.request("PUT", "/api/editor", {"action": "open", "entry": entry})[0], 409)
+        status, opened = self.request("PUT", "/api/editor", open_note)
+        self.assertEqual(status, 200)
+        self.assertEqual((opened["kind"], opened["text"]), ("markdown", "# First\n"))
+        self.server.explorer.select_root(self.root)
+        self.assertEqual(self.request("PUT", "/api/editor", open_note)[0], 409)
+        save = {"action": "save", "document": opened["document"], "revision": opened["revision"],
+                "text": "# Second\n"}
+        status, saved = self.request("PUT", "/api/editor", save)
+        self.assertEqual(status, 200)
+        self.assertEqual(note.read_bytes(), b"\xef\xbb\xbf# Second\r\n")
+        self.assertEqual(self.request("PUT", "/api/editor", save), (200, saved))
+        note.write_bytes(b"External edit\n")
+        status, conflict = self.request("PUT", "/api/editor", {**save, "revision": saved["revision"], "text": "Draft"})
+        self.assertEqual((status, conflict["code"]), (409, "file-changed"))
+        self.assertEqual(note.read_bytes(), b"External edit\n")
+
+    def test_file_editor_resolves_relative_links_and_returns_viewer_routes(self):
+        project = self.root / "project"
+        nested = project / "nested"
+        nested.mkdir(parents=True)
+        (nested / "start.md").write_text("# Start", encoding="utf-8")
+        (project / "guide note.md").write_text("# Target", encoding="utf-8")
+        (project / "notes.txt").write_text("Notes", encoding="utf-8")
+        (project / "report.pdf").touch()
+        (self.root / "outside.txt").touch()
+        self.server.explorer.select_root(project)
+        root = self.server.explorer.selection[0]
+        code, source = self.request("PUT", "/api/editor", {
+            "action": "open", "entry": {"root": root, "path": ["nested", "start.md"]},
+        })
+        self.assertEqual(code, 200)
+        direct = self.request("PUT", "/api/editor", {
+            "action": "open", "entry": {"root": root, "path": ["guide note.md"]},
+        })[1]
+        self.server.explorer.select_root(nested)
+
+        def follow(destination):
+            return self.request("PUT", "/api/editor", {
+                "action": "follow", "document": source["document"], "destination": destination,
+            })
+
+        code, note = follow("../guide%20note.md#target")
+        self.assertEqual(code, 200)
+        self.assertEqual(note, {**direct, "route": "editor", "fragment": "target"})
+        self.assertEqual(follow("../notes.txt")[1]["text"], "Notes")
+        self.assertEqual(follow("#start"), (200, {"route": "anchor", "fragment": "start"}))
+        self.assertEqual(follow("https://example.test/read#top"),
+                         (200, {"route": "web", "url": "https://example.test/read#top"}))
+        code, pdf = follow("../report.pdf")
+        self.assertEqual(code, 200)
+        self.assertEqual((pdf["route"], pdf["extension"], pdf["name"]), ("document", ".pdf", "report.pdf"))
+        self.assertEqual(self.request("PUT", "/api/editor", {"action": "read", "document": pdf["document"]})[0], 409)
+        for target in ("../../outside.txt", "../%2e%2e/outside.txt", "/notes.txt", "../missing.txt",
+                       "file:///C:/test.md", "//example.test/note.md", "javascript:alert(1)"):
+            self.assertEqual(follow(target)[0], 409, target)
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_file_explorer_navigates_stacked_panes_and_opens_local_files(self):
@@ -133,7 +212,8 @@ class WorkspaceTests(unittest.TestCase):
         project = self.root / "Project"
         project.mkdir()
         (project / "Nested").mkdir()
-        (project / "draft + 50%.txt").touch()
+        (project / "draft + 50%.pdf").touch()
+        (project / "README").touch()
         chosen = Path(self.enterContext(TemporaryDirectory()))
         (chosen / "chosen.txt").touch()
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
@@ -155,16 +235,36 @@ class WorkspaceTests(unittest.TestCase):
                 QTest.qWait(20)
 
         wait_for("[...document.querySelectorAll('.explorer-tree button')].some(button => button.textContent === 'Project')")
+        wait_for("""[...document.querySelectorAll('.explorer-folder')].some(row =>
+            row.querySelector('.explorer-name').textContent === 'Project' &&
+            row.querySelector('.explorer-count').textContent === '2' &&
+            !row.querySelector('.explorer-count').hidden &&
+            row.querySelector('.explorer-name').getAttribute('aria-current') === 'false')""")
         self.assertTrue(javascript("""(() => {
             const [folders, files] = document.querySelectorAll('.explorer-pane');
             return folders.getBoundingClientRect().bottom < files.getBoundingClientRect().top;
         })()"""))
         javascript("[...document.querySelectorAll('.explorer-tree .explorer-name')]"
                    ".find(button => button.textContent === 'Project').click()")
-        wait_for("document.querySelector('.explorer-files button')?.textContent === 'draft + 50%.txt'")
-        self.assertNotIn("draft + 50%.txt", javascript("document.querySelector('.explorer-tree').textContent"))
+        wait_for("document.querySelector('.explorer-files button')?.title === 'draft + 50%.pdf'")
+        self.assertTrue(javascript("""(() => {
+            const file = document.querySelector('.explorer-file');
+            const folder = document.querySelector('.explorer-name[aria-current=true]').parentElement;
+            return document.querySelector('.explorer-location').textContent === 'Project'
+                && folder.querySelector('.explorer-count').textContent === '2'
+                && !!folder.querySelector('.explorer-icon-folder')
+                && !!file.querySelector('.explorer-icon-file')
+                && file.querySelector('.explorer-name').textContent === 'draft + 50%'
+                && file.querySelector('.explorer-extension').textContent === 'PDF'
+                && document.querySelector('.explorer-file[title=README] .explorer-name').textContent === 'README'
+                && document.querySelector('.explorer-file[title=README] .explorer-extension').textContent === '';
+        })()"""))
+        javascript("document.querySelector('.explorer-file').click()")
+        self.assertTrue(javascript("document.querySelector('.explorer-file').getAttribute('aria-current') === 'true'"))
+        self.assertNotIn("draft + 50%.pdf", javascript("document.querySelector('.explorer-tree').textContent"))
         javascript("""document.querySelector('[aria-label="Toggle folders in Project"]').click()""")
         wait_for("[...document.querySelectorAll('.explorer-tree button')].some(button => button.textContent === 'Nested')")
+        wait_for("""document.querySelector('[aria-label="Toggle folders in Nested"]').dataset.children === 'leaf'""")
         browser = window.web_view.focusProxy()
 
         def point_for(selector):
@@ -177,14 +277,14 @@ class WorkspaceTests(unittest.TestCase):
         wait_for("document.querySelector('.explorer-divider').getAttribute('aria-valuenow') === '55'")
         with patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as open_url:
             point = point_for(".explorer-files button")
-            self.assertTrue(javascript(f"document.elementFromPoint({point.x()}, {point.y()})?.matches('.explorer-files button')"))
+            self.assertTrue(javascript(f"!!document.elementFromPoint({point.x()}, {point.y()})?.closest('.explorer-files button')"))
             javascript("document.querySelector('.explorer-files button').focus()")
             QTest.keyClick(browser, Qt.Key.Key_Return)
             deadline = monotonic() + 3
             while not open_url.called and monotonic() < deadline:
                 QTest.qWait(20)
             self.assertEqual(open_url.call_count, 1, javascript("document.querySelector('.explorer-toolbar p').textContent"))
-            expected = QUrl.fromLocalFile(str((project / "draft + 50%.txt").resolve()))
+            expected = QUrl.fromLocalFile(str((project / "draft + 50%.pdf").resolve()))
             open_url.assert_called_with(expected)
             open_url.reset_mock()
             # Deliver the DOM double-click during a trusted click in offscreen Qt.
@@ -199,7 +299,145 @@ class WorkspaceTests(unittest.TestCase):
             open_url.assert_called_once_with(expected)
         with patch("PyQt6.QtWidgets.QFileDialog.getExistingDirectory", return_value=str(chosen)):
             QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=point_for(".explorer-toolbar button"))
-            wait_for("document.querySelector('.explorer-files button')?.textContent === 'chosen.txt'")
+            wait_for("document.querySelector('.explorer-files button')?.title === 'chosen.txt'")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_file_editors_preview_autosave_and_flush_on_close(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        note = self.root / "note.md"
+        note.write_text("# Original\n", encoding="utf-8")
+        plain = self.root / "plain.txt"
+        plain.write_text("Plain text", encoding="utf-8")
+        (self.root / "linked note.md").write_text("# Target\n", encoding="utf-8")
+        (self.root / "report.pdf").touch()
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "browser", "views": ["explorer"], "selected": "explorer"},
+                  "views": {"explorer": {"type": "fileExplorer"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        def edit(selector, value):
+            return javascript(f"""(() => {{
+                const editor = document.querySelector({json.dumps(selector)});
+                editor.value = {json.dumps(value)};
+                editor.dispatchEvent(new Event('input'));
+                return editor.parentElement.querySelector('.file-editor-status').textContent;
+            }})()""")
+
+        wait_for("""!!document.querySelector('.explorer-file[title="note.md"]')""")
+        javascript("""document.querySelector('.explorer-file[title="note.md"]').click()""")
+        note_editor = '.file-editor-source[aria-label="Edit note.md"]'
+        wait_for(f"document.querySelector({json.dumps(note_editor)})?.value === '# Original\\n'")
+        content = (
+            '---\ntitle: Fixture\nnote: <img src="metadata">\n---\n'
+            '# Updated\n\n**bold** and <img src="x">\n\n'
+            '| Name | Amount | Status |\n| :--- | ---: | :---: |\n'
+            '| `left\\|right` | 12 | **Ready** |\n\n'
+            '## After the table\n'
+        )
+        self.assertEqual(edit(note_editor, content), "Unsaved changes")
+        wait_for("document.querySelector('.file-editor-status').textContent === 'Saved'")
+        self.assertEqual(note.read_text(encoding="utf-8"), content)
+        mode = '.file-editor-modes button[aria-label="Rendered preview"]'
+        metadata = '.file-editor-modes button[aria-label="Show frontmatter"]'
+        javascript(f"document.querySelector({json.dumps(mode)}).click()")
+        self.assertTrue(javascript("""(() => {
+            const preview = document.querySelector('.file-editor-preview');
+            const table = preview.querySelector('table');
+            return !preview.hidden && preview.querySelector('h1').textContent === 'Updated'
+                && preview.querySelector('strong').textContent === 'bold'
+                && preview.textContent.includes('<img src="x">') && !preview.querySelector('img')
+                && !preview.innerText.includes('title: Fixture')
+                && table.querySelector('thead th').textContent === 'Name'
+                && table.querySelector('tbody code').textContent === 'left|right'
+                && table.querySelector('tbody strong').textContent === 'Ready'
+                && getComputedStyle(table.querySelectorAll('tbody td')[1]).textAlign === 'right'
+                && getComputedStyle(table.querySelectorAll('tbody td')[2]).textAlign === 'center'
+                && preview.querySelector('h2').textContent === 'After the table';
+        })()"""))
+        self.assertEqual(javascript(f"document.querySelector({json.dumps(mode)}).getAttribute('aria-pressed')"), "true")
+        javascript(f"document.querySelector({json.dumps(metadata)}).click()")
+        self.assertTrue(javascript("""(() => {
+            const frontmatter = document.querySelector('.file-editor-frontmatter');
+            return !frontmatter.hidden && frontmatter.innerText.includes('title: Fixture')
+                && frontmatter.innerText.includes('<img src="metadata">') && !frontmatter.querySelector('img');
+        })()"""))
+        javascript(f"document.querySelector({json.dumps(metadata)}).click()")
+        self.assertTrue(javascript("document.querySelector('.file-editor-frontmatter').hidden"))
+        javascript(f"document.querySelector({json.dumps(mode)}).click()")
+        self.assertEqual(javascript(f"document.querySelector({json.dumps(note_editor)}).value"), content)
+
+        external = (
+            '---\n# External edit\n---\n\n'
+            '[Jump](#external-edit) [**Linked note**](<linked note.md#target>) '
+            '[Plain](plain.txt) [Report](report.pdf) <https://example.test/>\n\n'
+            '`[Literal](plain.txt)`\n'
+        )
+        note.write_text(external, encoding="utf-8")
+        self.assertEqual(edit(note_editor, "# Keep my draft\n"), "Unsaved changes")
+        wait_for("document.querySelector('.file-editor-status').textContent.includes('changed on disk')")
+        self.assertEqual(note.read_text(encoding="utf-8"), external)
+        self.assertEqual(javascript(f"document.querySelector({json.dumps(note_editor)}).value"), "# Keep my draft\n")
+        javascript("""window.confirm = () => true;
+            [...document.querySelectorAll('.file-editor-toolbar button')]
+                .find(button => button.textContent === 'Reload from disk').click()""")
+        wait_for(f"document.querySelector({json.dumps(note_editor)})?.value === {json.dumps(external)}")
+        javascript(f"document.querySelector({json.dumps(mode)}).click()")
+        self.assertTrue(javascript(f"""document.querySelector({json.dumps(metadata)}).disabled
+            && document.querySelector('.file-editor-preview h1').textContent === 'External edit'
+            && document.querySelectorAll('.file-editor-preview hr').length === 2"""))
+        self.assertTrue(javascript("""(() => {
+            const links = [...document.querySelectorAll('.file-editor-preview a[role=link]')];
+            return links.length === 5 && links.every(link => !link.hasAttribute('href'))
+                && links[1].querySelector('strong').textContent === 'Linked note';
+        })()"""))
+
+        def click_link(name):
+            javascript(f"""[...document.querySelectorAll('.file-editor-preview a[role=link]')]
+                .find(link => link.textContent === {json.dumps(name)}).click()""")
+
+        click_link("Report")
+        wait_for("document.querySelector('.file-editor-link-status').textContent.includes('report.pdf')")
+        click_link("https://example.test/")
+        wait_for("document.querySelector('.file-editor-link-status').textContent.includes('A web viewer')")
+        click_link("Jump")
+        wait_for("document.activeElement?.textContent === 'External edit'")
+        click_link("Linked note")
+        wait_for("""document.querySelector('[aria-label="Rendered linked note.md"] h1')?.textContent === 'Target'""")
+        click_link("Linked note")
+        wait_for("document.activeElement?.textContent === 'Target'")
+        self.assertEqual(javascript("""document.querySelectorAll('[aria-label="Rendered linked note.md"]').length"""), 1)
+
+        javascript("document.querySelector('#save-current-workspace').click()")
+        wait_for("document.querySelector('#workspace-save-status').textContent === 'Workspace saved.'")
+        saved = self.request("GET", "/api/workspaces")[1]["layout"]
+        self.assertEqual({view["type"] for view in saved["views"].values()}, {"fileExplorer"})
+
+        click_link("Plain")
+        plain_editor = '.file-editor-source[aria-label="Edit plain.txt"]'
+        wait_for(f"document.querySelector({json.dumps(plain_editor)})?.value === 'Plain text'")
+        self.assertTrue(javascript(f"""document.querySelector({json.dumps(plain_editor)})
+            .parentElement.querySelector('.file-editor-modes').hidden"""))
+        self.assertEqual(edit(plain_editor, "Last keystrokes\n"), "Unsaved changes")
+        window.close()
+        deadline = monotonic() + 8
+        while window.isVisible():
+            self.assertLess(monotonic(), deadline, "Monitor did not finish saving before close")
+            QTest.qWait(20)
+        self.assertEqual(plain.read_text(encoding="utf-8"), "Last keystrokes\n")
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_explorer_wheel_zoom_skips_icon_only_content_layout(self):
@@ -463,6 +701,53 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("PUT", endpoint, {"theme": "midnight", "colors": {}})[1]["colors"], {})
         self.assertEqual(self.monitor.commands, [])
 
+    def test_sidebar_uses_an_explicit_versioned_save_and_packaged_catalog(self):
+        endpoint = "/api/navigation"
+        self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("GET", "/api/module-catalog", auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, {}, auth=False)[0], 403)
+
+        code, catalog = self.request("GET", "/api/module-catalog")
+        self.assertEqual(code, 200)
+        panels = {panel["id"]: panel for panel in catalog}
+        self.assertEqual(len(panels), len(catalog))
+        self.assertIn("microphone", panels["dbMeters"]["tags"])
+        self.assertEqual(panels["fileEditor"]["openFrom"], "fileExplorer")
+        self.assertTrue(panels["navigation"]["fixed"])
+        self.assertTrue(panels["modules"]["fixed"])
+
+        code, initial = self.request("GET", endpoint)
+        self.assertEqual(code, 200)
+        self.assertEqual(initial["revision"], 0)
+        self.assertLessEqual({panel for group in initial["groups"] for panel in group["panels"]},
+                             {panel["id"] for panel in catalog if not (panel.get("fixed") or panel.get("openFrom"))})
+        self.assertFalse(self.server.navigation.path.exists())
+
+        group = {"id": "focus", "name": "My tools", "panels": ["dbMeters", "sessions"]}
+        for invalid in (
+            {**group, "panels": ["notInstalled"]},
+            {**group, "panels": ["modules"]},
+            {**group, "panels": ["fileEditor"]},
+            {**group, "panels": ["sessions", "sessions"]},
+            {**group, "name": "  "},
+        ):
+            self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "groups": [invalid]})[0], 409)
+        self.assertFalse(self.server.navigation.path.exists())
+
+        draft = {"revision": 0, "groups": [group]}
+        saved = {"revision": 1, "groups": [group]}
+        self.assertEqual(self.request("PUT", endpoint, draft), (200, saved))
+        self.assertEqual(self.request("PUT", endpoint, draft), (200, saved))
+        code, conflict = self.request("PUT", endpoint, {"revision": 0, "groups": []})
+        self.assertEqual((code, conflict["code"]), (409, "navigation-changed"))
+        self.assertEqual(self.request("GET", endpoint), (200, saved))
+        self.assertIsNone(self.request("GET", "/api/layout")[1]["layout"])
+        self.server = self.launch()
+        self.assertEqual(self.request("GET", endpoint), (200, saved))
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 1, "groups": []}),
+                         (200, {"revision": 2, "groups": []}))
+        self.assertEqual(self.monitor.commands, [])
+
     def test_theme_migrates_once_and_stays_independent_of_named_layouts(self):
         layout = {"schema": 1, "version": 1}
         self.server.layouts.path.parent.mkdir()
@@ -599,10 +884,12 @@ class WorkspaceTests(unittest.TestCase):
                 QTest.qWait(20)
 
         def open_panel(name):
+            if javascript("document.querySelector('#workspace-sidebar').hidden"):
+                javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+            wait_for("document.querySelector('#sidebar-navigation-status').hidden")
             return javascript(
                 f"(() => {{ const name = {json.dumps(name)};"
                 "const sidebar = document.querySelector('#workspace-sidebar');"
-                "if (sidebar.hidden) document.querySelector('#workspace-sidebar-toggle').click();"
                 "const button = Array.from(sidebar.querySelectorAll('.launcher'))"
                 ".find(item => item.lastChild.textContent === name); button.click();"
                 "return Array.from(document.querySelectorAll('[data-trellis-part=tab-title]'))"
@@ -623,7 +910,15 @@ class WorkspaceTests(unittest.TestCase):
             toggle.click();
             if (sidebar.hidden || toggle.getAttribute('aria-expanded') !== 'true'
                 || workspace.clientWidth >= width || sidebar.clientHeight !== workspace.clientHeight) return false;
-            const voice = sidebar.querySelector('#voice-launchers').closest('details');
+            return true;
+        })()"""))
+        wait_for("!!document.querySelector('[data-navigation-group=voice]')")
+        self.assertTrue(javascript("""(() => {
+            const toggle = document.querySelector('#workspace-sidebar-toggle');
+            const sidebar = document.querySelector('#workspace-sidebar');
+            const workspace = document.querySelector('#workspace');
+            const width = workspace.clientWidth + sidebar.offsetWidth;
+            const voice = sidebar.querySelector('[data-navigation-group=voice]');
             voice.querySelector('summary').click();
             if (voice.open) return false;
             toggle.click();
@@ -672,7 +967,7 @@ class WorkspaceTests(unittest.TestCase):
         self.monitor.snapshot = snapshot
         wait_for("document.querySelector('#connection').dataset.state === 'online'"
                  " && document.querySelector('#host-control-error').hidden")
-        self.assertEqual(javascript("Array.from(document.querySelectorAll('#voice-launchers button'), "
+        self.assertEqual(javascript("Array.from(document.querySelectorAll('[data-navigation-group=voice] button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
@@ -814,6 +1109,149 @@ class WorkspaceTests(unittest.TestCase):
 
         window.close()
         self.assertTrue(self.monitor.active)
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_sidebar_reads_on_open_and_applies_only_explicit_navigation_saves(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        endpoint = "/api/navigation"
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "groups": [
+            {"id": "calls", "name": "Calls", "panels": ["sessions", "dbMeters"]},
+            {"id": "watch", "name": "Watch", "panels": ["nodes"]},
+        ]})[0], 200)
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "log-room", "views": ["log"], "selected": "log"},
+                  "views": {"log": {"type": "log"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {
+            "revision": 0, "name": "Logs", "layout": layout,
+        })[0], 200)
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 1, "select": "Default"})[0], 200)
+        reads = self.enterContext(patch.object(self.server.navigation, "read", wraps=self.server.navigation.read))
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+
+        def javascript(source):
+            return run_javascript(page, source)
+
+        def wait_for(source):
+            deadline = monotonic() + 5
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        self.assertEqual(reads.call_count, 0)
+        javascript("""window.navigationRequests = [];
+            const fetchOriginal = window.fetch;
+            window.fetch = (...args) => {
+                if (['/api/navigation', '/api/module-catalog'].includes(args[0]))
+                    navigationRequests.push(args[0] + ' ' + (args[1]?.method ?? 'GET'));
+                return fetchOriginal(...args);
+            };
+            window.navClick = label =>
+                [...document.querySelectorAll('.navigation-panel button')]
+                    .find(button => (button.getAttribute('aria-label') ?? button.textContent) === label).click();
+            window.navDrag = (from, to, after) => {
+                const dataTransfer = new DataTransfer();
+                const bounds = to.getBoundingClientRect();
+                from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+                for (const type of ['dragover', 'drop'])
+                    to.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer,
+                        clientY: after ? bounds.bottom - 1 : bounds.top + 1 }));
+            };
+            document.querySelector('#workspace-sidebar-toggle').click();""")
+        wait_for("document.querySelector('[data-navigation-group=calls] button')?.textContent.includes('Hannah')")
+        self.assertEqual(reads.call_count, 1)
+
+        javascript("document.querySelector('#open-modules').click()")
+        wait_for("!!document.querySelector('.module-results li')")
+        javascript("""{ const search = document.querySelector('.navigation-panel input[type=search]');
+            search.value = 'microphone';
+            search.dispatchEvent(new Event('input'));
+            const category = search.closest('.navigation-toolbar').querySelector('select');
+            category.value = 'Chat';
+            category.dispatchEvent(new Event('change')); }""")
+        self.assertEqual(javascript("[...document.querySelectorAll('.module-results h3')].map(node => node.textContent)"),
+                         ["dB Meters"])
+        self.assertEqual(reads.call_count, 1)
+        javascript("""{ const search = document.querySelector('.navigation-panel input[type=search]');
+            const category = search.closest('.navigation-toolbar').querySelector('select');
+            category.value = 'Voice';
+            category.dispatchEvent(new Event('change'));
+            search.value = 'speech-to-text';
+            search.dispatchEvent(new Event('input'));
+            navClick('Add SST to sidebar'); }""")
+        wait_for("document.querySelector('select:has(option[value=sst])')?.value === 'sst'")
+        self.assertEqual(reads.call_count, 2)
+
+        javascript("""{ window.editGroups = () => [...document.querySelectorAll('.navigation-edit-group')];
+            window.currentNavTitle = () => [...document.querySelectorAll('#navigation-groups summary')]
+                .map(node => node.textContent);
+            navClick('Add shortcut');
+            const input = document.querySelector('.navigation-fields form input');
+            input.value = 'Scratch';
+            input.form.requestSubmit(); }""")
+        wait_for("editGroups().some(group => group.firstChild.textContent === 'Scratch')")
+        javascript("""{ navClick('Delete group Scratch');
+            const calls = editGroups()[0];
+            const input = calls.querySelector('input');
+            input.value = 'Voice desk';
+            input.form.requestSubmit(); }""")
+        wait_for("editGroups()[0].firstChild.textContent === 'Voice desk'")
+        javascript("""{ const calls = editGroups()[0], watch = editGroups()[1];
+            navDrag(calls.firstChild, watch.firstChild, true); }""")
+        wait_for("editGroups()[0].firstChild.textContent === 'Watch'")
+        javascript("""{ const calls = editGroups()[1];
+            const rows = calls.querySelectorAll('.navigation-shortcut');
+            navDrag(rows[2].firstChild, rows[0], false); }""")
+        self.assertEqual(javascript("""editGroups()[1].querySelector('.navigation-shortcut > span:nth-child(2)')
+            .textContent"""), "SST")
+        javascript("""{ const [watch, calls] = editGroups();
+            navDrag(calls.querySelector('.navigation-drag-handle'), watch.firstChild, false); }""")
+        self.assertEqual(javascript("""editGroups()[0].querySelectorAll('.navigation-shortcut')[1]
+            .querySelector('span:nth-child(2)').textContent"""), "SST")
+        javascript("""{ const move = document.querySelector('select[aria-label="Move SST to group"]');
+            move.value = 'calls';
+            move.dispatchEvent(new Event('change')); }""")
+        javascript("""{ navClick('Remove Kindroid Hannah shortcut');
+            const move = document.querySelector('select[aria-label="Move dB Meters to group"]');
+            move.value = 'watch';
+            move.dispatchEvent(new Event('change')); }""")
+        self.assertEqual(javascript("currentNavTitle()"), ["Calls", "Watch"])
+        self.assertEqual(reads.call_count, 2)
+
+        with patch.object(self.server.navigation, "save", side_effect=OSError):
+            javascript("navClick('Save navigation')")
+            wait_for("document.querySelector('.navigation-panel [data-kind=error]')?.textContent.includes('save')")
+        self.assertEqual(javascript("currentNavTitle()"), ["Calls", "Watch"])
+        self.assertEqual(javascript("editGroups().map(group => group.firstChild.textContent)"), ["Watch", "Voice desk"])
+        javascript("navClick('Save navigation')")
+        wait_for("currentNavTitle().join(',') === 'Watch,Voice desk'")
+        self.assertEqual(javascript("""[...document.querySelectorAll('[data-navigation-group=watch] button')]
+            .map(button => button.lastChild.textContent)"""), ["Nodes", "dB Meters"])
+        self.assertEqual(javascript("""[...document.querySelectorAll('[data-navigation-group=calls] button')]
+            .map(button => button.lastChild.textContent)"""), ["SST"])
+        self.assertEqual(reads.call_count, 2)
+
+        javascript("""document.querySelector('#workspace-name').click();
+            [...document.querySelectorAll('#workspace-choices button')]
+                .find(button => button.textContent === 'Logs').click();""")
+        wait_for("document.querySelector('#workspace-name span').textContent === 'Logs'")
+        self.assertEqual(javascript("currentNavTitle()"), ["Watch", "Voice desk"])
+        self.assertEqual(reads.call_count, 2)
+        javascript("""const toggleNavSidebar = document.querySelector('#workspace-sidebar-toggle');
+            toggleNavSidebar.click();
+            toggleNavSidebar.click();""")
+        wait_for("document.querySelector('#sidebar-navigation-status').hidden")
+        self.assertEqual(reads.call_count, 3)
+        self.assertEqual(javascript("navigationRequests"), [
+            "/api/navigation GET", "/api/module-catalog GET", "/api/navigation GET",
+            "/api/navigation PUT", "/api/navigation PUT", "/api/navigation GET",
+        ])
+        window.close()
 
     def test_only_the_local_browser_session_can_read_or_mutate_monitor_state(self):
         self.assertEqual(self.request("GET", "/api/state", auth=False)[0], 403)

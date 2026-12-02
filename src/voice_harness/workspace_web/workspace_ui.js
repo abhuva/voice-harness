@@ -1,5 +1,5 @@
 import { button, field, status } from "./operator_forms.js";
-import { choiceList, element } from "./view.js";
+import { choiceList, element, localPanel } from "./view.js";
 import { paletteFields } from "./workspace_themes.js";
 
 export function monitorPreferences(request, loaded) {
@@ -30,21 +30,6 @@ export function monitorPreferences(request, loaded) {
         pending = false;
         changed();
       }
-    },
-  };
-}
-
-function localPanel(title, icon, mount) {
-  return {
-    title, icon, singleton: true,
-    minSize: { width: 300, height: 180 },
-    mount(root) {
-      const panel = element("section", "view-body ui-panel");
-      root.classList.add("monitor-view");
-      root.append(panel);
-      const lifetime = new AbortController();
-      mount(panel, lifetime.signal);
-      return () => lifetime.abort();
     },
   };
 }

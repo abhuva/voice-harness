@@ -1,0 +1,12 @@
+{
+  "id": "tts",
+  "title": "TTS",
+  "category": "Voice",
+  "summary": "Choose and configure the speech synthesis model and voice preset.",
+  "tags": [
+    "text to speech",
+    "synthesis",
+    "voice",
+    "playback"
+  ]
+}

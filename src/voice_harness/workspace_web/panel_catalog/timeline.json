@@ -1,0 +1,12 @@
+{
+  "id": "timeline",
+  "title": "Timeline",
+  "category": "Monitor",
+  "summary": "Follow live and recent work across machines, including stages, durations, and outcomes.",
+  "tags": [
+    "activity",
+    "jobs",
+    "timing",
+    "stages"
+  ]
+}

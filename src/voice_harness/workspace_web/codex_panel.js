@@ -121,7 +121,7 @@ function renderTurns(root, turns, rows, activityDetail) {
 
 export function codexPanel(request, stream) {
   return {
-    title: "Codex", launcherTitle: "New Codex panel", icon: "⌘", singleton: false,
+    title: "Codex", icon: "⌘", singleton: false,
     minSize: { width: 365, height: 330 },
     mount(root, view) {
       const lifetime = new AbortController();

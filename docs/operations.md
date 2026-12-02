@@ -42,6 +42,33 @@ when you switch layouts.
 Monitor updates live readings in place so polling preserves the focused
 control and visible panel.
 
+### Modules and sidebar navigation
+
+Open **Modules** from the top of the sidebar to browse installed panels. Search
+names, descriptions, categories, or tags, and use **Category** to narrow the
+results. For example, searching **microphone** finds **dB Meters**. **Open**
+opens or focuses the panel. **Add to sidebar** opens **Navigation** with that
+panel selected. Some panels need a starting point. The file editor entry opens
+**File Explorer**, where you can choose a supported text file.
+
+Open **Navigation** to edit the sidebar shared by all your workspaces. Create
+a group, choose an available panel and its destination group, and click
+**Add shortcut**. Expand a group to rename it, delete it, or remove or move its
+shortcuts. Drag group headings to reorder groups. Drag a shortcut by its handle
+onto another shortcut to place it there or onto a group heading to append it.
+The arrow buttons and **Move to group** menu provide keyboard controls.
+Deleting a group makes its panels available to add again.
+
+Click **Save navigation** to apply the draft. The open sidebar refreshes once
+after a successful save, and Monitor reads the saved navigation once each time
+you open the sidebar. **Discard changes** restores the last loaded arrangement.
+A failed save keeps the draft available. If another window saved a newer
+arrangement, **Reload saved navigation** replaces the draft with that version.
+The **Modules** and **Navigation** buttons always stay within reach.
+
+These are the initial sidebar groups. New panels appear in **Modules** as they
+ship and can be added to your sidebar from there.
+
 | Group | Views and controls |
 |---|---|
 | Chat | Kindroid Hannah, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
@@ -65,12 +92,53 @@ Open **Monitor → JevOS** to see the score heatmap.
 
 ## File Explorer
 
-Open **Monitor → File Explorer** to browse the local checkout. Use **Choose
-folder** to browse a different local folder for this Monitor launch. The upper
-pane contains folders. Click a chevron to expand a branch and click a folder
-name to show its direct files below. Drag the divider or focus it and use the
-arrow keys to resize the panes. Use **Refresh** to reread the selected folder.
-Double-click a file or focus it and press Enter to open it in its Windows app.
+Open **Monitor → File Explorer** to browse the local checkout. Use the **Choose
+folder** icon to browse another local folder. Monitor restores the chosen root
+and each explorer pane's selected folder and expanded branches on restart.
+The first visit shows the root while its listing loads. Later visits show
+saved rows immediately and check them in the background. Folder tooltips show
+when each folder was checked.
+
+An icon with a dot marks a folder whose subfolders have yet to be checked. A
+plus marks a folder with subfolders, and a plain icon marks a checked folder
+with none. A dashed outline marks a saved result awaiting verification. Click
+the icon to expand or collapse a branch. Click a folder name to list its direct
+files below and prioritize a fresh check. Use **Refresh** to check the selected
+folder again. If a check fails, the last saved rows stay visible with a status
+message.
+
+A folder's direct file count appears after its background check or when you
+open it. Use the page arrows for longer folder or file lists. Drag the divider
+or focus it and use the arrow keys to resize the panes. Click a Markdown or
+plain-text file, or focus it and press Enter, to open a dockable editor.
+For other file types, double-click or press Enter to open the Windows app.
+
+Monitor keeps the snapshot and navigation under the checkout's ignored `var`
+directory. Discovery starts when the explorer first opens and checks the
+selected folder, expanded branches, and visible folder rows. Opening or paging
+through branches brings more of the tree into view for discovery.
+
+### Edit Markdown and text
+
+Markdown opens in source mode. Use the eye icon to switch between source and
+a rendered preview of headings, emphasis, lists, quotes, code, and pipe
+tables. The frontmatter icon shows or hides the leading YAML block in the
+preview. Frontmatter starts hidden in the preview and is editable in source.
+In the preview, relative Markdown links open text files in their own editor
+panels. Heading links jump to the linked heading. Document and web links show
+a viewer status.
+Plain-text files open directly in the editor. The panel and tab show
+**Unsaved changes**, **Saving…**, or **Saved**. Autosave runs after a short
+pause in typing, and **Ctrl+S** saves immediately.
+
+If another program changes a file before autosave, Monitor pauses saving
+and keeps your edits in the panel. You can copy them before using
+**Reload from disk**. Monitor also checks for pending edits when closing an
+editor or exiting. File contents are saved to the original files, and
+editor panels are temporary within the Monitor session.
+
+The editor supports UTF-8 files up to 1 MiB, including common text and
+source file extensions and names such as README and LICENSE.
 
 ## Hermes chat
 
@@ -1356,6 +1424,13 @@ layouts while the host stays active. Explorer fixtures check the local root
 boundary, folder navigation, pane arrangement, and the file-open handoff.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
+Sidebar fixtures cover catalog search, drag-and-drop ordering, keyboard
+controls, save failure and retry, and request timing during sidebar toggles
+and workspace switches. For visible Windows acceptance, move a shortcut to
+another group, save, switch workspaces, and restart Monitor. Check that the
+edited sidebar survives each step and that Modules can still open a panel whose
+shortcut you removed.
+
 For visible Windows acceptance, choose a disposable folder,
 resize the explorer panes, and open a test file in its associated app. Resize
 and maximize Monitor on the affected display with GPU and software rendering

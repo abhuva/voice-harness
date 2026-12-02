@@ -1,25 +1,61 @@
 import { button, status } from "./operator_forms.js";
-import { element, reconcile, setHidden, setText } from "./view.js";
+import { element, localTime, reconcile, setHidden, setText } from "./view.js";
 
 const endpoint = "/api/explorer";
 const native = "/native/explorer/";
 
-export function fileExplorer(request) {
+function icon(kind, text) {
+  const node = element("span", `explorer-icon explorer-icon-${kind}`, text);
+  node.setAttribute("aria-hidden", "true");
+  return node;
+}
+
+function iconButton(root, name, glyph, action) {
+  const control = button(root, "", action);
+  control.setAttribute("aria-label", name);
+  control.title = name;
+  control.append(glyph);
+  return control;
+}
+
+function pager(label, change) {
+  const node = element("nav", "explorer-pages");
+  node.setAttribute("aria-label", label);
+  let page;
+  const previous = iconButton(node, "Previous page", icon("page", "‹"), () => change(page.index - 1));
+  const range = element("span");
+  node.append(range);
+  const next = iconButton(node, "Next page", icon("page", "›"), () => change(page.index + 1));
+  return {
+    node,
+    render(value) {
+      page = value;
+      setHidden(node, !page || page.pages <= 1);
+      if (node.hidden) return;
+      previous.disabled = page.index === 0;
+      next.disabled = page.index === page.pages - 1;
+      setText(range, `${page.first.toLocaleString()}–${page.last.toLocaleString()} of ${page.count.toLocaleString()}`);
+    },
+  };
+}
+
+export function fileExplorer(request, openEditor) {
   return {
     title: "File Explorer", icon: "▱", minSize: { width: 240, height: 260 },
-    mount(root) {
+    mount(root, view) {
       const lifetime = new AbortController();
       const { signal } = lifetime;
       const panel = element("section", "view-body file-explorer");
       const toolbar = element("div", "explorer-toolbar");
-      button(toolbar, "Choose folder", () => window.open(native + "choose", "_blank"));
-      const refresh = button(toolbar, "Refresh", () => select(selected));
+      iconButton(toolbar, "Choose folder", icon("folder"), () => window.open(native + "choose", "_blank"));
+      const refresh = iconButton(toolbar, "Refresh", icon("refresh", "↻"), () => change("refresh"));
       refresh.disabled = true;
       const feedback = status(toolbar);
       const panes = element("div", "explorer-panes");
       const folders = element("section", "explorer-pane");
+      folders.setAttribute("aria-label", "Folders");
       const tree = element("ul", "explorer-tree");
-      folders.append(element("h3", "", "Folders"), tree);
+      folders.append(tree);
       const divider = element("div", "explorer-divider");
       divider.tabIndex = 0;
       divider.setAttribute("role", "separator");
@@ -28,17 +64,22 @@ export function fileExplorer(request) {
       divider.setAttribute("aria-valuemax", "80");
       divider.setAttribute("aria-valuenow", "50");
       const files = element("section", "explorer-pane");
-      const location = element("p", "explorer-location");
+      files.setAttribute("aria-label", "Files");
+      const location = element("h3", "explorer-location", "Files");
       const empty = status(files);
       const list = element("ul", "explorer-files");
-      files.prepend(element("h3", "", "Files"), location);
-      files.append(list);
+      const filePager = pager("File pages", page => change("filePage", { page }));
+      filePager.render(null);
+      files.prepend(location);
+      files.append(list, filePager.node);
       panes.append(folders, divider, files);
       panel.append(toolbar, panes);
       root.append(panel);
 
-      let context, selected, selection = 0, rootRequest = 0, split = 50;
-      const fileRows = new Map(), pending = new Map();
+      let context, selectedFile, split = 50;
+      let actions = Promise.resolve();
+      const fileRows = new Map(), treeRows = new Map();
+      const send = body => request(endpoint, { ...body, view: view.id }, false, signal);
 
       function resize(value) {
         split = Math.max(20, Math.min(80, Math.round(value)));
@@ -61,122 +102,143 @@ export function fileExplorer(request) {
         resize(split + (event.key === "ArrowUp" ? -5 : 5));
       });
 
-      function listing(path) {
-        const body = { root: context.root, path };
-        const key = JSON.stringify(body);
-        if (!pending.has(key))
-          pending.set(key, request(endpoint, body).finally(() => pending.delete(key)));
-        return pending.get(key);
-      }
-
-      function folder(name, path) {
+      function folder({ name, path }) {
         const node = element("li");
         const row = element("div", "explorer-folder");
         const children = element("ul");
-        children.hidden = true;
-        const expand = button(row, "▸", async () => {
-          children.hidden = !children.hidden;
-          expand.setAttribute("aria-expanded", String(!children.hidden));
-          if (children.hidden || node.loading) return;
-          node.loading = true;
-          setText(feedback, "Loading folders…");
-          try {
-            const result = await listing(path);
-            if (!signal.aborted && node.isConnected) {
-              renderFolders(node, result.folders);
-              setText(feedback, "");
-            }
-          } catch (error) {
-            if (!signal.aborted && node.isConnected) setText(feedback, error.message);
-          } finally {
-            node.loading = false;
-          }
-        });
+        const pages = pager(`Folder pages in ${name}`, page => change("folderPage", { path, page }));
+        const expand = iconButton(row, `Toggle folders in ${name}`, icon("folder"),
+          () => change("toggle", { path }));
         expand.classList.add("explorer-expand");
-        expand.setAttribute("aria-label", `Toggle folders in ${name}`);
-        expand.setAttribute("aria-expanded", "false");
-        const label = button(row, name, () => select(node));
+        const label = button(row, name, () => change("select", { path }));
         label.classList.add("explorer-name");
         label.title = name;
-        node.append(row, children);
-        return Object.assign(node, { childrenList: children, rows: new Map(), expand, label, path });
+        const count = element("span", "explorer-count");
+        count.hidden = true;
+        count.setAttribute("aria-hidden", "true");
+        row.append(count);
+        node.append(row, children, pages.node);
+        const branchStatus = status(node);
+        branchStatus.classList.add("explorer-branch-status");
+        return Object.assign(node, { childrenList: children, rows: new Map(), expand, label, count, pages, branchStatus });
       }
 
-      function renderFolders(node, names) {
-        reconcile(node.childrenList, names, node.rows, name => name, name => folder(name, [...node.path, name]),
-          () => {});
-        setHidden(node.expand, !names.length);
+      function renderFolder(node, result) {
+        const { fileCount, checked } = result;
+        const details = [];
+        if (fileCount !== null)
+          details.push(`${fileCount.toLocaleString()} ${result.countCached ? "saved " : ""}${fileCount === 1 ? "file" : "files"}`);
+        if (result.failed) details.push("Folder check failed");
+        else if (result.checking) details.push("Checking folder");
+        if (result.childrenState === "unknown") details.push("Subfolders unchecked");
+        else if (result.childrenState === "leaf") details.push("No subfolders");
+        if (checked !== null)
+          details.push(`${result.cached ? "Saved check" : "Checked"} ${localTime(checked, true)}`);
+        const description = details.join(" · ");
+        node.label.title = `${result.name} · ${description}`;
+        node.label.setAttribute("aria-description", description);
+        node.label.setAttribute("aria-current", String(result.selected));
+        setText(node.count, fileCount?.toLocaleString());
+        node.count.dataset.cached = String(result.countCached);
+        setHidden(node.count, !fileCount);
+        node.expand.dataset.children = result.childrenState;
+        node.expand.dataset.cached = String(result.cached);
+        node.expand.title = description;
+        node.expand.setAttribute("aria-description", description);
+        node.expand.setAttribute("aria-expanded", String(result.expanded));
+        node.expand.disabled = !result.expandable;
+        reconcile(node.childrenList, result.children, node.rows, child => child.name, folder, renderFolder);
+        node.pages.render(result.page);
+        setText(node.branchStatus, result.status);
       }
 
-      function renderFiles(result, node) {
+      function renderFiles(result) {
         reconcile(list, result.files, fileRows, name => name, name => {
           const item = element("li");
-          const file = element("button", "quiet explorer-name", name);
+          const file = element("button", "explorer-file");
           file.type = "button";
           file.title = name;
-          file.addEventListener("dblclick", () => openFile(name));
-          file.addEventListener("keydown", event => { if (event.key === "Enter") openFile(name); });
+          file.setAttribute("aria-label", name);
+          const dot = name.lastIndexOf(".");
+          const hasExtension = dot > 0 && dot < name.length - 1;
+          const base = element("span", "explorer-name", hasExtension ? name.slice(0, dot) : name);
+          const extension = element("span", "explorer-extension", hasExtension ? name.slice(dot + 1).toUpperCase() : "");
+          file.append(icon("file"), base, extension);
+          const highlight = () => {
+            if (selectedFile === file) return;
+            selectedFile?.removeAttribute("aria-current");
+            selectedFile = file;
+            file.setAttribute("aria-current", "true");
+          };
+          file.addEventListener("focus", highlight);
+          file.addEventListener("click", () => {
+            highlight();
+            if (!context.editable.includes(name)) return;
+            setText(feedback, "Opening file…");
+            void openEditor(entry(name), view, signal).then(() => setText(feedback, ""), report);
+          });
+          file.addEventListener("dblclick", () => {
+            if (!context.editable.includes(name)) openFile(name);
+          });
+          file.addEventListener("keydown", event => {
+            if (event.key !== "Enter" || context.editable.includes(name)) return;
+            event.preventDefault();
+            openFile(name);
+          });
           item.append(file);
           return item;
         }, () => {});
-        setText(empty, result.files.length ? "" : "No files in this folder.");
-        if (!node.childrenList.hidden) renderFolders(node, result.folders);
+        filePager.render(result.page);
+        setText(empty, result.status);
+      }
+
+      function entry(name) {
+        return { root: context.root, path: [...context.path, name] };
       }
 
       function openFile(name) {
-        if (list.hidden || !selected) return;
-        const entry = JSON.stringify({ root: context.root, path: [...selected.path, name] });
-        window.open(native + "open?entry=" + encodeURIComponent(entry), "_blank");
+        window.open(native + "open?entry=" + encodeURIComponent(JSON.stringify(entry(name))), "_blank");
       }
 
-      async function select(node, initial) {
-        const ticket = ++selection;
-        selected?.label.removeAttribute("aria-current");
-        selected = node;
-        node.label.setAttribute("aria-current", "true");
-        const separator = context.location.includes("\\") ? "\\" : "/";
-        const base = context.location.endsWith(separator) ? context.location : context.location + separator;
-        setText(location, node.path.length ? base + node.path.join(separator) : context.location);
-        location.title = location.textContent;
-        refresh.disabled = true;
-        list.hidden = true;
-        setText(empty, "Loading files…");
-        try {
-          const result = initial ?? await listing(node.path);
-          if (signal.aborted || ticket !== selection) return;
-          renderFiles(result, node);
-          list.hidden = false;
-        } catch (error) {
-          if (!signal.aborted && ticket === selection) setText(empty, error.message);
-        } finally {
-          if (!signal.aborted && ticket === selection) refresh.disabled = false;
+      function render(result) {
+        if (signal.aborted || !result.tree || result.revision <= (context?.revision ?? -1)) return;
+        if (!context || result.root !== context.root || result.location !== context.location) {
+          selectedFile?.removeAttribute("aria-current");
+          selectedFile = undefined;
         }
+        context = result;
+        setText(location, result.name);
+        location.title = result.location;
+        reconcile(tree, [result.tree], treeRows, () => result.root, folder, renderFolder);
+        renderFiles(result);
+        refresh.disabled = result.checking;
+        setText(feedback, result.notice);
       }
 
-      async function loadRoot() {
-        const ticket = ++rootRequest;
-        setText(feedback, "Loading folder…");
-        try {
-          const result = await request(endpoint);
-          if (signal.aborted || ticket !== rootRequest) return;
-          context = result;
-          const name = result.location.split(/[/\\]/).filter(Boolean).at(-1) ?? result.location;
-          const node = folder(name, []);
-          node.childrenList.hidden = false;
-          node.expand.setAttribute("aria-expanded", "true");
-          tree.replaceChildren(node);
-          await select(node, result);
-          if (!signal.aborted && ticket === rootRequest) setText(feedback, "");
-        } catch (error) {
-          if (!signal.aborted && ticket === rootRequest) setText(feedback, error.message);
+      function report(error) {
+        if (!signal.aborted) setText(feedback, error.message);
+      }
+
+      function change(action, data = {}) {
+        if (!context) return;
+        const body = { ...data, action, root: context.root };
+        actions = actions.then(async () => {
+          if (!signal.aborted) render(await send(body));
+        }).catch(report);
+      }
+
+      async function watch() {
+        render(await send({ action: "open" }));
+        while (!signal.aborted) {
+          render(await send({ action: "wait", revision: context.revision }));
         }
       }
 
       window.addEventListener("explorer-action", ({ detail }) => {
         if (detail.error) setText(feedback, detail.error);
-        else if (detail.rootChanged) void loadRoot();
+        else if (detail.rootChanged) void send({ action: "open" }).then(render, report);
       }, { signal });
-      void loadRoot();
+      void watch().catch(report);
       return () => lifetime.abort();
     },
   };

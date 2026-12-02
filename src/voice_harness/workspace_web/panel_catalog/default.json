@@ -1,0 +1,60 @@
+[
+  {
+    "id": "monitor",
+    "name": "Monitor",
+    "panels": [
+      "nodes",
+      "timeline",
+      "log",
+      "diagnostics",
+      "routing",
+      "settings",
+      "jevos",
+      "fileExplorer"
+    ]
+  },
+  {
+    "id": "chat",
+    "name": "Chat",
+    "panels": [
+      "sessions",
+      "dbMeters",
+      "profile",
+      "soundControl",
+      "localModel",
+      "cloudModel"
+    ]
+  },
+  {
+    "id": "voice",
+    "name": "Voice",
+    "panels": [
+      "sst",
+      "tts",
+      "cloning"
+    ]
+  },
+  {
+    "id": "hermes",
+    "name": "Hermes",
+    "panels": [
+      "hermesChat",
+      "hermesSettings"
+    ]
+  },
+  {
+    "id": "codex",
+    "name": "Codex",
+    "panels": [
+      "codex"
+    ]
+  },
+  {
+    "id": "ui",
+    "name": "UI",
+    "panels": [
+      "monitorSettings",
+      "colorThemes"
+    ]
+  }
+]

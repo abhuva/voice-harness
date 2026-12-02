@@ -1,0 +1,12 @@
+{
+  "id": "routing",
+  "title": "Routing",
+  "category": "Monitor",
+  "summary": "Choose where recognition, synthesis, scoring, and text completion run.",
+  "tags": [
+    "placement",
+    "workers",
+    "models",
+    "tailnet"
+  ]
+}

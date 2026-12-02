@@ -1,0 +1,14 @@
+{
+  "id": "fileEditor",
+  "title": "File editor",
+  "category": "Files",
+  "summary": "Edit plain text and Markdown, preview Markdown, and see the current save status.",
+  "tags": [
+    "files",
+    "markdown",
+    "text",
+    "preview",
+    "autosave"
+  ],
+  "openFrom": "fileExplorer"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "hermesSettings",
+  "title": "Hermes Settings",
+  "category": "Hermes",
+  "summary": "Configure the Hermes gateway and inspect its connection status.",
+  "tags": [
+    "gateway",
+    "connection",
+    "configuration"
+  ]
+}

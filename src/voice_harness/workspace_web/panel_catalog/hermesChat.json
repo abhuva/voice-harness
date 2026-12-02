@@ -1,0 +1,12 @@
+{
+  "id": "hermesChat",
+  "title": "Hermes Chat",
+  "category": "Hermes",
+  "summary": "Send messages to Hermes and follow the progress and results of its runs.",
+  "tags": [
+    "gateway",
+    "agent",
+    "messages",
+    "runs"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "colorThemes",
+  "title": "Color Themes",
+  "category": "UI",
+  "summary": "Choose and edit Monitor colors and configure the theme cycle in the top bar.",
+  "tags": [
+    "appearance",
+    "color",
+    "palette",
+    "theme"
+  ]
+}

@@ -1,6 +1,6 @@
 import { element } from "./view.js";
 
-export function workspaceSwitcher(request, state, { capture, captureMap, restore }) {
+export function workspaceSwitcher(request, state, { capture, captureSaved, captureMap, restore }) {
   const trigger = document.getElementById("workspace-name");
   const label = trigger.querySelector("span");
   const canvas = document.getElementById("workspace");
@@ -96,7 +96,7 @@ export function workspaceSwitcher(request, state, { capture, captureMap, restore
 
   saveCurrent.addEventListener("click", () => {
     menu.hidePopover();
-    void change({ layout: capture() }, feedback, "Workspace saved.");
+    void change({ layout: captureSaved() }, feedback, "Workspace saved.");
   });
   saveMap.addEventListener("click", () => {
     void change({ save_map: captureMap() }, feedback, "Map saved.");
@@ -118,7 +118,7 @@ export function workspaceSwitcher(request, state, { capture, captureMap, restore
       name.focus();
       return;
     }
-    if (await change({ name: value, layout: capture() }, error, "Workspace saved.")) editor.close();
+    if (await change({ name: value, layout: captureSaved() }, error, "Workspace saved.")) editor.close();
     else name.focus();
   });
   if (!state) report(feedback, "Could not load saved workspaces.", true);

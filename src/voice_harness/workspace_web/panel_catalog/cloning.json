@@ -1,0 +1,12 @@
+{
+  "id": "cloning",
+  "title": "Voice cloning",
+  "category": "Voice",
+  "summary": "Create or preview a voice preset using a local recording and reference text.",
+  "tags": [
+    "speech",
+    "recording",
+    "reference audio",
+    "preset"
+  ]
+}

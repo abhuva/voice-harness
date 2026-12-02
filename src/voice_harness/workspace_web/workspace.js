@@ -1,10 +1,12 @@
-import { createDocument, createWorkspace, emptyDocument, layout as L, layoutRects } from "./vendor/trellis.js";
+import { createDocument, createWorkspace, emptyDocument, layout as L, layoutRects, sanitize } from "./vendor/trellis.js";
 import { viewType } from "./view.js";
 import { nodes } from "./nodes.js";
 import { timeline, log } from "./activity.js";
 import { diagnostics } from "./diagnostics.js";
 import { routing, settings } from "./configuration.js";
 import { workspaceControls } from "./workspace_controls.js";
+import { bindSidebar, navigationClient } from "./workspace_navigation.js";
+import { navigationPanels } from "./navigation_panels.js";
 import { workspaceMap } from "./workspace_map.js";
 import { workspaceSwitcher } from "./workspace_switcher.js";
 import { GROUP_TYPE, migrateGroups } from "./workspace_layout.js";
@@ -13,6 +15,7 @@ import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
 import { fileExplorer } from "./file_explorer.js";
+import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
 import { sessions } from "./sessions.js";
@@ -59,9 +62,9 @@ if (/^[\w-]{43}$/.test(launchToken)) {
 }
 if (location.hash) history.replaceState(null, "", "/");
 
-async function request(path, data, keepalive = false) {
+async function request(path, data, keepalive = false, signal) {
   const headers = { Authorization: `Bearer ${token ?? ""}` };
-  const options = { headers, cache: "no-store", keepalive };
+  const options = { headers, cache: "no-store", keepalive, signal };
   if (data !== undefined) {
     headers["Content-Type"] = "application/json";
     options.method = "PUT";
@@ -69,7 +72,7 @@ async function request(path, data, keepalive = false) {
   }
   const response = await fetch(path, options);
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status, code: result.code });
   return result;
 }
 
@@ -241,13 +244,17 @@ async function start() {
   bindHostControl(store);
   const specs = { nodes, timeline, log, diagnostics, routing, settings, sst, tts, cloning,
     jevos, hermesChat, hermesSettings, sessions, dbMeters, profile, soundControl, localModel, cloudModel };
-  const types = {
+  const editors = fileEditors(request, { windows: () => groups.windows() });
+  const navigation = navigationClient(request);
+  const launchers = {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
+    ...navigationPanels(navigation, id => store.openPanel(id)),
     codex: codexPanel(request, codexStream),
-    fileExplorer: fileExplorer(request),
+    fileExplorer: fileExplorer(request, editors.open),
   };
+  const types = { ...launchers, [FILE_EDITOR]: editors.type };
   const view = id => L.view(id, { id });
   const initial = createDocument(L.row([
     L.column([L.panel(view("nodes")), L.panel(view("timeline"))], [0.47, 0.53]),
@@ -256,7 +263,8 @@ async function start() {
   const restored = savedDocument(saved?.layout);
   const groups = workspaceGroups(types, restored?.monitorGroups, themes.scheme);
   const options = { types: { ...types, [GROUP_TYPE]: groups.type }, theme: themes.scheme,
-    navigation: "free", defaultLayout: initial, onMissingType: type => type === "host" ? "drop" : "placeholder" };
+    navigation: "free", defaultLayout: initial,
+    onMissingType: type => type === "host" ? "drop" : "placeholder" };
   const host = document.getElementById("workspace");
   let workspace;
   if (restored) {
@@ -270,8 +278,16 @@ async function start() {
   let suspended;
   const capture = () => suspended ??
     { ...workspace.getDocument(), monitorGroups: groups.serialize() };
+  function captureSaved() {
+    const layout = capture();
+    const omitEditors = document => Object.values(document.views).some(view => view.type === FILE_EDITOR) ?
+      sanitize(document, type => type !== FILE_EDITOR) : document;
+    return { ...omitEditors(layout), monitorGroups: Object.fromEntries(
+      Object.entries(layout.monitorGroups).map(([id, document]) => [id, omitEditors(document)])) };
+  }
   const switcher = workspaceSwitcher(request, saved, {
     capture,
+    captureSaved,
     captureMap: () => map.capture(),
     restore(layout) {
       const document = savedDocument(layout);
@@ -313,7 +329,8 @@ async function start() {
     workspace.update({ theme: scheme });
     groups.setTheme(scheme);
   }));
-  store.openPanel = workspaceControls(workspace, types, groups);
+  store.openPanel = workspaceControls(workspace, launchers, groups);
+  bindSidebar(navigation, launchers, store.openPanel);
   document.addEventListener("visibilitychange", () => store.refresh());
   store.refresh();
 }

@@ -1,0 +1,12 @@
+{
+  "id": "profile",
+  "title": "Profile",
+  "category": "Chat",
+  "summary": "Select or create a conversation and configure its reply model and system prompt.",
+  "tags": [
+    "sessions",
+    "reply profile",
+    "system prompt",
+    "provider"
+  ]
+}

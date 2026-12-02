@@ -100,6 +100,21 @@ export function summary(root, title, rows) {
   });
 }
 
+export function localPanel(title, icon, mount, { minSize = { width: 300, height: 180 }, className } = {}) {
+  return {
+    title, icon, singleton: true, minSize,
+    mount(root) {
+      const panel = element("section", "view-body ui-panel");
+      if (className) panel.classList.add(className);
+      root.classList.add("monitor-view");
+      root.append(panel);
+      const lifetime = new AbortController();
+      mount(panel, lifetime.signal);
+      return () => lifetime.abort();
+    },
+  };
+}
+
 export function viewType(spec, store, selectInputs) {
   return {
     title: spec.title,

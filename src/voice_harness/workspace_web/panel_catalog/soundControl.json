@@ -1,0 +1,12 @@
+{
+  "id": "soundControl",
+  "title": "Sound Control",
+  "category": "Chat",
+  "summary": "Control session reply playback and the sound output used for conversation audio.",
+  "tags": [
+    "audio",
+    "speaker",
+    "playback",
+    "volume"
+  ]
+}

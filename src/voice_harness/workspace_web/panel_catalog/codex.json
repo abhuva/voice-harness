@@ -1,0 +1,14 @@
+{
+  "id": "codex",
+  "title": "Codex",
+  "category": "Codex",
+  "summary": "Open or reconnect to a Codex session on the local or configured remote machine.",
+  "tags": [
+    "coding",
+    "agent",
+    "sessions",
+    "approvals",
+    "office"
+  ],
+  "launcherTitle": "New Codex panel"
+}

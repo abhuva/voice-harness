@@ -1,0 +1,11 @@
+{
+  "id": "diagnostics",
+  "title": "Diagnostics",
+  "category": "Monitor",
+  "summary": "Inspect harness health, recent voice timing, and diagnostic readings.",
+  "tags": [
+    "health",
+    "timing",
+    "troubleshooting"
+  ]
+}

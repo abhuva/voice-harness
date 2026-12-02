@@ -18,7 +18,9 @@ from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
+from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
+from .workspace_navigation import NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
 
 
@@ -32,7 +34,12 @@ ASSETS = {
     "/codex.css": ("codex.css", "text/css"),
     "/file_explorer.js": ("file_explorer.js", "text/javascript"),
     "/file_explorer.css": ("file_explorer.css", "text/css"),
+    "/file_editor.js": ("file_editor.js", "text/javascript"),
+    "/file_editor.css": ("file_editor.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
+    "/workspace_navigation.js": ("workspace_navigation.js", "text/javascript"),
+    "/navigation_panels.js": ("navigation_panels.js", "text/javascript"),
+    "/workspace_navigation.css": ("workspace_navigation.css", "text/css"),
     "/workspace_layout.js": ("workspace_layout.js", "text/javascript"),
     "/workspace_map.js": ("workspace_map.js", "text/javascript"),
     "/workspace_themes.js": ("workspace_themes.js", "text/javascript"),
@@ -96,18 +103,24 @@ def monitor_exchange(root, command, argument=None):
 
 class WorkspaceServer(ThreadingHTTPServer):
     def __init__(self, root, assets=None):
+        self.explorer = WorkspaceExplorer(root)
+        self.documents = WorkspaceDocuments(self.explorer)
         super().__init__(("127.0.0.1", 0), WorkspaceHandler)
         self.root = root
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = token_urlsafe(32)
         self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
+        self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json")
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
-        self.explorer = WorkspaceExplorer(root)
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
+
+    def server_close(self):
+        self.explorer.close()
+        super().server_close()
 
     def select_prompt_file(self, path):
         with self.import_lock:
@@ -190,10 +203,23 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
             return self.server.codex.relay(self)
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
-                             "/api/prompt-file", "/api/ui-settings", "/api/explorer"):
+                             "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
+                             "/api/module-catalog"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+        if self.path == "/api/module-catalog":
+            try:
+                return self.json(200, self.server.navigation.catalog())
+            except (OSError, ValueError):
+                return self.json(500, {"error": "Could not load the Modules catalog."})
+        if self.path == "/api/navigation":
+            try:
+                return self.json(200, self.server.navigation.read())
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except OSError:
+                return self.json(500, {"error": "Could not read the saved sidebar navigation."})
         if self.path == "/api/explorer":
             try:
                 return self.json(200, self.server.explorer.current())
@@ -233,12 +259,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         layout_request = self.path == "/api/workspaces"
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
-                and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer") and self.path not in COMMANDS
+                and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation")
+                and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
         limit = REQUEST_LIMIT if layout_request else MAX_REQUEST if operator else 64 * 1024
         if codex_request and self.path.endswith("/send-media"):
             limit = MEDIA_BODY_LIMIT
+        if self.path == "/api/editor":
+            limit = EDITOR_REQUEST_LIMIT
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
@@ -253,8 +282,12 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.layouts.change(data))
             if self.path == "/api/ui-settings":
                 return self.json(200, self.server.preferences.change(data))
+            if self.path == "/api/navigation":
+                return self.json(200, self.server.navigation.save(data))
             if self.path == "/api/explorer":
-                return self.json(200, self.server.explorer.list_folder(data))
+                return self.json(200, self.server.explorer.change(data))
+            if self.path == "/api/editor":
+                return self.json(200, self.server.documents.change(data))
             if self.path == "/api/host":
                 if data not in ("start", "stop"):
                     raise ValueError
@@ -267,6 +300,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if operator in OPERATOR_COMMANDS:
                 return self.exchange(operator, data)
             return self.exchange(COMMANDS[self.path], data)
+        except DocumentChanged as exc:
+            return self.json(409, {"error": str(exc), "code": "file-changed"})
+        except NavigationChanged as exc:
+            return self.json(409, {"error": str(exc), "code": "navigation-changed"})
         except VoiceError as exc:
             return self.json(409, {"error": str(exc)})
         except (ValueError, RecursionError):

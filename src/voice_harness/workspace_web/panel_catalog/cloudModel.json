@@ -1,0 +1,13 @@
+{
+  "id": "cloudModel",
+  "title": "Cloud Model",
+  "category": "Chat",
+  "summary": "Configure a compatible cloud model and try a text completion.",
+  "tags": [
+    "api",
+    "llm",
+    "provider",
+    "completion",
+    "prompt"
+  ]
+}

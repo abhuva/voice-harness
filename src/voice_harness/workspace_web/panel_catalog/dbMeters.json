@@ -1,0 +1,13 @@
+{
+  "id": "dbMeters",
+  "title": "dB Meters",
+  "category": "Chat",
+  "summary": "See microphone input and speaker output levels during a session.",
+  "tags": [
+    "microphone",
+    "speaker",
+    "levels",
+    "audio",
+    "volume"
+  ]
+}

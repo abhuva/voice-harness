@@ -1,8 +1,36 @@
-// Render the formatting used in chat as DOM nodes with text-only content.
+// Render Markdown as DOM nodes with text-only content.
 const rendered = new WeakMap();
 const word = /[\p{L}\p{N}]/u;
 
-function inline(target, text) {
+const linkLabel = /\[((?:\\[^\n]|[^\[\]\\\n])*)\]\([ \t]*/y;
+const linkTarget = /<([^<>\n]+)>|((?:\\[^\n]|[^()\s\\]|\([^()\n]*\))+)/y;
+const linkEnd = /(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)/y;
+const autolink = /<(https?:\/\/[^<>\s]+)>/iy;
+
+function readLink(text, index) {
+  if (text[index] === "<") {
+    autolink.lastIndex = index;
+    const match = autolink.exec(text);
+    return match && { label: match[1], destination: match[1], end: autolink.lastIndex, literal: true };
+  }
+  if (text[index - 1] === "!") return null;
+  linkLabel.lastIndex = index;
+  const label = linkLabel.exec(text);
+  if (!label) return null;
+  linkTarget.lastIndex = linkLabel.lastIndex;
+  const target = linkTarget.exec(text);
+  if (!target) return null;
+  linkEnd.lastIndex = linkTarget.lastIndex;
+  if (!linkEnd.test(text)) return null;
+  return { label: label[1], destination: (target[1] ?? target[2]).replace(/\\([()<> ])/g, "$1"),
+    end: linkEnd.lastIndex };
+}
+
+export function headingSlug(text) {
+  return text.toLowerCase().trim().replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, "").replace(/\s+/g, "-");
+}
+
+function inline(target, text, links = false) {
   const nextCode = new Map();
   const previousCode = new Map();
   for (const run of text.matchAll(/\x60+/g)) {
@@ -11,7 +39,7 @@ function inline(target, text) {
     previousCode.set(length, run.index);
   }
   const stack = [{ content: target }];
-  const tokens = /\\([\\\x60*_#>+.!~\[\]()-])|\x60+|\*+|_+/g;
+  const tokens = /\\([\\\x60*_#>+.!~\[\]()<\-])|\x60+|\*+|_+|\[|</g;
   const append = (...nodes) => stack.at(-1).content.append(...nodes);
   let end = 0;
   for (let match; (match = tokens.exec(text));) {
@@ -19,7 +47,23 @@ function inline(target, text) {
     if (end < match.index) append(text.slice(end, match.index));
     end = tokens.lastIndex;
     if (match[1]) {
-      append(match[1]);
+      append(!links && match[1] === "<" ? token : match[1]);
+      continue;
+    }
+    if (token === "[" || token === "<") {
+      const link = links && readLink(text, match.index);
+      if (!link) append(token);
+      else {
+        const anchor = document.createElement("a");
+        anchor.setAttribute("role", "link");
+        anchor.tabIndex = 0;
+        anchor.dataset.destination = link.destination;
+        anchor.title = link.destination;
+        if (link.literal) anchor.textContent = link.label;
+        else inline(anchor, link.label || link.destination);
+        append(anchor);
+        end = tokens.lastIndex = link.end;
+      }
       continue;
     }
     if (token[0] === "\x60") {
@@ -91,12 +135,73 @@ function readCode(lines, start, fence) {
   return [lines.slice(start, end).join("\n"), end + 1];
 }
 
-export function renderMarkdown(target, body) {
+function tableCells(line) {
+  const cells = [];
+  const text = line.trim();
+  let start = 0;
+  for (const match of text.matchAll(/\\[\\|]|\|/g)) {
+    if (match[0] !== "|") continue;
+    if (match.index) cells.push(text.slice(start, match.index));
+    start = match.index + 1;
+  }
+  if (!start) return null;
+  if (start < text.length) cells.push(text.slice(start));
+  return cells.map(cell => cell.trim().replace(/\\([\\|])/g, (escape, char) => char === "|" ? char : escape));
+}
+
+function tableHeader(lines, index) {
+  if (!lines[index]?.includes("|") || !lines[index + 1]?.includes("-") || block(lines[index]).tag !== "p")
+    return null;
+  const rules = tableCells(lines[index + 1]);
+  if (!rules?.length || !rules.every(rule => /^:?-+:?$/.test(rule))) return null;
+  const titles = tableCells(lines[index]);
+  return titles?.length === rules.length ? { titles, rules } : null;
+}
+
+function readTable(lines, index, { titles, rules }, links) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "markdown-table";
+  const table = document.createElement("table");
+  wrapper.append(table);
+  const header = table.createTHead().insertRow();
+  const body = table.createTBody();
+  const alignment = rules.map(rule => rule.endsWith(":") ? (rule.startsWith(":") ? "center" : "right") : "left");
+  function row(target, tag, cells) {
+    for (const [column, text] of cells.slice(0, alignment.length).entries()) {
+      const cell = document.createElement(tag);
+      cell.dataset.align = alignment[column];
+      if (tag === "th") cell.scope = "col";
+      inline(cell, text, links);
+      target.append(cell);
+    }
+    if (cells.length < alignment.length) target.insertCell().colSpan = alignment.length - cells.length;
+  }
+  row(header, "th", titles);
+  let next = index + 2;
+  while (next < lines.length && block(lines[next]).tag === "p") {
+    const cells = tableCells(lines[next]);
+    if (!cells?.length) break;
+    row(body.insertRow(), "td", cells);
+    next++;
+  }
+  return [wrapper, next];
+}
+
+export function renderMarkdown(target, body, { tables = false, links = false } = {}) {
   const text = body ?? "";
-  if (rendered.get(target) === text) return;
+  const previous = rendered.get(target);
+  if (previous?.text === text && previous.tables === tables && previous.links === links) return;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const contents = document.createDocumentFragment();
+  const headings = links ? new Map() : null;
   for (let index = 0; index < lines.length;) {
+    const table = tables && tableHeader(lines, index);
+    if (table) {
+      const [node, next] = readTable(lines, index, table, links);
+      contents.append(node);
+      index = next;
+      continue;
+    }
     const current = block(lines[index++]);
     if (!current.tag) continue;
     const node = document.createElement(current.tag);
@@ -111,7 +216,7 @@ export function renderMarkdown(target, body) {
       let item = current;
       while (item.tag === current.tag) {
         const row = document.createElement("li");
-        inline(row, item.text);
+        inline(row, item.text, links);
         node.append(row);
         item = block(lines[index] ?? "");
         if (item.tag === current.tag) index++;
@@ -121,15 +226,24 @@ export function renderMarkdown(target, body) {
       if (current.tag === "p" || current.tag === "blockquote") {
         while (index < lines.length) {
           const next = block(lines[index]);
-          if (next.tag !== current.tag) break;
+          if (next.tag !== current.tag || (tables && current.tag === "p" && tableHeader(lines, index))) break;
           content.push(next.text);
           index++;
         }
       }
-      inline(node, content.join("\n"));
+      inline(node, content.join("\n"), links);
+      if (headings && /^h[1-6]$/.test(current.tag)) {
+        const slug = headingSlug(node.textContent);
+        let suffix = headings.get(slug) ?? 0;
+        let id = suffix ? `${slug}-${suffix}` : slug;
+        while (headings.has(id)) id = `${slug}-${++suffix}`;
+        headings.set(slug, suffix + 1);
+        if (id !== slug) headings.set(id, 1);
+        node.dataset.heading = id;
+      }
     }
     contents.append(node);
   }
   target.replaceChildren(contents);
-  rendered.set(target, text);
+  rendered.set(target, { text, tables, links });
 }

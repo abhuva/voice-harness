@@ -1,0 +1,12 @@
+{
+  "id": "settings",
+  "title": "Settings",
+  "category": "Monitor",
+  "summary": "Configure phone call audio output and the phone replay destination.",
+  "tags": [
+    "phone",
+    "audio",
+    "playback",
+    "output"
+  ]
+}

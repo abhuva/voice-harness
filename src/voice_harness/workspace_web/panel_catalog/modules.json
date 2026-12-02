@@ -1,0 +1,13 @@
+{
+  "id": "modules",
+  "title": "Modules",
+  "category": "UI",
+  "summary": "Search installed panels by name, description, category, or tag and open them.",
+  "tags": [
+    "catalog",
+    "search",
+    "find",
+    "discover"
+  ],
+  "fixed": true
+}
