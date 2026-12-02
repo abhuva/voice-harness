@@ -331,7 +331,7 @@ class HarnessContractTests(unittest.TestCase):
                     while not stop.is_set():
                         call.stop.wait(0.01)
                     return False
-                speech_started()
+                speech_started(reply_pending())
                 accept(clip, True)
                 return True
 

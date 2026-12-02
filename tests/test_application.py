@@ -54,9 +54,12 @@ class ApplicationTests(unittest.TestCase):
         seen_inputs = set()
         empty = Event()
 
-        def capture(microphone, _recognize, _settings, stop, _stage, draft, *, speech_started, **_):
+        def capture(microphone, _recognize, _settings, stop, _stage, draft, *,
+                    capture_started, speech_started, minimum_words, **_):
+            self.assertEqual(minimum_words, 3 if microphone is desktop else 0)
             if microphone not in seen_inputs:
                 seen_inputs.add(microphone)
+                capture_started()
                 speech_started()
                 draft("Synthetic dictation")
                 return "Synthetic dictation"

@@ -278,14 +278,14 @@ class DecisionTests(unittest.TestCase):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                speech_started()
+                speech_started(reply_pending())
                 for number in range(3):
                     self.message(number, str(number))
                 self.wait_for(lambda: "waiting for dictation" in self.decisions.status[0])
                 raise MicrophoneDropout("Fixture dropout.")
             if attempts == 2:
                 self.wait_for(lambda: self.decisions.history.latest(None)[1])
-                speech_started()
+                speech_started(reply_pending())
                 self.message(3, "3")
                 self.wait_for(lambda: "waiting for dictation" in self.decisions.status[0])
                 return False

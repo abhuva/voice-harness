@@ -3,16 +3,23 @@
 from collections import deque
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
+import re
 from threading import Event
 
 from .chunks import PauseChunks
 from .contracts import VoiceError
 
 
-def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, speech_started, reply_pending,
-                 timing=None):
+WORDS = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+
+
+def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, capture_started, speech_started,
+                 reply_pending, minimum_words=0, timing=None):
     parts = []
     previous = None
+    phrase = None
+    words = 0
+    confirmed = True
     pending = deque()
     abandoned = Event()
     captured = Event()
@@ -25,8 +32,8 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
 
     decode_stop = DecodeCancellation()
 
-    def decode(samples, paragraph):
-        nonlocal previous, chars
+    def decode(samples, paragraph, phrase_id):
+        nonlocal previous, chars, phrase, words, confirmed
         if stop.is_set() or abandoned.is_set():
             return
         recognizer = opening.result()
@@ -34,12 +41,23 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
             return
         text = recognizer.transcribe(samples).strip()
         if text and not stop.is_set() and not abandoned.is_set():
+            if not confirmed:
+                if phrase != phrase_id:
+                    parts.clear()
+                    previous, chars, words, phrase = None, 0, 0, phrase_id
+                words += len(WORDS.findall(text))
             separator = ("\n\n" if previous != paragraph else " ") if parts else ""
             chars += len(separator) + len(text)
             if chars > 16_384:
                 raise VoiceError("The turn exceeded the transcript limit and was not sent.")
             parts.extend((separator, text))
             previous = paragraph
+            if not confirmed:
+                if words < minimum_words:
+                    return
+                speech_started()
+                confirmed = True
+                stage("Finishing your transcript" if captured.is_set() else "Recording · pause to finish")
             draft("".join(parts))
 
     lease = ExitStack()
@@ -47,17 +65,25 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
         def load():
             recognizer = lease.enter_context(open_recognizer(decode_stop, stage))
             if recognizer is not None and not stop.is_set() and not abandoned.is_set():
-                stage("Finishing your transcript" if captured.is_set() else "Recording · pause to finish")
+                if confirmed:
+                    stage("Finishing your transcript" if captured.is_set() else "Recording · pause to finish")
+                else:
+                    stage(f"Listening · checking for {minimum_words} words in one phrase")
             return recognizer
 
-        def begin():
-            nonlocal opening
-            speech_started()
-            stage("Recording · pause to finish")
+        def begin(overlapped):
+            nonlocal opening, confirmed
+            confirmed = not minimum_words or overlapped
+            capture_started()
+            if confirmed:
+                speech_started()
+                stage("Recording · pause to finish")
+            else:
+                stage(f"Listening · checking for {minimum_words} words in one phrase")
             opening = decoder.submit(load)
 
-        def submit(samples, paragraph):
-            pending.append(decoder.submit(decode, samples, paragraph))
+        def submit(samples, paragraph, phrase_id):
+            pending.append(decoder.submit(decode, samples, paragraph, phrase_id))
 
         chunks = PauseChunks(settings.chunk, settings.paragraph, submit)
 
@@ -80,7 +106,8 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
                 if isinstance(at, (float, int)):
                     timing.mark("voice_end", at)
             captured.set()
-            stage("Audio buffered · preparing speech recognition" if not opening.done() else "Finishing your transcript")
+            if confirmed:
+                stage("Finishing your transcript" if opening.done() else "Audio buffered · preparing speech recognition")
             chunks.flush()
             opening.result()
             while pending:
@@ -94,7 +121,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, s
             # A native decode or load can still be settling after Stop.
             decoder.submit(lease.close).result()
 
-    if stop.is_set() or not parts:
+    if stop.is_set() or not confirmed or not parts:
         return ""
     if timing is not None:
         timing.mark("transcript_ready")
