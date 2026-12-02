@@ -8,7 +8,8 @@ param(
     [switch]$ClassicMonitor,
     [string]$PhoneOrigin,
     [int]$PhonePort = 8768,
-    [string]$PhoneIceAddress
+    [string]$PhoneIceAddress,
+    [switch]$SoftwareRendering
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +32,7 @@ if (!$ClassicMonitor -and !$explicitPhone -and ($Monitor -or !$Headless)) {
     $bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('voice_harness.workspace_app', run_name='__main__')"
     $launch.Arguments = '-c "{0}" "{1}" --root "{2}"' -f $bootstrap, (Join-Path $code 'src'), (Join-Path $root '.')
     if ($Assets) { $launch.Arguments += ' --assets "{0}"' -f (Join-Path (Resolve-Path -LiteralPath $Assets).Path '.') }
+    if ($SoftwareRendering) { $launch.Arguments += ' --software-rendering' }
     $process = [System.Diagnostics.Process]::Start($launch)
     if (!$process) { throw 'Voice Harness Monitor did not start.' }
     $process.Dispose()

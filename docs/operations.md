@@ -44,7 +44,7 @@ control and visible panel.
 
 | Group | Views and controls |
 |---|---|
-| Chat | Sessions, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
+| Chat | Kindroid Hannah, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel |
@@ -52,11 +52,13 @@ control and visible panel.
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
-**Chat → Sessions** contains the conversation and call controls. Your turns
+**Chat → Kindroid Hannah** contains the conversation and call controls. Your turns
 are on the right, and replies and system messages are on the left. Use **Older
 messages** to page back and **Latest messages** to return to the current turns.
 Message bodies display Markdown headings, bold, italics, lists, quotes, and
 code. Raw HTML is displayed as text. **Ctrl+Enter** sends a typed message.
+Drag the grip at the top right of the message box up to make it taller or
+down to make it shorter. You can also focus the grip and use the arrow keys.
 Open **dB Meters** for microphone and output levels, **Profile** to select a
 session or edit its profiles, and **Sound Control** for playback settings.
 Open **Monitor → JevOS** to see the score heatmap.
@@ -135,15 +137,21 @@ for CLI sign-in and the service. Monitor displays sign-in status.
 2. Click **Create session**. Enter sends, and Shift+Enter puts a line break in
    the message. Use **Send shortcut** to select Ctrl+Enter instead. Each session
    admits one active turn. Open another panel to run a different session.
+   The tab shows a green dot when the session is ready and a yellow dot
+   while a turn is active, including time spent waiting for approval.
    Sessions pointed at the same folder share its working tree. Choose separate
    worktrees if you want to isolate edits.
-3. Expand activity rows for available reasoning summaries, command output, and
-   file changes. Respond to command, file, and turn permission approvals in the
-   panel. **Stop** interrupts the displayed turn. Machine, working directory,
-   and detected Git branch appear above the conversation.
+3. Use **Detail** below the message box to cycle between **Full**, **Simplified**,
+   and **None**. **Full** is the default and shows activity titles and status.
+   **Simplified** uses **Thinking** and **Tool call** for collapsed rows.
+   Expand a row in either mode to see available reasoning summaries, command
+   output, and file changes. **None** hides activity rows. Messages and approval
+   prompts are visible in every mode. **Stop** interrupts the displayed turn.
+   Machine, working directory, and detected Git branch appear above the
+   conversation.
 4. Close Monitor or switch layouts while a turn is running. To reconnect,
    select the machine and a **Saved session**, then choose **Open session**.
-   **Save workspace** also remembers which sessions its Codex panels display.
+   **Save workspace** also remembers each Codex panel's session and detail mode.
    Monitor shows up to eight recent turns and limits oversized activity details.
    Codex keeps the full conversations in its CLI profile.
 
@@ -338,7 +346,7 @@ and input. A GPU startup or decode failure appears in the call status. Select
    name the conversation.
    Choose a saved model profile directly, or choose a prompt profile.
    Use **Prompt profiles** to save a named system prompt with a local or cloud model.
-2. Select the conversation under **Saved session** and open **Chat → Sessions**.
+2. Select the conversation under **Saved session** and open **Chat → Kindroid Hannah**.
    Click **Send** for a typed
    turn, or **Call** for dictated turns and spoken replies. **Stop** ends the
    current generation, call, or playback. End the call to resume typing in the
@@ -408,7 +416,7 @@ models. **Automatic** looks for an available node with the selected model and
 backend. The panel reports which node ran the prompt. **Save settings** stores
 generation settings on the caller for this destination and model. You can also
 edit the form and send a one-off request. Enter a profile name and click
-**Save model profile** to reuse the selected model and settings in **Sessions**.
+**Save model profile** to reuse the selected model and settings in **Kindroid Hannah**.
 Select **New local model profile** in the picker to save another. The test
 prompt, system prompt, and output in this panel are for the playground. Save a
 system prompt for conversations through **Profile → Prompt profiles**.
@@ -642,13 +650,19 @@ You can also run `.\scripts\start.ps1 -Headless` in a separate terminal.
 Explicit phone options on the Windows launcher start the host directly.
 Closing Monitor leaves the host, calls, and background work running.
 The host owns calls, transcripts, model work, and delivery recovery. In
-**Chat → Sessions**, use **Call**, **Stop**, and **I checked delivery**.
+**Chat → Kindroid Hannah**, use **Call**, **Stop**, and **I checked delivery**.
 Reopen Monitor to reconnect to a call in progress.
 Use `-Root <existing-installation>` when launching from a separate checkout
 against an existing host's state. Use the same `-Root` for Monitor setup and
 launch. `-ClassicMonitor` opens the classic view from the speech bundle.
 **Settings → Open playback receiver** opens the phone receiver page in your
 browser. [Monitor design](adr/029-standalone-monitor.md) · [Trellis workspace](adr/030-trellis-workspace.md) · [Windows embedding](adr/031-embedded-monitor-window.md)
+
+If Monitor goes black when you resize or maximize it, close the Monitor window
+and try `.\scripts\start.ps1 -Monitor -SoftwareRendering`. With an installed
+package, pass `--software-rendering` to `voice-harness-monitor`. This mode
+bypasses Chromium GPU acceleration for that Monitor launch and can make
+animations slower.
 
 Click the current theme in the top bar to cycle your selected palettes.
 Use **UI → Color Themes** to manage the cycle. Use the sidebar's **Workspace**
@@ -879,7 +893,7 @@ choices from reachable approved nodes and matches the exact model, device,
 and voice version where applicable. If a saved choice becomes unavailable,
 open the matching panel and save an installed replacement.
 Speech routes are
-chosen at call start and stay fixed for that call. **Chat → Sessions** displays
+chosen at call start and stay fixed for that call. **Chat → Kindroid Hannah** displays
 the nodes used. **Speak preview** also uses saved TTS placement with the model
 and voice shown in its form. Jevos uses the placement saved for new scoring
 work and records the selected worker in the heatmap.
@@ -1162,7 +1176,7 @@ any harness already using the installation and start the host in a console.
 Open the printed address on the phone while signed in to Tailscale. Open Monitor
 independently to select a saved session, edit routing, or set the phone playback
 destination. Press **Ctrl+C** in the host console to stop the service and wait
-for active work to settle. Use **Chat → Sessions** in Monitor to reconcile an
+for active work to settle. Use **Chat → Kindroid Hannah** in Monitor to reconcile an
 unconfirmed turn after checking the provider.
 
 ## TTS and voice cloning
@@ -1313,14 +1327,17 @@ headless launch, resource bars, settings commands, and reconnection during
 synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
 workspace adapter, its local access checks, one-use recording selections,
 headless lifecycle commands, settings forwarding, and saving and switching
-layouts while the host stays active. For installed-worker acceptance, use Monitor to check an
+layouts while the host stays active. The embedded fixture checks panel geometry
+and view identity across window resizes. For visible Windows acceptance, resize
+and maximize Monitor on the affected display with GPU and software rendering
+in separate launches. For installed-worker acceptance, use Monitor to check an
 approved worker's readings and activity with synthetic input. Close Monitor
 while the work runs, reopen it, and inspect the stages in the timeline.
 
 Use `.\scripts\test.ps1 -Pattern test_codex.py` for startup, concurrent sessions,
 approvals, cancellation, and remote authorization. The native Monitor fixture
-requires the dedicated Qt WebEngine environment and runs the Codex panel
-against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
+requires the dedicated Qt WebEngine environment and checks transcript detail
+modes and approvals against a synthetic App Server. [Codex verification](codex-runtime.md#verification)
 
 Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
 settings snapshots, transcript paging, and delivery recovery. A synthetic

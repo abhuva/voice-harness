@@ -1,13 +1,50 @@
 import { element, setText } from "./view.js";
-import { action, button, field, offlineSummary, status, transcript } from "./operator_forms.js";
+import { action, button, offlineSummary, status, transcript } from "./operator_forms.js";
 import { renderMarkdown } from "./session_markdown.js";
 
+const title = "Kindroid Hannah";
+
+function bindComposerResize(text, grip) {
+  let drag;
+
+  function resize(height) {
+    const { minHeight, maxHeight } = getComputedStyle(text);
+    const min = Math.ceil(parseFloat(minHeight));
+    const max = Math.floor(parseFloat(maxHeight));
+    const next = Math.max(min, Math.min(max, Math.round(height)));
+    text.style.height = `${next}px`;
+    grip.setAttribute("aria-valuemin", min);
+    grip.setAttribute("aria-valuemax", max);
+    grip.setAttribute("aria-valuenow", next);
+  }
+
+  grip.addEventListener("focus", () => resize(text.offsetHeight));
+  grip.addEventListener("keydown", event => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    resize(text.offsetHeight + (event.key === "ArrowUp" ? 16 : -16));
+  });
+  grip.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    grip.focus({ preventScroll: true });
+    const height = text.offsetHeight;
+    drag = { y: event.clientY, height, scale: text.getBoundingClientRect().height / height };
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener("pointermove", event => {
+    if (drag && grip.hasPointerCapture(event.pointerId))
+      resize(drag.height + (drag.y - event.clientY) / drag.scale);
+  });
+  grip.addEventListener("lostpointercapture", () => { drag = undefined; });
+}
+
 export const sessions = {
-  title: "Sessions", icon: "▤", fullWidth: 315, fullHeight: 225, offline: true,
+  title, icon: "▤", fullWidth: 315, fullHeight: 225, offline: true,
   indicator: (_snapshot, state) => state.operator?.session.controls.delivery_review ? "!" : "",
   compact(root, _snapshot, state) {
     const session = state.operator?.session;
-    offlineSummary(root, "Sessions", state, [["Session", session?.title], ["Model", session?.label],
+    offlineSummary(root, title, state, [["Session", session?.title], ["Model", session?.label],
       ["Status", session?.operation.stage ?? "Idle"]]);
   },
   mount(root, store) {
@@ -29,7 +66,20 @@ export const sessions = {
       }
     });
     const latest = button(paging, "Latest messages", () => { page = null; renderPage(); });
-    const text = field(root, "Type a message", "textarea", { rows: 2 });
+    const composer = element("div", "field session-composer");
+    const label = element("label", "", "Type a message");
+    const text = element("textarea");
+    text.rows = 2;
+    text.id = `session-message-${crypto.randomUUID()}`;
+    label.htmlFor = text.id;
+    const grip = element("span", "session-composer-grip");
+    grip.tabIndex = 0;
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-label", "Resize message box");
+    grip.setAttribute("aria-controls", text.id);
+    grip.title = "Drag or use Up and Down to resize the message box";
+    composer.append(label, text, grip);
+    bindComposerResize(text, grip);
     const controls = element("div", "voice-actions");
     const submit = button(controls, "Send", async () => {
       const draft = text.value;
@@ -44,8 +94,7 @@ export const sessions = {
     const stop = button(controls, "Stop", () => send("session_stop", current.operation.id));
     const replay = button(controls, "Play last reply", () => send("session_play", current.id));
     const review = button(controls, "I checked delivery", () => send("acknowledge_delivery"));
-    text.parentElement.before(paging, history);
-    root.append(controls);
+    root.append(paging, history, composer, controls);
     const operation = status(root);
     const delivery = status(root);
     let current, page, lastSession, lastProfile;

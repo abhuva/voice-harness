@@ -16,7 +16,7 @@ synthesis, JevOS scoring, and local text completion.
    chat, click the red **Stopped** status in the top bar to start the harness.
    The green **Connected** status opens the shutdown confirmation for a
    headless host. [Monitor controls](docs/operations.md#monitor)
-3. Use **Chat → Profile** to open or create a conversation and **Chat → Sessions**
+3. Use **Chat → Profile** to open or create a conversation and **Chat → Kindroid Hannah**
    to send a message or start a call. Desktop text, desktop voice, and phone
    calls can continue the same session. [Sessions and profiles](docs/operations.md#reply-profiles) · [Phone calls](docs/operations.md#phone-calls)
 
@@ -33,7 +33,7 @@ synthesis, JevOS scoring, and local text completion.
   configured Office PC. **Hermes → Hermes Chat** connects to a configured
   Hermes gateway. [Codex sessions](docs/operations.md#codex-sessions) · [Hermes chat](docs/operations.md#hermes-chat)
 - **Local models and Office review.** Test prompts in **Chat → Local Model**
-  or use a saved profile in **Sessions**. Office Pi review runs a separate
+  or use a saved profile in **Kindroid Hannah**. Office Pi review runs a separate
   job over selected committed files. [Text completion](docs/operations.md#text-completion) · [Office Pi review](docs/operations.md#office-pi-review)
 
 ## Develop

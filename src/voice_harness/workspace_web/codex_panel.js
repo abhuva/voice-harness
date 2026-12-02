@@ -1,15 +1,20 @@
 import { button, field, status } from "./operator_forms.js";
 import { renderMarkdown } from "./session_markdown.js";
-import { choiceList, element, localTime, reconcile } from "./view.js";
+import { choiceList, element, localTime, reconcile, setHidden, setText } from "./view.js";
 
 const api = "/api/codex";
 const requestId = () => crypto.randomUUID().replaceAll("-", "");
 const stateNames = { inProgress: "Running", completed: "Completed", interrupted: "Interrupted",
   failed: "Failed", running: "Running", declined: "Declined", pending: "Pending" };
 const stateName = value => stateNames[value] ?? value ?? "";
+const activityDetails = [["full", "Full"], ["simplified", "Simplified"], ["none", "None"]];
+const readyBadge = { dot: true, tone: "good", label: "Ready" };
+const workingBadge = { dot: true, tone: "warn", label: "Working" };
 
-function renderTurns(root, turns, rows) {
+function renderTurns(root, turns, rows, activityDetail) {
   const follow = root.scrollHeight - root.clientHeight - root.scrollTop < 36;
+  root.dataset.activityDetail = activityDetail;
+  const hideActivity = activityDetail === "none";
   reconcile(root, turns, rows, turn => turn.key ?? turn.id, () => {
     const node = element("article", "codex-turn");
     const items = element("div", "codex-turn-items");
@@ -17,9 +22,9 @@ function renderTurns(root, turns, rows) {
     node.append(items, note);
     return Object.assign(node, { items, note, rows: new Map() });
   }, (row, turn) => {
-    row.note.textContent = [turn.truncated ? "Earlier activity omitted." : "",
-      ["failed", "interrupted"].includes(turn.status) ? stateName(turn.status) : ""].filter(Boolean).join(" ");
-    row.note.hidden = !row.note.textContent;
+    setText(row.note, [turn.truncated && !hideActivity ? "Earlier activity omitted." : "",
+      ["failed", "interrupted"].includes(turn.status) ? stateName(turn.status) : ""].filter(Boolean).join(" "));
+    setHidden(row.note, !row.note.textContent);
     reconcile(row.items, turn.items, row.rows, item => item.id, item => {
       if (item.kind === "user" || item.kind === "assistant") {
         const node = element("section", `codex-message codex-${item.kind}`);
@@ -28,19 +33,24 @@ function renderTurns(root, turns, rows) {
         return Object.assign(node, { content });
       }
       const node = element("details", "codex-activity");
-      const title = element("summary");
+      const summary = element("summary");
+      const title = element("span", "codex-activity-label");
+      const kind = element("span", "codex-activity-kind", item.kind === "reasoning" ? "Thinking" : "Tool call");
+      summary.append(kind, title);
       const content = element("pre");
-      node.append(title, content);
+      node.append(summary, content);
       return Object.assign(node, { summaryLabel: title, content });
     }, (itemRow, item) => {
       if (itemRow.summaryLabel) {
         const label = [item.title, stateName(item.status)].filter(Boolean).join(" · ");
-        if (itemRow.summaryLabel.textContent !== label) itemRow.summaryLabel.textContent = label;
-        if (itemRow.content.textContent !== item.text) itemRow.content.textContent = item.text;
+        setHidden(itemRow, hideActivity);
+        setText(itemRow.summaryLabel, label);
+        setText(itemRow.content, item.text);
       } else {
         renderMarkdown(itemRow.content, item.text);
       }
     });
+    setHidden(row, hideActivity && row.note.hidden && !row.items.querySelector(".codex-message"));
   });
   if (follow) root.scrollTop = root.scrollHeight;
 }
@@ -93,6 +103,9 @@ export function codexPanel(request, stream) {
       chat.append(actions);
       const send = button(actions, "Send", submit, true);
       const stop = button(actions, "Stop", () => command("stop", { id: current.activeRequest }));
+      const detail = button(actions, "", cycleActivityDetail);
+      detail.classList.add("codex-activity-detail");
+      detail.title = "Cycle Codex activity detail";
       const retry = button(actions, "Retry connection", () => startAttached());
       retry.hidden = true;
       const enter = field(actions, "Send shortcut", "select");
@@ -104,10 +117,28 @@ export function codexPanel(request, stream) {
       let machines = new Map(), catalog, generation = 0, creating = false, createKey;
       let route, online = false, current, busy = false, draft;
       let history = [];
+      let detailIndex = Math.max(0, activityDetails.findIndex(([mode]) => mode === view.params.activityDetail));
       let startAttached;
       const turns = new Map(), approvals = new Map();
       const routeFor = machine => `${api}/${encodeURIComponent(machine)}`;
       const machineName = machine => machines.get(machine) || view.params.machine || machine;
+
+      function renderTranscript() {
+        renderTurns(transcript, history, turns, activityDetails[detailIndex][0]);
+      }
+
+      function updateActivityDetail() {
+        const [, label] = activityDetails[detailIndex];
+        detail.textContent = `Detail · ${label}`;
+        detail.setAttribute("aria-label", `Activity detail · ${label}`);
+        renderTranscript();
+      }
+
+      function cycleActivityDetail() {
+        detailIndex = (detailIndex + 1) % activityDetails.length;
+        updateActivityDetail();
+        view.setParams({ activityDetail: activityDetails[detailIndex][0] });
+      }
 
       function populateEfforts() {
         const selected = catalog?.models.find(item => item.id === model.value);
@@ -268,7 +299,7 @@ export function codexPanel(request, stream) {
               info.textContent = [stage, next.notice].filter(Boolean).join(" · ");
               if (next.reset) history = next.turns;
               else if (next.turns.length) history[history.length - 1] = next.turns[0];
-              renderTurns(transcript, history, turns);
+              renderTranscript();
               renderApprovals(next.approvals);
               chatControls();
             });
@@ -294,6 +325,8 @@ export function codexPanel(request, stream) {
       }
 
       function chatControls() {
+        const badge = !online || current.loading ? null : current.session.active ? workingBadge : readyBadge;
+        if (view.badge !== badge) view.setBadge(badge);
         send.disabled = !online || busy || current?.loading || current?.session.active;
         stop.disabled = !online || busy || !current?.activeRequest || current.stopping;
         for (const row of approvals.values())
@@ -337,6 +370,7 @@ export function codexPanel(request, stream) {
 
       setupControls();
       chatControls();
+      updateActivityDetail();
       if (view.params.host && view.params.session) attach(view.params.host, view.params.session, undefined, true);
       else loadHosts();
       return () => lifetime.abort();

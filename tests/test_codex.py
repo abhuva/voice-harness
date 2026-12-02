@@ -411,7 +411,7 @@ class CodexTests(unittest.TestCase):
             launch.assert_not_called()
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
-    def test_codex_panel_streams_activity_and_accepts_an_approval(self):
+    def test_codex_panel_switches_activity_detail_and_accepts_an_approval(self):
         self.app = QApplication.instance() or QApplication(["voice-harness-codex-tests"])
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
@@ -444,13 +444,74 @@ class CodexTests(unittest.TestCase):
                    "document.querySelector('#codex-launchers button').click()")
         wait_for("!!document.querySelector('.codex-setup button.primary:enabled')")
         ensure_start.assert_called_once_with()
+        badge = "document.querySelector('[data-type=codex] [data-trellis-part=tab-badge]')"
+        self.assertTrue(javascript(f"{badge}.hidden"))
         javascript(f"document.querySelector('.codex-setup input[type=text]').value = {json.dumps(str(self.project))};"
                    "document.querySelector('.codex-setup button.primary').click()")
         wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')")
+        self.assertEqual(javascript(f"{badge}.title"), "Ready")
+        self.assertEqual(javascript(f"{badge}.dataset.tone"), "good")
+        ready_color = javascript(f"getComputedStyle({badge}).backgroundColor")
         javascript("document.querySelector('.codex-chat textarea').value = 'Fixture prompt';"
                    "document.querySelector('.codex-chat button.primary').click()")
         wait_for("document.querySelector('.codex-approval')?.textContent.includes('fixture command')")
-        self.assertTrue(javascript("document.querySelector('.codex-transcript').textContent.includes('Checking fixture')"))
+        self.assertEqual(javascript(f"{badge}.title"), "Working")
+        self.assertEqual(javascript(f"{badge}.dataset.tone"), "warn")
+        self.assertNotEqual(javascript(f"getComputedStyle({badge}).backgroundColor"), ready_color)
+        detail = "document.querySelector('.codex-activity-detail')"
+        summaries = "[...document.querySelectorAll('.codex-activity summary')]"
+        visible_activity = "[...document.querySelectorAll('.codex-activity')].some(row => row.getClientRects().length)"
+        self.assertEqual(javascript(f"{detail}.textContent"), "Detail · Full")
+        labels = javascript(f"{summaries}.map(row => row.innerText)")
+        self.assertTrue(labels[0].startswith("Reasoning summary"))
+        self.assertTrue(labels[1].startswith("fixture command"))
+
+        javascript(f"{detail}.click()")
+        self.assertEqual(javascript(f"{detail}.textContent"), "Detail · Simplified")
+        self.assertEqual(javascript(f"{summaries}.map(row => row.innerText)"), ["Thinking", "Tool call"])
+        javascript(f"{summaries}.forEach(row => row.click())")
+        self.assertEqual(javascript(f"{summaries}.map(row => row.innerText)"), labels)
+        self.assertEqual(javascript(
+            "[...document.querySelectorAll('.codex-activity[open] pre')].map(row => row.innerText)"),
+            ["Checking fixture", "live fixture output"])
+
+        javascript(f"{detail}.click()")
+        self.assertEqual(javascript(f"{detail}.textContent"), "Detail · None")
+        self.assertFalse(javascript(visible_activity))
+        self.assertEqual(javascript("document.querySelector('.codex-user .message-markdown').innerText"),
+                         "Fixture prompt")
+        self.assertTrue(javascript("!!document.querySelector('.codex-approval button:enabled')"))
         javascript("document.querySelector('.codex-approval button').click()")
         wait_for("document.querySelector('.codex-assistant .message-markdown strong')?.textContent === 'reply'")
+        wait_for(f"{badge}.title === 'Ready'")
         self.assertFalse(javascript("!!document.querySelector('.codex-approval')"))
+        self.assertFalse(javascript(visible_activity))
+        javascript(f"{detail}.click()")
+        self.assertEqual(javascript(f"{detail}.textContent"), "Detail · Full")
+        self.assertTrue(javascript(visible_activity))
+        self.assertIn("Exit code 0", javascript("document.querySelector('.codex-activity:last-of-type pre').innerText"))
+
+        javascript(f"{detail}.click();"
+                   "document.querySelector('#workspace-name').click();"
+                   "document.querySelector('#save-current-workspace').click()")
+        wait_for("document.querySelector('#workspace-save-status')?.textContent === 'Workspace saved.'")
+        _, saved = self.request("GET", "/api/workspaces")
+        first = next(view for view in saved["layout"]["views"].values() if view["type"] == "codex")
+        second_path, second_id = self.create("/api/codex/local/sessions")
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "codex-tabs", "views": ["first", "second"], "selected": "first"},
+                  "views": {"first": first, "second": {"type": "codex", "params": {"host": "local", "session": second_id}}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": saved["revision"], "layout": layout})[0], 200)
+        javascript("window.codexFixtureBeforeReload = true")
+        window.web_view.reload()
+        wait_for(f"!window.codexFixtureBeforeReload && {detail}?.textContent === 'Detail · Simplified'"
+                 " && !!document.querySelector('.codex-assistant .message-markdown strong')", 10)
+        self.assertEqual(javascript(f"{summaries}.map(row => row.innerText)"), ["Thinking", "Tool call"])
+        first_badge = "document.querySelector('[role=tab][data-view=first] [data-trellis-part=tab-badge]')"
+        second_badge = "document.querySelector('[role=tab][data-view=second] [data-trellis-part=tab-badge]')"
+        wait_for(f"{first_badge}?.title === 'Ready' && {second_badge}?.title === 'Ready'")
+        self.assertEqual(self.request("PUT", second_path + "/send", {"id": uuid4().hex, "text": "Other fixture prompt"})[0],
+                         202)
+        wait_for(f"{second_badge}.title === 'Working'")
+        self.assertEqual(javascript(f"{first_badge}.title"), "Ready")
+        self.assertTrue(javascript(f"{second_badge}.closest('[role=tab]').getAttribute('aria-label').endsWith('Working')"))
