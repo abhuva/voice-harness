@@ -1,12 +1,13 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import http.client
 import json
 import os
 from pathlib import Path
 from socket import socket
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
@@ -16,9 +17,10 @@ from PyQt6 import sip
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from voice_harness.codex_activity import turn_snapshot, turn_view, update_delta, update_item
 from voice_harness.codex_bridge import CodexBridge
-from voice_harness.codex_rpc import codex_executable
-from voice_harness.codex_service import CodexServer
+from voice_harness.codex_rpc import CodexRpc, codex_executable
+from voice_harness.codex_service import CodexServer, key_file
 from voice_harness.codex_startup import CodexStartup
 from voice_harness.contracts import VoiceError
 from voice_harness.workspace_app import WorkspaceServer
@@ -30,6 +32,97 @@ except ImportError:
 
 
 FIXTURE = Path(__file__).with_name("fixtures") / "codex_app_server.py"
+
+
+class CodexProtocolTests(unittest.TestCase):
+    def test_summary_deltas_keep_index_order_until_the_completed_item(self):
+        turn = turn_view({"id": "turn", "status": "inProgress"})
+        for index, delta in [(1, "Second"), (0, "Fir"), (0, "st"), (1, " section")]:
+            update_delta(turn, "item/reasoning/summaryTextDelta",
+                         {"itemId": "reasoning", "summaryIndex": index, "delta": delta})
+        frame = turn_snapshot(turn)
+        self.assertEqual(frame["items"][0]["text"], "First\nSecond section")
+        self.assertNotIn("summaries", frame)
+        update_item(turn, {"id": "reasoning", "type": "reasoning", "summary": ["Final", "summary"]}, "completed")
+        self.assertEqual(turn_snapshot(turn)["items"][0]["text"], "Final\nsummary")
+        self.assertEqual(turn["summaries"], {})
+
+    def test_request_deadline_terminates_a_child_that_never_reads_stdin(self):
+        rpc = CodexRpc([sys.executable, "-c", "import time; time.sleep(15)"], Path.cwd(), Mock(), Mock())
+        self.addCleanup(rpc.close)
+        start = monotonic()
+        with patch("voice_harness.codex_rpc.RPC_SECONDS", 0.3):
+            with self.assertRaisesRegex(VoiceError, "did not acknowledge"):
+                rpc.call("fixture", {"input": "x" * (1024 * 1024)})
+        self.assertLess(monotonic() - start, 2)
+        self.assertIsNotNone(rpc.process.wait(timeout=2))
+
+    def test_close_releases_a_blocked_pipe_writer(self):
+        writing = Event()
+        popen = subprocess.Popen
+
+        def watch_pipe(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            stdin = process.stdin
+            write = stdin.write
+
+            def watched_write(frame):
+                writing.set()
+                return write(frame)
+
+            stdin.write = watched_write
+            return process
+
+        with patch("voice_harness.codex_rpc.subprocess.Popen", side_effect=watch_pipe):
+            rpc = CodexRpc([sys.executable, "-c", "import time; time.sleep(15)"], Path.cwd(), Mock(), Mock())
+        self.addCleanup(rpc.close)
+        with ThreadPoolExecutor(1) as pool:
+            request = pool.submit(rpc.call, "fixture", {"input": "x" * (1024 * 1024)})
+            try:
+                self.assertTrue(writing.wait(2))
+            finally:
+                rpc.close()
+            with self.assertRaisesRegex(VoiceError, "disconnected"):
+                request.result(timeout=2)
+        self.assertFalse(rpc.writer.is_alive())
+        self.assertIsNotNone(rpc.process.poll())
+
+    def test_key_publishers_reuse_the_first_complete_key(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "service.key"
+        contenders = Barrier(2, timeout=3)
+
+        def generate(_):
+            value = "a" if contenders.wait() == 0 else "b"
+            return value * 43
+
+        with patch("voice_harness.codex_service.token_urlsafe", side_effect=generate), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(key_file, path)
+            second = pool.submit(key_file, path)
+            self.assertEqual(first.result(timeout=4), second.result(timeout=4))
+        self.assertEqual(path.read_text().strip(), first.result())
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_posix_keys_ignore_umask_and_refuse_exposed_keys(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "service.key"
+        previous = os.umask(0o777)
+        try:
+            value = key_file(path)
+        finally:
+            os.umask(previous)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.chmod(0o644)
+        with self.assertRaisesRegex(VoiceError, "rotate the key"):
+            key_file(path)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(path.read_text().strip(), value)
+
+    def test_bind_failure_preserves_the_socket_error(self):
+        with socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with self.assertRaises(OSError):
+                CodexServer(listener.getsockname(), Path.cwd(), [])
 
 
 class CodexExecutableTests(unittest.TestCase):
@@ -209,9 +302,65 @@ class CodexTests(unittest.TestCase):
             with patch("voice_harness.codex_bridge.PORT", reserved.getsockname()[1]):
                 self.assertEqual(self.monitor.codex.local_state(), "absent")
 
+    def test_catalog_route_has_its_own_timeout(self):
+        with patch("voice_harness.codex_bridge.HTTPConnection", wraps=http.client.HTTPConnection) as connection:
+            self.assertEqual(self.request("GET", "/api/codex/local/catalog")[0], 200)
+            self.assertEqual(self.request("GET", "/api/codex/local/sessions")[0], 200)
+        catalog, sessions = [call.kwargs["timeout"] for call in connection.call_args_list]
+        self.assertGreaterEqual(catalog, 48)
+        self.assertEqual(sessions, 16)
+
+    def test_invalid_unicode_leaves_the_receipt_available_for_valid_input(self):
+        path, ident = self.create("/api/codex/local/sessions")
+        submit = uuid4().hex
+        self.assertEqual(self.request("PUT", path + "/send", {"id": submit, "text": "\ud800"}),
+                         (409, {"error": "The prompt contains invalid Unicode text."}))
+        session = self.service.sessions.get("local", ident)
+        self.assertNotIn(submit, session.record["receipts"])
+        self.assertEqual(self.request("PUT", path + "/send", {"id": submit, "text": "Grüße 🐈"})[0], 202)
+        with self.response("GET", path + "/events") as stream:
+            live = self.until(stream, lambda state: state["approvals"])
+            self.assertEqual(live["turns"][-1]["items"][0]["text"], "Grüße 🐈")
+
+    def test_stale_disconnect_and_approval_during_transport_teardown(self):
+        _, ident = self.create("/api/codex/local/sessions")
+        session = self.service.sessions.get("local", ident)
+        stale, rpc = Mock(), Mock()
+        session.rpc = stale
+        with patch("voice_harness.codex_sessions.background"):
+            session.send({"id": uuid4().hex, "text": "fixture"})
+        receipt = session.active
+        session.disconnected(stale)
+        self.assertIs(session.active, receipt)
+        session.rpc = rpc
+        closing, release = Event(), Event()
+
+        def fail_start(*_):
+            with session.changed:
+                session.approvals["fixture"] = {"decisions": ["accept"]}
+            raise VoiceError("fixture failure")
+
+        def close():
+            closing.set()
+            self.assertTrue(release.wait(2))
+
+        rpc.call.side_effect, rpc.close.side_effect = fail_start, close
+        with patch.object(session, "connect", return_value=rpc), ThreadPoolExecutor(1) as pool:
+            work = pool.submit(session._send, receipt, "fixture")
+            try:
+                self.assertTrue(closing.wait(2))
+                with self.assertRaisesRegex(VoiceError, "approval is no longer available"):
+                    session.approve({"id": "fixture", "decision": "accept"})
+                with self.assertRaisesRegex(VoiceError, "active turn"):
+                    session.send({"id": uuid4().hex, "text": "too early"})
+            finally:
+                release.set()
+            work.result(timeout=3)
+        rpc.close.side_effect = None
+        self.assertIsNone(session.active)
+
     def test_simultaneous_cold_start_requests_share_one_detached_launch(self):
-        started, ready = Event(), Event()
-        self.addCleanup(ready.set)
+        started, joined, ready = Event(), Event(), Event()
         startup = CodexStartup(self.root, lambda: "ready" if ready.is_set() else "absent")
         job, process = Mock(), Mock()
         process.poll.return_value = None
@@ -221,11 +370,20 @@ class CodexTests(unittest.TestCase):
             self.assertTrue(ready.wait(2))
             return job, process
 
-        with patch.object(startup, "launch", side_effect=launch) as launcher, ThreadPoolExecutor(2) as pool:
+        class ObservedFuture(Future):
+            def result(self, *args, **kwargs):
+                joined.set()
+                return super().result(*args, **kwargs)
+
+        with (patch.object(startup, "launch", side_effect=launch) as launcher,
+              patch("voice_harness.codex_startup.Future", ObservedFuture), ThreadPoolExecutor(2) as pool):
             first = pool.submit(startup.ensure)
-            self.assertTrue(started.wait(2))
-            second = pool.submit(startup.ensure)
-            ready.set()
+            try:
+                self.assertTrue(started.wait(2))
+                second = pool.submit(startup.ensure)
+                self.assertTrue(joined.wait(2))
+            finally:
+                ready.set()
             self.assertEqual(first.result(timeout=3), {"state": "running"})
             self.assertEqual(second.result(timeout=3), {"state": "running"})
         launcher.assert_called_once()

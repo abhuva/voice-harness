@@ -11,7 +11,7 @@ from threading import Condition, Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
-from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn_view, update_delta, update_item
+from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn_snapshot, turn_view, update_delta, update_item
 from .codex_rpc import CodexRpc, NO_WINDOW
 from .contracts import VoiceError
 
@@ -23,6 +23,7 @@ APPROVALS = {
     "item/permissions/requestApproval": "Grant permissions for this turn",
 }
 PERMISSIONS = "item/permissions/requestApproval"
+CATALOG_RPC_SECONDS = 48
 LOG = logging.getLogger(__name__)
 
 
@@ -64,15 +65,18 @@ class CodexSessions:
         return str(root)
 
     def catalog(self, scope):
+        deadline = monotonic() + CATALOG_RPC_SECONDS
         with self.catalog_lock:
             if self.catalog_cache is None or monotonic() - self.catalog_cache[0] > 45:
+                if monotonic() >= deadline:
+                    raise VoiceError("Timed out waiting for the Codex model catalog.")
                 rpc = CodexRpc(self.command, self.root, reject_unsolicited, lambda _: None)
                 try:
-                    rpc.initialize()
+                    rpc.initialize(deadline=deadline)
                     models = []
                     cursor = None
                     while True:
-                        page = rpc.call("model/list", {"limit": 100, "cursor": cursor})
+                        page = rpc.call("model/list", {"limit": 100, "cursor": cursor}, deadline=deadline)
                         models.extend({
                             "id": model["model"], "name": model["displayName"],
                             "efforts": [effort["reasoningEffort"] for effort in model["supportedReasoningEfforts"]],
@@ -81,7 +85,7 @@ class CodexSessions:
                         cursor = page.get("nextCursor")
                         if not cursor or len(models) >= 300:
                             break
-                    auth = rpc.call("account/read", {"refreshToken": False})
+                    auth = rpc.call("account/read", {"refreshToken": False}, deadline=deadline)
                     ready = bool(auth.get("account")) or not auth.get("requiresOpenaiAuth", True)
                     self.catalog_cache = monotonic(), {"models": models, "signedIn": ready}
                 finally:
@@ -142,7 +146,8 @@ class CodexSessions:
 
 def reject_unsolicited(rpc, message):
     if "id" in message:
-        rpc.write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported client request."}})
+        rpc.write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported client request."}},
+                  wait=False)
 
 
 class CodexSession:
@@ -217,7 +222,7 @@ class CodexSession:
                         "notice": self.record["notice"],
                         "approvals": [request["view"] for request in self.approvals.values()],
                         "reset": reset,
-                        "turns": [{**turn, "items": list(turn["items"].values())} for turn in turns],
+                        "turns": [turn_snapshot(turn) for turn in turns],
                     }
                     frame = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             yield (frame or b"") + b"\n"
@@ -309,12 +314,16 @@ class CodexSession:
         if not isinstance(ident, str) or not IDENT.fullmatch(ident) or not isinstance(prompt, str) \
                 or not prompt.strip() or len(prompt) > MAX_TEXT:
             raise VoiceError(f"Enter a prompt of 1–{MAX_TEXT} characters.")
+        try:
+            prompt.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise VoiceError("The prompt contains invalid Unicode text.") from exc
         with self.changed:
             if ident in self.record["receipts"]:
                 return
             if self.closed or self.active:
                 raise VoiceError("This session already has an active turn or is stopping.")
-            receipt = {"id": None, "stopping": False, "interrupting": False}
+            receipt = {"id": None, "rpc": None, "stopping": False, "interrupting": False}
             old = self.record.copy()
             self.record.update(pending=ident, receipts=[*old["receipts"], ident], notice="")
             try:
@@ -341,6 +350,7 @@ class CodexSession:
                 if receipt["stopping"]:
                     self.finish("interrupted")
                     return
+                receipt["rpc"] = rpc
                 self.record["branch"] = current_branch
                 thread = self.record["thread"]
             result = rpc.call("turn/start", {"threadId": thread, "input": [{"type": "text", "text": prompt}],
@@ -357,8 +367,11 @@ class CodexSession:
             with self.changed:
                 if self.active is not receipt:
                     return
-                if rpc is self.rpc:
+                if rpc is not None and rpc is self.rpc:
                     self.rpc = None
+                    receipt["rpc"] = None
+                    self.approvals.clear()
+                    self.signal()
             try:
                 if rpc:
                     rpc.close()
@@ -396,9 +409,9 @@ class CodexSession:
 
     def interrupt_if_ready(self):
         receipt = self.active
-        if receipt["stopping"] and receipt["id"] and not receipt["interrupting"]:
+        if receipt["stopping"] and receipt["id"] and receipt["rpc"] and not receipt["interrupting"]:
             receipt["interrupting"] = True
-            background(self._interrupt, self.rpc, receipt)
+            background(self._interrupt, receipt["rpc"], receipt)
 
     def _interrupt(self, rpc, receipt):
         try:
@@ -432,7 +445,8 @@ class CodexSession:
                         del self.approvals[ident]
                         self.signal()
                 return
-            if rpc is not self.rpc or not self.active or params.get("threadId") != self.record["thread"]:
+            if (rpc is not self.rpc or not self.active or self.active["rpc"] is not rpc
+                    or params.get("threadId") != self.record["thread"]):
                 reject_unsolicited(rpc, message)
                 return
             ident = (params.get("turn") or {}).get("id") or params.get("turnId")
@@ -497,7 +511,7 @@ class CodexSession:
 
     def disconnected(self, rpc):
         with self.changed:
-            if rpc is self.rpc and self.active:
+            if rpc is self.rpc and self.active and self.active["rpc"] is rpc:
                 self.finish("interrupted", "Codex disconnected during a turn. Check the conversation before sending again.")
 
     def close(self):

@@ -61,7 +61,8 @@ for line in sys.stdin:
         notify("turn/started", turn=turn)
         reasoning = {"type": "reasoning", "id": "summary", "summary": ["Checking fixture"],
                      "content": ["Must never be exposed"]}
-        notify("item/reasoning/summaryTextDelta", turnId=turn["id"], itemId="summary", delta="Checking fixture")
+        notify("item/reasoning/summaryTextDelta", turnId=turn["id"], itemId="summary",
+               summaryIndex=0, delta="Checking fixture")
         notify("item/completed", turnId=turn["id"], item=reasoning)
         item = {"type": "commandExecution", "id": "tool", "command": "fixture command", "status": "inProgress"}
         notify("item/started", turnId=turn["id"], item=item)

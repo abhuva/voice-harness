@@ -81,6 +81,10 @@ to recognize duplicate submissions.
 | `var/codex-peers.json` | Configured remote endpoints and keys on the Monitor machine |
 | `var/codex-startup.log` | Output of the local service launcher when started by Monitor |
 
+On POSIX, the service refuses keys with permissions broader than `0600`.
+Restrict an exposed key to its owner and rotate it before restarting. Update
+any clients configured with the previous key.
+
 ## Verification
 
 Run `.\scripts\test.ps1 -Pattern test_codex.py` for the synthetic App

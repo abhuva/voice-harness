@@ -5,9 +5,12 @@ from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import re
 from secrets import token_urlsafe
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 from threading import Thread
 
 from .codex_rpc import codex_executable
@@ -22,18 +25,45 @@ FRAME_LIMIT = 16 * 1024 * 1024
 KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
 SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|send|stop|approve)")
 LOG = logging.getLogger(__name__)
+POSIX = os.name == "posix"
+
+
+def read_key(path):
+    with path.open(encoding="ascii") as file:
+        if POSIX and S_IMODE(os.fstat(file.fileno()).st_mode) & ~0o600:
+            raise VoiceError(f"{path.name} has unsafe permissions. Restrict it to the owner and rotate the key.")
+        value = file.read().strip()
+    if not KEY.fullmatch(value):
+        raise VoiceError(f"Invalid service key in {path.name}.")
+    return value
 
 
 def key_file(path):
     try:
-        with path.open("x", encoding="ascii") as file:
-            file.write(token_urlsafe(32) + "\n")
-    except FileExistsError:
+        return read_key(path)
+    except FileNotFoundError:
         pass
-    value = path.read_text(encoding="ascii").strip()
-    if not KEY.fullmatch(value):
-        raise VoiceError(f"Invalid service key in {path.name}.")
-    return value
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="ascii", prefix=f".{path.name}-", dir=path.parent,
+                                delete=False) as file:
+            temporary = Path(file.name)
+            if POSIX:
+                os.fchmod(file.fileno(), 0o600)
+            file.write(token_urlsafe(32) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        try:
+            if POSIX:
+                os.link(temporary, path)
+            else:
+                temporary.rename(path)  # On Windows rename fails if the destination exists.
+        except FileExistsError:
+            pass
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return read_key(path)
 
 
 def remote_settings(directory):
@@ -47,7 +77,8 @@ def remote_settings(directory):
 
 
 class Listener(ThreadingHTTPServer):
-    allow_reuse_address = False
+    allow_reuse_address = POSIX
+    allow_reuse_port = False
 
     def __init__(self, address, scope):
         super().__init__(address, CodexHandler)
@@ -57,8 +88,9 @@ class Listener(ThreadingHTTPServer):
 class CodexServer(Listener):
     def __init__(self, address, root, command, remote_address=None):
         # Claim the port before touching session state.
-        super().__init__(address, "local")
         self.remote = None
+        self.sessions = None
+        super().__init__(address, "local")
         try:
             if remote_address is not None:
                 self.remote = Listener(remote_address, "remote")
@@ -74,16 +106,15 @@ class CodexServer(Listener):
             if self.remote:
                 self.remote.sessions = self.sessions
         except BaseException:
-            if self.remote:
-                self.remote.server_close()
-            super().server_close()
+            self.server_close()
             raise
 
     def server_close(self):
         super().server_close()
-        if self.remote:
+        if self.remote is not None:
             self.remote.server_close()
-        self.sessions.close()
+        if self.sessions is not None:
+            self.sessions.close()
 
 
 class CodexHandler(BaseHTTPRequestHandler):

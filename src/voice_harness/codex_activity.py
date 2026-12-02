@@ -58,9 +58,14 @@ def put_item(turn, ident, kind, title, text, status):
         earliest = next((key for key, item in items.items() if item["kind"] in ("tool", "reasoning")),
                         list(items)[1])
         items.pop(earliest)
+        turn["summaries"].pop(earliest, None)
         turn["truncated"] = True
+    if kind == "reasoning" and status == "completed":
+        turn["summaries"].pop(ident, None)
+    else:
+        text = text or previous.get("text", "")
     items[ident] = {"id": ident, "kind": kind, "title": bounded(title)[:400],
-                    "text": bounded(text or previous.get("text", "")), "status": status}
+                    "text": bounded(text), "status": status}
 
 
 def update_item(turn, item, status):
@@ -77,11 +82,24 @@ def update_delta(turn, method, params):
     previous = turn["items"].get(ident, {})
     before = previous.get("text", "")
     if len(before) <= MAX_TEXT:
-        put_item(turn, ident, kind, previous.get("title", title), before + params["delta"], "running")
+        if kind == "reasoning":
+            sections = turn["summaries"].setdefault(ident, {})
+            index = params["summaryIndex"]
+            sections[index] = (sections.get(index, "") + params["delta"])[:MAX_TEXT + 1]
+            text = "\n".join(sections[key] for key in sorted(sections))
+        else:
+            text = before + params["delta"]
+        put_item(turn, ident, kind, previous.get("title", title), text, "running")
 
 
 def turn_view(turn):
-    display = {"id": turn["id"], "status": turn["status"], "items": {}, "truncated": False}
+    display = {"id": turn["id"], "status": turn["status"], "items": {}, "truncated": False, "summaries": {}}
     for item in turn.get("items", []):
         update_item(display, item, "completed")
     return display
+
+
+def turn_snapshot(turn):
+    return {key: value for key, value in turn.items() if key != "summaries"} | {
+        "items": list(turn["items"].values())
+    }

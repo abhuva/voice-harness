@@ -167,16 +167,37 @@ Office PC checkout, so check out the desired branch there.
 }
 ```
 
-Start the service on Office PC with `-Remote` before connecting from the
-laptop. Monitor starts its local service on demand, while the Office PC service
-has its own launcher. Publish the remote loopback listener on port 18774
+On a fresh installation, start the service on Office PC before connecting
+from the laptop.
+
+```powershell
+.\scripts\start-codex.ps1 -Remote
+```
+
+If Monitor already started a local-only Codex service on Office PC, wait for
+its active turns to finish. Close the local Codex panels so they leave the
+service stopped during the switch. In PowerShell, look up the listener on
+port 18773 and inspect the owning process.
+
+```powershell
+Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 18773 -State Listen |
+    Select-Object OwningProcess
+Get-CimInstance Win32_Process -Filter 'ProcessId = <OwningProcess>' |
+    Select-Object ProcessId, Name, CommandLine
+```
+
+Replace `<OwningProcess>` with the reported process ID. Confirm that the
+command line runs `voice_harness.codex_service` for the expected installation.
+Stop that process with `Stop-Process -Id <OwningProcess>`, then run
+`.\scripts\start-codex.ps1 -Remote`.
+
+Publish the remote loopback listener on port 18774
 through private Tailscale Serve on a free HTTPS port and grant the operator's
 Tailnet devices access to that HTTPS port.
 Set `allow_full` to `true` only if you intend to offer remote Full access to
 holders of the remote key.
 
 ```powershell
-.\scripts\start-codex.ps1 -Remote
 # In a second terminal
 tailscale serve --bg --https=8443 http://127.0.0.1:18774
 ```

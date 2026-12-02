@@ -6,7 +6,8 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from .codex_service import FRAME_LIMIT, KEY, PORT, SESSION_ROUTE
+from .codex_service import FRAME_LIMIT, KEY, PORT, SESSION_ROUTE, read_key
+from .codex_sessions import CATALOG_RPC_SECONDS
 from .codex_startup import CodexStartup
 from .contracts import VoiceError
 from .windows_process import windows_listener_pids
@@ -22,10 +23,7 @@ class CodexBridge:
         self.startup = CodexStartup(directory.parent, self.local_state)
 
     def local_key(self):
-        key = (self.directory / "codex-service.key").read_text(encoding="ascii").strip()
-        if not KEY.fullmatch(key):
-            raise ValueError
-        return key
+        return read_key(self.directory / "codex-service.key")
 
     def local_state(self):
         if os.name == "nt" and windows_listener_pids(PORT) == set():
@@ -42,7 +40,7 @@ class CodexBridge:
                     reply = json.loads(response.read(FRAME_LIMIT + 1))
                     if isinstance(reply, dict) and isinstance(reply.get("sessions"), list):
                         return "ready"
-        except (OSError, ValueError, HTTPException, RecursionError):
+        except (OSError, ValueError, VoiceError, HTTPException, RecursionError):
             pass
         finally:
             http.close()
@@ -96,15 +94,16 @@ class CodexBridge:
             return handler.json(404, {"error": "Unknown Codex host or route."})
         http = None
         streaming = False
+        timeout = CATALOG_RPC_SECONDS + 12 if endpoint == "/v1/catalog" else 16
         try:
             if ident == "local":
                 key = self.local_key()
-                http = HTTPConnection("127.0.0.1", PORT, timeout=16)
+                http = HTTPConnection("127.0.0.1", PORT, timeout=timeout)
             else:
                 _, host, port, key = peers[ident]
-                http = HTTPSConnection(host, port, timeout=16)
+                http = HTTPSConnection(host, port, timeout=timeout)
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-            body = json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8", "backslashreplace") if data is not None else None
             http.request(handler.command, endpoint, body=body, headers=headers)
             with http.getresponse() as response:
                 if watch and response.status == 200 and response.headers.get_content_type() == "application/x-ndjson":
@@ -122,6 +121,8 @@ class CodexBridge:
                     return
                 if response.headers.get_content_type() == "application/json" and 200 <= response.status <= 599:
                     return handler.json(response.status, json.loads(response.read(FRAME_LIMIT + 1)))
+        except VoiceError as exc:
+            return handler.json(409, {"error": str(exc)})
         except (OSError, ValueError, HTTPException):
             pass
         finally:
