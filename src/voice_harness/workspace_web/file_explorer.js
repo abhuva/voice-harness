@@ -1,4 +1,4 @@
-import { button, status } from "./operator_forms.js";
+import { button, field, status } from "./operator_forms.js";
 import { element, localTime, reconcile, setHidden, setText } from "./view.js";
 
 const endpoint = "/api/explorer";
@@ -65,21 +65,80 @@ export function fileExplorer(request, openEditor) {
       divider.setAttribute("aria-valuenow", "50");
       const files = element("section", "explorer-pane");
       files.setAttribute("aria-label", "Files");
+      const fileHeader = element("div", "explorer-file-header");
       const location = element("h3", "explorer-location", "Files");
+      fileHeader.append(location);
+      const create = iconButton(fileHeader, "Create file", icon("create", "+"), promptForFile);
+      create.disabled = true;
+      files.append(fileHeader);
+      const created = status(files);
       const empty = status(files);
       const list = element("ul", "explorer-files");
       const filePager = pager("File pages", page => change("filePage", { page }));
       filePager.render(null);
-      files.prepend(location);
       files.append(list, filePager.node);
       panes.append(folders, divider, files);
       panel.append(toolbar, panes);
       root.append(panel);
 
-      let context, selectedFile, split = 50;
+      const dialog = element("dialog", "explorer-create-dialog");
+      dialog.setAttribute("aria-label", "Create file");
+      const form = element("form", "dialog-stack");
+      const heading = element("header", "dialog-header");
+      heading.append(element("h2", "", "Create file"));
+      const destination = element("p", "muted");
+      form.append(heading, destination);
+      const filename = field(form, "Filename", "text", { required: true, autocomplete: "off", autofocus: true });
+      const createStatus = status(form);
+      createStatus.classList.add("feedback");
+      const controls = element("footer", "dialog-actions");
+      const cancel = button(controls, "Cancel", () => dialog.close());
+      const submit = button(controls, "Create file", undefined, true);
+      submit.type = "submit";
+      form.append(controls);
+      dialog.append(form);
+      document.body.append(dialog);
+
+      let context, selectedFile, createTarget, split = 50;
       let actions = Promise.resolve();
       const fileRows = new Map(), treeRows = new Map();
       const send = body => request(endpoint, { ...body, view: view.id }, false, signal);
+
+      function promptForFile() {
+        createTarget = context;
+        filename.value = "";
+        delete createStatus.dataset.kind;
+        setText(createStatus, "");
+        setText(created, "");
+        setText(destination, createTarget.location);
+        dialog.showModal();
+      }
+
+      dialog.addEventListener("cancel", event => {
+        if (submit.disabled) event.preventDefault();
+      });
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (submit.disabled) return;
+        const { root, path } = createTarget;
+        filename.disabled = cancel.disabled = submit.disabled = true;
+        delete createStatus.dataset.kind;
+        setText(createStatus, "Creating file…");
+        try {
+          const result = await dispatch({ action: "createFile", root, path, name: filename.value });
+          if (signal.aborted) return;
+          if (context.root === root && context.location === createTarget.location)
+            setText(created, `Created ${result.created}.`);
+          dialog.close();
+        } catch (error) {
+          if (signal.aborted) return;
+          createStatus.dataset.kind = "error";
+          setText(createStatus, error.message);
+        } finally {
+          filename.disabled = cancel.disabled = submit.disabled = false;
+          if (dialog.open) filename.focus();
+        }
+      });
 
       function resize(value) {
         split = Math.max(20, Math.min(80, Math.round(value)));
@@ -205,6 +264,7 @@ export function fileExplorer(request, openEditor) {
         if (!context || result.root !== context.root || result.location !== context.location) {
           selectedFile?.removeAttribute("aria-current");
           selectedFile = undefined;
+          setText(created, "");
         }
         context = result;
         setText(location, result.name);
@@ -212,6 +272,7 @@ export function fileExplorer(request, openEditor) {
         reconcile(tree, [result.tree], treeRows, () => result.root, folder, renderFolder);
         renderFiles(result);
         refresh.disabled = result.checking;
+        create.disabled = false;
         setText(feedback, result.notice);
       }
 
@@ -219,12 +280,14 @@ export function fileExplorer(request, openEditor) {
         if (!signal.aborted) setText(feedback, error.message);
       }
 
+      function dispatch(body) {
+        const operation = actions.then(() => send(body));
+        actions = operation.catch(() => {});
+        return operation;
+      }
+
       function change(action, data = {}) {
-        if (!context) return;
-        const body = { ...data, action, root: context.root };
-        actions = actions.then(async () => {
-          if (!signal.aborted) render(await send(body));
-        }).catch(report);
+        if (context) void dispatch({ ...data, action, root: context.root }).then(render, report);
       }
 
       async function watch() {
@@ -249,7 +312,10 @@ export function fileExplorer(request, openEditor) {
         else if (detail.rootChanged) void send({ action: "open" }).then(render, report);
       }, { signal });
       void watch().catch(report);
-      return () => lifetime.abort();
+      return () => {
+        lifetime.abort();
+        dialog.remove();
+      };
     },
   };
 }

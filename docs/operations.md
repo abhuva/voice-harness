@@ -107,6 +107,12 @@ files below and prioritize a fresh check. Use **Refresh** to check the selected
 folder again. If a check fails, the last saved rows stay visible with a status
 message.
 
+Use the **Create file** (+) icon at the top of the Files pane. Enter the full
+filename, such as `hello.md` or `youm.csv`, then press Enter or click **Create
+file**. Monitor creates an empty file with that exact name in the selected
+folder and refreshes the list. Open the file separately when you are ready
+to edit it. If the name is already in use, choose another in the same prompt.
+
 A folder's direct file count appears after its background check or when you
 open it. Use the page arrows for longer folder or file lists. Drag the divider
 or focus it and use the arrow keys to resize the panes. Click a Markdown or
@@ -1423,8 +1429,9 @@ workspace adapter, its local access checks, one-use recording selections,
 headless lifecycle commands, settings forwarding, and saving and switching
 layouts while the host stays active. Explorer fixtures check the local root
 boundary, folder navigation, background discovery, paging, pane arrangement,
-and the file-open handoff. Editor fixtures check Markdown and plain-text
-editing, autosave, conflicts with external changes, and saving on close.
+exact-name file creation, and the file-open handoff. Editor fixtures check
+Markdown and plain-text editing, autosave, conflicts with external changes,
+and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
 Sidebar fixtures cover catalog search, drag-and-drop ordering, keyboard
@@ -1434,10 +1441,12 @@ another group, save, switch workspaces, and restart Monitor. Check that the
 edited sidebar survives each step and that Modules can still open a panel whose
 shortcut you removed.
 
-For visible Windows acceptance, choose a disposable folder, resize the
-explorer panes, and open a test file in its associated app. Edit a Markdown
-or plain-text file, wait for **Saved**, and reopen it to check the saved
-text. Change the file in another app while it is open in Monitor, then edit
+For visible Windows acceptance, choose a disposable folder and resize the
+explorer panes. Create `hello.md` with the plus icon in the Files pane and
+check that it appears in the list while the current view stays open. Open
+a test file in its associated app. Edit a Markdown or plain-text file, wait
+for **Saved**, and reopen it to check the saved text. Change the file in
+another app while it is open in Monitor, then edit
 it in Monitor and check that autosave pauses and preserves both the draft
 and the on-disk change. Resolve the conflict, make another edit, and close
 Monitor before autosave runs. Reopen the file to check the final edit.
