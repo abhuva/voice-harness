@@ -13,6 +13,7 @@ class PauseChunks:
         self.pause_blocks = round(pause_seconds * 10)
         self.paragraph_blocks = round(paragraph_seconds * 10)
         self.paragraph = 0
+        self.phrase = 0
         self.submit = submit
         self.preroll = deque(maxlen=PRE_ROLL_SECONDS * 10)
         self.frames = []
@@ -23,6 +24,8 @@ class PauseChunks:
             if self.quiet >= self.paragraph_blocks:
                 self.flush()
                 self.paragraph += 1
+            if self.quiet >= self.pause_blocks:
+                self.phrase += 1
             self.quiet = 0
         else:
             self.quiet += 1
@@ -42,6 +45,6 @@ class PauseChunks:
         if self.frames:
             # Keep the ends of words, but spare the decoder a long silence.
             end = len(self.frames) - max(0, self.quiet - 2)
-            self.submit(np.concatenate(self.frames[:end]), self.paragraph)
+            self.submit(np.concatenate(self.frames[:end]), self.paragraph, self.phrase)
             self.preroll.extend(self.frames[end:])
             self.frames.clear()

@@ -38,15 +38,15 @@ class CallTests(unittest.TestCase):
             self.played.append(piece)
             self.first_played.set()
 
-    def run_call(self, speaker=True):
+    def run_call(self, speaker=True, *, minimum_words=0):
         provider = SimpleNamespace(send=lambda request, stop: reply_events(self.provider.send(request.text, stop), stop))
         run_call(self.microphone, lambda *_: nullcontext(self.recognizer), self.speaker if speaker else None, provider,
                  self.state, CallInput(chunk=0.2, paragraph=0.4), self.stop, Mock(),
-                 self.messages.append, Mock(), completed=self.completed.append)
+                 self.messages.append, Mock(), completed=self.completed.append, minimum_words=minimum_words)
 
     def capture_one(self, settings, stop, stage, accept, *, speech_started, reply_pending):
         self.assertEqual(settings.finish, 4.0)
-        speech_started()
+        speech_started(reply_pending())
         for gap in (4, 2):
             accept(self.block, True)
             for _ in range(gap):
@@ -170,7 +170,7 @@ class CallTests(unittest.TestCase):
                 return self.capture_one(settings, stop, stage, accept, **hooks)
             if captures == 2:
                 self.assertTrue(first_post.wait(2))
-                hooks["speech_started"]()
+                hooks["speech_started"](hooks["reply_pending"]())
                 raise MicrophoneDropout("Fixture audio loss.")
             self.assertTrue(discarded.is_set())
             while not stop.is_set():
@@ -242,6 +242,77 @@ class CallTests(unittest.TestCase):
         self.provider.send.assert_not_called()
         self.assertIsNone(self.state.pending_delivery())
         self.speaker.prepare.assert_not_called()
+
+    def test_idle_turn_requires_three_words_in_one_phrase_and_keeps_following_audio(self):
+        device, processor = Mock(), Mock()
+        device.open.return_value = nullcontext()
+        processor.clean.side_effect = lambda samples, at: (samples, 1.0, False)
+        microphone = SpeechInput(device, processor, Mock())
+        # Two short phrases separated by a chunk pause, then a full finish pause.
+        # The next attempt confirms at three words and keeps its one-word tail.
+        opening = [700] * 20 + [0] * 50
+        pattern = (opening + [0] * 200 + [1000] * 20 + [0] * 30 + [2000] * 20 + [0] * 50
+                   + [3000] * 20 + [0] * 30 + [4000] * 20 + [0] * 50)
+        frames = iter(enumerate(pattern))
+        listening_again = Event()
+        tail_buffered = Event()
+        recognized = []
+
+        def read(stop):
+            for index, level in frames:
+                if index == len(opening):
+                    self.assertTrue(listening_again.wait(2))
+                if index == len(pattern) - 1:
+                    tail_buffered.set()
+                return np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), index / 100, 0
+            while not stop.is_set():
+                self.stop.wait(0.01)
+            return None
+
+        def transcribe(samples):
+            level = samples.max()
+            transcripts = {700: "Starting our call", 1000: "Yeah…", 2000: "Oh, mhm.",
+                           3000: "Hello from here", 4000: "Hannah"}
+            transcript = transcripts[level]
+            recognized.append(transcript)
+            if level == 3000:
+                self.assertTrue(tail_buffered.wait(2))
+                self.assertEqual([m.body for m in self.messages if m.status == "Dictating"], ["Starting our call"])
+                self.provider.send.assert_called_once_with("Starting our call")
+                self.assertIsNone(self.state.pending_delivery())
+            return transcript
+
+        def send(request, token):
+            self.assertIsNotNone(self.state.pending_delivery())
+            self.provider.send(request.text)
+            reply = "Ready." if request.text == "Starting our call" else "I hear you."
+            return reply_events((text for text in [reply]), token)
+
+        def publish(message):
+            self.messages.append(message)
+            if message.body == "I hear you." and message.status == "":
+                self.stop.set()
+
+        device.read.side_effect = read
+        self.recognizer.transcribe.side_effect = transcribe
+        stages = []
+
+        def stage(text):
+            stages.append(text)
+            if text == "Listening · waiting for speech" and any(m.body == "Ready." for m in self.messages):
+                listening_again.set()
+
+        run_call(microphone, lambda *_: nullcontext(self.recognizer), None, SimpleNamespace(send=send), self.state,
+                 CallInput(chunk=0.2, finish=0.5), self.stop, stage, publish, Mock(), minimum_words=3)
+
+        self.assertEqual(recognized, ["Starting our call", "Yeah…", "Oh, mhm.", "Hello from here", "Hannah"])
+        self.assertEqual([call.args[0] for call in self.provider.send.call_args_list],
+                         ["Starting our call", "Hello from here Hannah"])
+        self.assertEqual([m.body for m in self.messages if m.status == "Dictating"],
+                         ["Starting our call", "Hello from here", "Hello from here Hannah"])
+        self.assertIn("Listening · checking for 3 words in one phrase", stages)
+        self.assertIsNone(self.state.pending_delivery())
+        device.open.assert_called_once()
 
     def test_cancel_before_reply_has_no_retry_and_marks_delivery_uncertain(self):
         self.microphone.capture.side_effect = self.capture_one
@@ -328,7 +399,7 @@ class CallTests(unittest.TestCase):
         processor = Mock()
         processor.clean.side_effect = lambda samples, at: (samples, 0.8, True)
         self.interrupt_fixture(playing, overlap=SpeechInput(device, processor, Mock()))
-        self.recognizer.transcribe.side_effect = chain(("First", "message", "New\n\nspeech"), repeat(""))
+        self.recognizer.transcribe.side_effect = chain(("First fixture message", "", "New\n\nspeech"), repeat(""))
 
         def play(take, token, stage):
             self.played.append(take(token))
@@ -357,7 +428,7 @@ class CallTests(unittest.TestCase):
 
         self.speaker.speak.side_effect = play
         self.provider.send.side_effect = send
-        self.run_call()
+        self.run_call(minimum_words=3)
         self.assertEqual(self.played, ["First audio.", "Second answer."])
         self.assertEqual(self.provider.send.call_count, 2)
         self.microphone.open.assert_called_once()

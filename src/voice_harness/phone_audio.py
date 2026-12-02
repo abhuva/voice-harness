@@ -186,7 +186,7 @@ class PushToTalk:
                 continue
             block = np.frombuffer(item, dtype="<i2").reshape(-1, 1)
             if not samples:
-                speech_started()
+                speech_started(reply_pending())
             samples += len(block)
             if samples > MAX_TALK_SAMPLES:
                 raise MicrophoneDropout("Hold to talk for up to two minutes.")

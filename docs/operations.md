@@ -339,6 +339,12 @@ the handset's recovery and replay behavior.
   continues recording while speech recognition loads. The
   default finish pause is four seconds. Chunk pauses can add words before the
   turn is sent. The microphone stays open until the call ends.
+- While a desktop call is listening for a new turn, the recognizer must find
+  at least three words in one phrase. The SST chunk pause separates phrases
+  and defaults to one second. A brief “yeah” or “mhm” alone stays out of the
+  transcript. The mic keeps buffering during the check. Once a phrase qualifies,
+  its opening words and the audio captured after it are available to dictation,
+  including short follow-ups before the finish pause.
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
@@ -1371,6 +1377,8 @@ temporary clone files and run without real audio devices or Kindroid.
 
 Audio fixtures also exercise two seconds of pre-roll, capture during a cold load,
 short overlaps, and sustained speech with brief microphone loss during a reply.
+The desktop call fixture discards short idle phrases across chunk pauses and
+keeps the audio buffered while the recognizer confirms a longer phrase.
 Recognition fixtures check expiry and reuse across calls in both residency modes.
 Settings fixtures check module-specific saves, failed writes, migration from
 version 1, and the saved model choices after a restart.
@@ -1464,14 +1472,18 @@ send a test message, restart, and continue the same session by voice. Use
 
 Physical acceptance requires a normal Windows desktop with the intended microphone
 and output device. With explicit approval and a disposable Kin, choose a session
-with that Kin configured. Use two planned utterances
+with that Kin configured. While the call is listening, make incidental sounds or
+say “yeah” and wait through a finish pause. Check that the call stays open without
+a new transcript or send. Speak a phrase of at least three words, then add a
+short follow-up before the finish pause and check that both arrive in one message.
+Use two planned utterances
 to test interruption of an in-flight reply. Check that the second starts with
 its first words, playback fades promptly, and both utterances are delivered at
 most once. Compare headphones and speakers and check that speaker-only playback
 does not trigger a new turn. Offline tests use generated and mocked audio.
 
 For live Vulkan acceptance, use an approved disposable conversation. Observe
-**GPU (Vulkan)** in the Monitor, speak a short utterance, verify the transcript
+**GPU (Vulkan)** in the Monitor, speak a phrase of at least three words, verify the transcript
 and reply, and click **Stop**. Switch back to CPU before the next call and verify
 that the old GPU worker releases its VRAM. Check the chosen residency mode after Stop.
 
