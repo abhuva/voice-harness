@@ -64,6 +64,12 @@ class SpeechInput:
                 blocks.clear()
                 block_active = False
 
+        def flush_block():
+            if blocks:
+                silence = np.zeros_like(blocks[0])
+                for _ in range(10 - len(blocks)):
+                    append(silence, False)
+
         def reset_candidate():
             nonlocal candidate, quiet, missing_frames
             candidate = None
@@ -90,20 +96,30 @@ class SpeechInput:
                     missing_frames += missing
                     if missing_frames > MAX_MISSING_FRAMES:
                         if recording:
-                            self._recovering = True
-                            stage("Microphone dropout · clearing the draft")
-                            raise MicrophoneDropout("Microphone audio lost during dictation.")
-                        reset_candidate()
-                        continue
-                    silence = np.zeros((FRAME_SAMPLES, 1), dtype=np.int16)
-                    for _ in range(missing):
-                        if recording:
-                            append(silence, False)
+                            if self.loss_window_frames is None:
+                                self._recovering = True
+                                stage("Microphone dropout · clearing the draft")
+                                raise MicrophoneDropout("Microphone audio lost during dictation.")
+                            flush_block()
+                            accept(None, False)
+                            quiet = 0
+                            missing_frames = 0
+                            recent_losses.clear()
                         else:
-                            candidate.append((silence, False))
-                elif self.loss_window_frames is None or not self._recovering:
+                            reset_candidate()
+                            if self.loss_window_frames is None:
+                                continue
+                    else:
+                        silence = np.zeros((FRAME_SAMPLES, 1), dtype=np.int16)
+                        for _ in range(missing):
+                            if recording:
+                                append(silence, False)
+                            else:
+                                candidate.append((silence, False))
+                else:
                     reset_candidate()
-                    continue
+                    if self.loss_window_frames is None:
+                        continue
                 if malformed:
                     continue
             samples, probability, speaker_recent = self.enhancement.clean(samples, at)
@@ -168,9 +184,6 @@ class SpeechInput:
             self.last_speech_at = last_active
             append(samples, active)
             if quiet >= finish_frames:
-                if blocks:
-                    silence = np.zeros_like(samples)
-                    blocks.extend([silence] * (10 - len(blocks)))
-                    accept(np.concatenate(blocks), block_active)
+                flush_block()
                 return True
         return False

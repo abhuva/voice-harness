@@ -21,6 +21,7 @@ OUTPUT_RATE = 24_000
 OUTPUT_SAMPLES = OUTPUT_RATE // 50
 OUTPUT_BYTES = 2 * OUTPUT_SAMPLES
 MAX_TALK_SAMPLES = 120 * INPUT_RATE
+MIC_STALL_SECONDS = 0.75
 MAX_REPLAY_CLIP = 120 * OUTPUT_RATE * 2
 MAX_REPLAY_BYTES = 12 * 1024 * 1024
 MAX_REPLAY_CLIPS = 16
@@ -123,16 +124,24 @@ class PhoneAudio:
         if self.mode == "rtc":
             empty(self.input)
 
-    def take(self, stop):
+    def take(self, stop, *, monitor_stream=False):
+        waiting_since = monotonic() if monitor_stream else None
+        stalled = False
         while not self.closed.is_set() and not stop.is_set():
             try:
-                return self.input.get(timeout=0.05)
+                item = self.input.get(timeout=0.05)
             except Empty:
+                if waiting_since is not None and not stalled and monotonic() - waiting_since >= MIC_STALL_SECONDS:
+                    stalled = True
+                    self.event("mic_stream", waiting=True)
                 continue
+            if stalled:
+                self.event("mic_stream", waiting=False)
+            return item
         return None
 
     def read(self, stop):
-        item = self.take(stop)
+        item = self.take(stop, monitor_stream=True)
         if item is not None:
             samples, at, missing = item
             return np.frombuffer(samples, dtype="<i2").reshape(FRAME_SAMPLES, 1), at, missing

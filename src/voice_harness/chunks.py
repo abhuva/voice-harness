@@ -39,6 +39,12 @@ class PauseChunks:
         if self.quiet >= self.pause_blocks or len(self.frames) >= self.max_blocks:
             self.flush()
 
+    def break_phrase(self):
+        self.flush()
+        self.preroll.clear()
+        self.quiet = 0
+        self.phrase += 1
+
     def flush(self):
         import numpy as np
 

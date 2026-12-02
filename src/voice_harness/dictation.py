@@ -11,6 +11,7 @@ from .contracts import VoiceError
 
 
 WORDS = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
+AUDIO_GAP = "[...]"
 
 
 def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, capture_started, speech_started,
@@ -32,6 +33,18 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
 
     decode_stop = DecodeCancellation()
 
+    def append_text(separator, text):
+        nonlocal chars
+        chars += len(separator) + len(text)
+        if chars > 16_384:
+            raise VoiceError("The turn exceeded the transcript limit and was not sent.")
+        parts.extend((separator, text))
+
+    def mark_gap():
+        if confirmed and parts and parts[-1] != AUDIO_GAP and not decode_stop.is_set():
+            append_text(" ", AUDIO_GAP)
+            draft("".join(parts))
+
     def decode(samples, paragraph, phrase_id):
         nonlocal previous, chars, phrase, words, confirmed
         if stop.is_set() or abandoned.is_set():
@@ -47,10 +60,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
                     previous, chars, words, phrase = None, 0, 0, phrase_id
                 words += len(WORDS.findall(text))
             separator = ("\n\n" if previous != paragraph else " ") if parts else ""
-            chars += len(separator) + len(text)
-            if chars > 16_384:
-                raise VoiceError("The turn exceeded the transcript limit and was not sent.")
-            parts.extend((separator, text))
+            append_text(separator, text)
             previous = paragraph
             if not confirmed:
                 if words < minimum_words:
@@ -82,8 +92,13 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
                 stage(f"Listening · checking for {minimum_words} words in one phrase")
             opening = decoder.submit(load)
 
+        def enqueue(operation, *args):
+            if len(pending) >= 32:
+                raise VoiceError("Dictation fell behind. This turn was not sent.")
+            pending.append(decoder.submit(operation, *args))
+
         def submit(samples, paragraph, phrase_id):
-            pending.append(decoder.submit(decode, samples, paragraph, phrase_id))
+            enqueue(decode, samples, paragraph, phrase_id)
 
         chunks = PauseChunks(settings.chunk, settings.paragraph, submit)
 
@@ -92,9 +107,11 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
                 opening.result()
             while pending and pending[0].done():
                 pending.popleft().result()
-            if len(pending) >= 32:
-                raise VoiceError("Dictation fell behind. This turn was not sent.")
-            chunks.accept(block, active)
+            if block is None:
+                chunks.break_phrase()
+                enqueue(mark_gap)
+            else:
+                chunks.accept(block, active)
 
         try:
             ended = microphone.capture(settings, stop, stage, accept,

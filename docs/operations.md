@@ -1296,9 +1296,12 @@ requires the phone to reach the laptop on UDP through the tailnet and host
 firewall. Push-to-talk also works when the network only allows HTTPS.
 
 Hands-free capture can fill up to 100 ms of missing audio within a rolling
-second. These gaps do not count toward the silence needed to finish a turn.
-If the loss exceeds that budget during recording, the turn is marked
-**Not sent · microphone dropout**. Pause, then speak again.
+second. A larger gap keeps the confirmed draft, marks the missing audio with
+`[...]`, and resumes capture as soon as the audio returns. Keep speaking if
+you have more to say. The host waits for a new finish pause in received audio
+before it sends the draft. If the mic stream stalls, the phone displays
+**Waiting for microphone audio…** until it resumes. A hangup or a closed
+connection leaves any unfinished draft unsent.
 
 Keep the browser page in the foreground during phone calls. The page requests
 a screen wake lock for the call to prevent automatic screen timeout and
