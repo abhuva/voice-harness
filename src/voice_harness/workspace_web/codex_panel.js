@@ -1,6 +1,6 @@
 import { button, field, resizableComposer, status } from "./operator_forms.js";
 import { headingSlug, renderMarkdown } from "./session_markdown.js";
-import { choiceList, element, localTime, reconcile, setHidden, setText } from "./view.js";
+import { choiceList, element, reconcile, setHidden, setText } from "./view.js";
 
 const api = "/api/codex";
 const requestId = () => crypto.randomUUID().replaceAll("-", "");
@@ -119,7 +119,7 @@ function renderTurns(root, turns, rows, activityDetail) {
   }
 }
 
-export function codexPanel(request, stream, openCodexLink) {
+export function codexPanel(request, stream, openCodexLink, openManager) {
   return {
     title: "Codex", icon: "⌘", singleton: false,
     minSize: { width: 365, height: 330 },
@@ -137,8 +137,7 @@ export function codexPanel(request, stream, openCodexLink) {
 
       const host = field(setup, "Machine", "select");
       const reload = button(setup, "Refresh hosts and models", () => loadHosts());
-      const resume = field(setup, "Saved session", "select");
-      const reopen = button(setup, "Open session", openSaved);
+      button(setup, "Session Manager", openManager);
       const localRoot = field(setup, "Root folder on this machine", "text", { spellcheck: false });
       localRoot.parentElement.hidden = true;
       const remoteRoot = field(setup, "Project folder on selected machine", "select");
@@ -219,9 +218,10 @@ export function codexPanel(request, stream, openCodexLink) {
       actions.append(usage);
       const feedback = status(chat);
 
-      let machines = new Map(), savedSessions = new Map(), catalog, generation = 0, creating = false, createKey;
+      let machines = new Map(), catalog, generation = 0, creating = false, createKey;
       let route, online = false, current, busy = false, draft;
       let selection, previousSettings, usageTimer, attachedCatalog;
+      let deleted = false;
       let attachments = [], readingImages = false;
       const previewRows = new Map();
       let history = [];
@@ -309,11 +309,7 @@ export function codexPanel(request, stream, openCodexLink) {
         begin.disabled = !ready || (host.value !== "local" && !catalog.roots.length);
         isolate.hidden = !catalog?.isolatedWorktrees;
         isolate.disabled = begin.disabled;
-        resume.disabled = creating || resume.options.length <= 1;
-        reopen.disabled = resume.disabled || !resume.value;
-        setText(reopen, savedSessions.get(resume.value)?.worktree?.pending ? "Complete worktree setup" : "Open session");
       }
-      resume.addEventListener("change", setupControls);
 
       async function loadHosts() {
         const ticket = ++generation;
@@ -325,7 +321,8 @@ export function codexPanel(request, stream, openCodexLink) {
           if (signal.aborted || ticket !== generation) return;
           machines = new Map(result.hosts.map(machine => [machine.id, machine.name]));
           if (route) return;
-          choiceList(host, [...machines], machines.has(host.value) ? host.value : "local");
+          choiceList(host, [...machines], machines.has(host.value) ? host.value
+            : machines.has(view.params.host) ? view.params.host : "local");
           await loadMachine(result.notice);
         } catch (error) {
           if (!signal.aborted && ticket === generation) setupStatus.textContent = error.message;
@@ -335,8 +332,6 @@ export function codexPanel(request, stream, openCodexLink) {
       async function loadMachine(notice) {
         const ticket = ++generation;
         catalog = null;
-        savedSessions = new Map();
-        choiceList(resume, [], "");
         setupControls();
         const local = host.value === "local";
         localRoot.parentElement.hidden = !local;
@@ -353,18 +348,10 @@ export function codexPanel(request, stream, openCodexLink) {
           }
           if (signal.aborted || ticket !== generation) return;
         }
-        const [models, saved] = await Promise.allSettled([request(`${base}/catalog`), request(`${base}/sessions`)]);
-        if (signal.aborted || ticket !== generation) return;
-        if (saved.status === "fulfilled") {
-          savedSessions = new Map(saved.value.sessions.map(session => [session.id, session]));
-          const entries = saved.value.sessions.map(session => [session.id,
-            [session.name, session.branch, localTime(session.created, true), session.active ? "Running" : "",
-              session.worktree?.pending ? "Worktree setup pending" : ""]
-              .filter(Boolean).join(" · ")]);
-          choiceList(resume, [["", "Choose a session"], ...entries], "");
-        }
-        if (models.status === "fulfilled") {
-          catalog = models.value;
+        try {
+          const models = await request(`${base}/catalog`);
+          if (signal.aborted || ticket !== generation) return;
+          catalog = models;
           if (!localRoot.value) localRoot.value = catalog.defaultRoot;
           choiceList(remoteRoot, catalog.roots.map(name => [name, name]), catalog.roots[0] ?? "");
           const selected = catalog.models.find(item => item.default) ?? catalog.models[0];
@@ -373,20 +360,11 @@ export function codexPanel(request, stream, openCodexLink) {
           choiceList(access, accessOptions(catalog.fullAccess), "restricted");
           setupStatus.textContent = !catalog.signedIn ? "Sign in to Codex CLI on this machine, then refresh."
             : !catalog.models.length ? "No models are available from Codex." : typeof notice === "string" ? notice : "";
-        } else {
-          setupStatus.textContent = models.reason.message;
+        } catch (error) {
+          if (signal.aborted || ticket !== generation) return;
+          setupStatus.textContent = error.message;
         }
         setupControls();
-      }
-
-      function openSaved() {
-        const session = savedSessions.get(resume.value);
-        if (!session) return;
-        if (session.worktree?.pending) {
-          void prepareSession(host.value, { id: session.id }, true);
-        } else {
-          attach(host.value, session.id, session);
-        }
       }
 
       function create(worktree) {
@@ -508,13 +486,14 @@ export function codexPanel(request, stream, openCodexLink) {
         control.addEventListener("change", () => { selection = turnSettings(); });
 
       async function refreshUsage(base) {
+        if (signal.aborted || deleted) return;
         let windows = [];
         try {
           windows = (await request(`${base}/usage`)).windows ?? [];
         } catch {
           // Quota reporting is independent of the conversation connection.
         }
-        if (signal.aborted) return;
+        if (signal.aborted || deleted) return;
         const week = windows.find(window => window.durationMinutes === weeklyMinutes);
         const remaining = week?.remainingPercent;
         const available = Number.isFinite(remaining) && remaining >= 0 && remaining <= 100;
@@ -545,7 +524,11 @@ export function codexPanel(request, stream, openCodexLink) {
               if (selection && ["model", "effort", "access"].every(key => selection[key] === next.session[key]))
                 selection = undefined;
               identify(next.session, name);
-              const stage = next.loading ? "Loading recent Codex turns…" : next.stopping ? "Stopping…"
+              const stage = next.loading ? "Loading recent Codex turns…" : next.session.maintaining ? "Maintenance in progress…"
+                : next.session.worktree?.removed ? "Worktree removed · Read-only history"
+                : next.session.worktree?.removalPending ? "Worktree removal pending · Read-only history"
+                : next.session.deletionPending ? "Conversation deletion pending"
+                : next.session.archived ? "Archived · Read-only history" : next.stopping ? "Stopping…"
                 : next.approvals.length ? "Waiting for approval" : next.starting ? "Starting Codex…"
                 : next.session.active ? "Running…" : "Ready";
               setText(info, [stage, next.notice].filter(Boolean).join(" · "));
@@ -559,6 +542,11 @@ export function codexPanel(request, stream, openCodexLink) {
             online = false;
             setText(info, error.message || "Connection lost. Reconnecting…");
             chatControls();
+            if (error.status === 410) {
+              deleted = true;
+              clearTimeout(usageTimer);
+              return;
+            }
           }
           if (!received) await new Promise(resolve => setTimeout(resolve, 1250));
           // A normal end rotates the stream. The next connection starts with current state.
@@ -628,11 +616,13 @@ export function codexPanel(request, stream, openCodexLink) {
       });
 
       function chatControls() {
-        const badge = !online || current.loading ? null : current.session.active ? workingBadge : readyBadge;
+        const readOnly = current?.session.readOnly || current?.session.maintaining;
+        const badge = !online || current.loading || readOnly ? null : current.session.active ? workingBadge : readyBadge;
         if (view.badge !== badge) view.setBadge(badge);
-        setDisabled(send, !online || busy || readingImages || current.loading || current.session.active);
+        setDisabled(composer, Boolean(readOnly));
+        setDisabled(send, !online || readOnly || busy || readingImages || current.loading || current.session.active);
         const imageLimit = attachedCatalog?.imageAttachments?.count;
-        setDisabled(addMedia, busy || readingImages || !imageLimit || attachments.length >= imageLimit);
+        setDisabled(addMedia, Boolean(readOnly) || busy || readingImages || !imageLimit || attachments.length >= imageLimit);
         for (const row of previewRows.values()) setDisabled(row.removeButton, busy || readingImages);
         for (const control of [turnModel, turnEffort, turnAccess])
           setDisabled(control, send.disabled || !attachedCatalog?.turnSettings || !attachedCatalog.models.length);

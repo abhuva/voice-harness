@@ -32,6 +32,7 @@ ASSETS = {
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/codex_panel.js": ("codex_panel.js", "text/javascript"),
     "/codex.css": ("codex.css", "text/css"),
+    "/codex_manager.js": ("codex_manager.js", "text/javascript"),
     "/file_explorer.js": ("file_explorer.js", "text/javascript"),
     "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
@@ -353,7 +354,8 @@ def main():
     app.setApplicationDisplayName("Voice Harness Monitor")
     with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
-                                 choose_prompt=server.select_prompt_file, explorer=server.explorer)
+                                 choose_prompt=server.select_prompt_file, explorer=server.explorer,
+                                 codex_directory=server.codex.local_worktree_root)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:

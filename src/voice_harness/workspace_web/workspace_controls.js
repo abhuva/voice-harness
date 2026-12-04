@@ -16,10 +16,11 @@ export function workspaceControls(workspace, specs, groups) {
   const feedback = byId("group-feedback");
   const overview = byId("workspace-overview");
   const overviewContents = byId("overview-contents");
-  function openPanel(id) {
+  function openPanel(id, params) {
     if (!Object.hasOwn(specs, id)) return;
     const multiple = specs[id].singleton === false;
-    const open = multiple ? null : groups.windows().find(view => view.type === id);
+    const open = (!multiple || params?.session) && groups.windows().find(view => view.type === id &&
+      (!multiple || view.params.host === params.host && view.params.session === params.session));
     if (open) {
       open.focus(true);
       return;
@@ -27,7 +28,7 @@ export function workspaceControls(workspace, specs, groups) {
     const details = ["diagnostics", "routing", "settings"].includes(id) &&
       workspace.views().some(info => info.type !== GROUP_TYPE &&
         info.panelId === "details-group" && info.placement !== "hidden");
-    const view = workspace.open(id, { ...(multiple ? {} : { id }),
+    const view = workspace.open(id, { ...(multiple ? {} : { id }), params,
       placement: details ? { into: "details-group" } : "side" });
     if (view) workspace.navigation.frame(view.panelId);
   }

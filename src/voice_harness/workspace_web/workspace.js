@@ -14,6 +14,7 @@ import { workspaceGroups } from "./workspace_groups.js";
 import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
+import { codexManager } from "./codex_manager.js";
 import { fileExplorer } from "./file_explorer.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { bindHostControl, showConnectionError } from "./host.js";
@@ -81,7 +82,7 @@ async function codexStream(path, signal, receive) {
     headers: { Authorization: `Bearer ${token ?? ""}` } });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.error);
+    throw Object.assign(new Error(result.error), { status: response.status });
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
@@ -283,7 +284,8 @@ async function start() {
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
     ...navigationPanels(navigation, id => store.openPanel(id), id => types[id]?.icon),
-    codex: codexPanel(request, codexStream, editors.openCodexLink),
+    codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
+    codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };

@@ -28,9 +28,9 @@ synthesis, JevOS scoring, and local text completion.
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)
-- **Agent sessions.** **Codex → New Codex panel** starts the local service
-  on demand and opens or reconnects to a session. Sessions can also run on a
-  configured Office PC. **Hermes → Hermes Chat** connects to a configured
+- **Agent sessions.** **Codex → New Codex panel** creates a session on this
+  machine or a configured Office PC. Use **Codex → Session Manager** to reopen
+  sessions and review local worktree cleanup. **Hermes → Hermes Chat** connects to a configured
   Hermes gateway. [Codex sessions](docs/operations.md#codex-sessions) · [Hermes chat](docs/operations.md#hermes-chat)
 - **Local models and Office review.** Test prompts in **Chat → Local Model**
   or use a saved profile in **Kindroid Hannah**. Office Pi review runs a separate

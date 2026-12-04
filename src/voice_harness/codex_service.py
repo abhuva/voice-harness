@@ -25,6 +25,7 @@ BODY_LIMIT = 64 * 1024
 FRAME_LIMIT = 16 * 1024 * 1024
 KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
 SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|location|send|send-media|stop|approve)")
+MANAGER_ROUTE = re.compile(r"/v1/manager/([0-9a-f]{32})/(worktree|folder|settings|remove|delete)")
 LOCAL_PROOF = "/v1/local-proof"
 NONCE = re.compile(r"[0-9a-f]{64}")
 LOG = logging.getLogger(__name__)
@@ -183,6 +184,8 @@ class CodexHandler(BaseHTTPRequestHandler):
             if not scope:
                 return self.json(403, {"error": "The Codex service key was refused."})
             sessions = self.server.sessions
+            if self.path == "/v1/manager" or self.path.startswith("/v1/manager/"):
+                return self.manage(sessions.management, scope)
             if self.command == "GET":
                 if self.path == "/v1/catalog":
                     return self.json(200, sessions.catalog(scope))
@@ -195,7 +198,9 @@ class CodexHandler(BaseHTTPRequestHandler):
                     session = sessions.get(scope, match[1])
                     return self.json(200, {"root": session.record["root"]})
                 if match and match[2] == "events":
-                    session = sessions.get(scope, match[1])
+                    session = sessions.get(scope, match[1], for_events=True)
+                    if session.record.get("deleted"):
+                        return self.json(410, {"error": "This Codex conversation was deleted."})
                     self.send_response(200)
                     self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
@@ -230,6 +235,32 @@ class CodexHandler(BaseHTTPRequestHandler):
         except OSError:
             LOG.exception("Codex service operation failed.")
             self.json(500, {"error": "The Codex service could not read or save session state."})
+
+    def manage(self, manager, scope):
+        if scope != "local":
+            return self.json(404, {"error": "Unknown Codex route."})
+        if self.command == "GET" and self.path == "/v1/manager":
+            return self.json(200, manager.inventory())
+        match = MANAGER_ROUTE.fullmatch(self.path)
+        if match:
+            ident, action = match.groups()
+            session = manager.session(ident)
+            if self.command == "GET" and action == "worktree":
+                return self.json(200, manager.worktree(session))
+            if self.command == "GET" and action == "folder":
+                return self.json(200, {"root": manager.folder(session)})
+            if self.command == "PUT" and action in ("settings", "remove", "delete"):
+                data = self.read_body()
+                if action == "settings":
+                    return self.json(200, {"session": manager.settings(session, data)})
+                if data != {"confirm": True} or data["confirm"] is not True:
+                    raise ValueError
+                if action == "remove":
+                    manager.remove_worktree(session)
+                else:
+                    manager.delete(session)
+                return self.json(200, {"session": session.info()})
+        return self.json(404, {"error": "Unknown Codex route."})
 
 
 def main():

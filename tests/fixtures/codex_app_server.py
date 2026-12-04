@@ -6,6 +6,13 @@ import sys
 from uuid import uuid4
 
 
+history_root = Path(sys.argv[sys.argv.index("--history") + 1]) if "--history" in sys.argv else Path.cwd()
+
+
+def transcript(ident):
+    return history_root / f"{ident}.json"
+
+
 def emit(**message):
     print(json.dumps(message), flush=True)
 
@@ -28,7 +35,7 @@ def complete(status):
                  "<img src=x>")
         notify("item/agentMessage/delta", turnId=turn["id"], itemId="reply", delta=reply)
         turn["items"].append({"type": "agentMessage", "id": "reply", "text": reply})
-    archive = Path(f"{thread}.json")
+    archive = transcript(thread)
     history = json.loads(archive.read_text()) if archive.exists() else []
     archive.write_text(json.dumps([turn, *history]))
     notify("turn/completed", turn=turn)
@@ -65,15 +72,22 @@ for line in sys.stdin:
         assert params["approvalPolicy"] == ("on-request" if sandbox == "workspace-write" else "never")
         if method == "thread/resume":
             thread = params["threadId"]
-            if not Path(f"{thread}.json").exists():
+            if not transcript(thread).exists():
                 emit(id=ident, error={"code": -32600, "message": f"no rollout found for thread id {thread}"})
                 continue
         else:
             thread = uuid4().hex
         result = {"thread": {"id": thread}}
     elif method == "thread/turns/list":
-        archive = Path(f"{thread}.json")
+        archive = transcript(params["threadId"])
         result = {"data": json.loads(archive.read_text()) if archive.exists() else []}
+    elif method == "thread/delete":
+        target = params["threadId"]
+        try:
+            transcript(target).unlink()
+        except FileNotFoundError:
+            emit(id=ident, error={"code": -32600, "message": f"no rollout found for thread id {target}"})
+            continue
     elif method == "turn/start":
         assert thread == params["threadId"] and params["summary"] == "concise"
         assert (params["model"], params["effort"]) in (("fixture", "low"), ("fixture-next", "high"))

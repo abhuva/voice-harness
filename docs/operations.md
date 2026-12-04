@@ -80,7 +80,7 @@ ship and can be added to your sidebar from there.
 | Chat | Kindroid Hannah, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
-| Codex | New Codex panel |
+| Codex | New Codex panel, Session Manager |
 | Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
@@ -267,7 +267,8 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    Machine, working directory, and detected Git branch appear above the
    conversation.
 5. Close Monitor or switch layouts while a turn is running. To reconnect,
-   select the machine and a **Saved session**, then choose **Open session**.
+   open **Codex → Session Manager**, select the machine, then choose **Open**
+   on the session.
    **Save workspace** also remembers each Codex panel's session and detail mode.
    Monitor shows up to eight recent turns and limits oversized activity details.
    Codex keeps the full conversations in its CLI profile.
@@ -295,7 +296,7 @@ If the checkout changes branches during a turn, **Stop** can still interrupt
 it. Switch back to the task branch before reopening the session or sending
 another prompt.
 
-Closing Monitor retains the work. Choose the task under **Saved session** to
+Closing Monitor retains the work. Choose the task in **Session Manager** to
 reopen it and use the displayed worktree directory to inspect its status or
 review and commit its changes. If setup is interrupted, select the saved task
 and click **Complete worktree setup**. The service retries from the original
@@ -303,6 +304,43 @@ base and preserves any checkout that needs operator review.
 
 Git gives each task its own checked-out files and staging area. Worktrees
 share Git history and retain the session's configured Codex access mode.
+
+### Manage Codex sessions and worktrees
+
+Open **Codex → Session Manager**. It starts on **This machine**. Choose a
+configured Office PC to browse and reopen sessions on that host. Favorites,
+completion, archive, deletion, and worktree maintenance are available on
+**This machine** for sessions created through its local Voice Harness service.
+With a customized sidebar, open **Session Manager** from the new Codex panel
+or add its shortcut from **Modules**.
+
+- In **Sessions**, search the name, folder, or branch. Filter by project or
+  status and sort by last activity, creation date, or name. Favorites stay
+  above the other matching sessions. **Open** focuses a matching Codex panel
+  already in the workspace or opens a new one.
+- **Mark done** records that you have finished reviewing the task. Sending a
+  turn marks it open again. Use **Archive** to move a conversation into the
+  **Archived** filter in Voice Harness, where you can open its history or
+  **Restore** it.
+- **Delete conversation** asks for confirmation before permanently deleting
+  the Codex transcript and any spawned threads. It requires a Codex App Server
+  that supports `thread/delete`. You can still review the checkout from
+  **Worktrees**. If deletion is interrupted, **Resolve deletion** retries the
+  confirmed operation.
+- In **Worktrees**, review the checkout, branch, status, last activity, and
+  estimated file size. Use **Open folder** to inspect a checkout in Windows
+  Explorer. **Refresh** checks Git again. An unmatched entry is a path under
+  the managed worktree directory with no known session record.
+- Use **Remove worktree** for one eligible checkout or **Review cleanup** to
+  preview eligible checkouts in the current filtered list. The service
+  rechecks ownership, session activity, and Git state at removal time. A
+  checkout must be clean, including untracked and ignored files, and either be
+  at its original commit or have its tip in the source checkout's current
+  `HEAD`. Git index flags that hide local changes require operator review.
+  Worktree removal retains the task branch and exposes the conversation
+  as read-only history. **Cancel remaining** lets the current removal settle
+  and skips the rest of the batch. After an interrupted removal, refresh the
+  inventory and review the displayed state before confirming again.
 
 ### Run Codex on Office PC
 
