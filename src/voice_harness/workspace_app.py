@@ -20,7 +20,7 @@ from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
 from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
-from .workspace_navigation import NavigationChanged, WorkspaceNavigation
+from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
 
 
@@ -268,6 +268,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             limit = MEDIA_BODY_LIMIT
         if self.path == "/api/editor":
             limit = EDITOR_REQUEST_LIMIT
+        elif self.path == "/api/navigation":
+            limit = NAVIGATION_LIMIT
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")

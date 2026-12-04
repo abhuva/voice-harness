@@ -52,4 +52,5 @@ ordering, and request timing. Visible Windows acceptance covers dragging,
 switching workspaces, and restoring the saved sidebar on restart.
 
 Related [ADR-030](030-trellis-workspace.md) and
-[ADR-036](036-explicit-workspace-saves.md).
+[ADR-036](036-explicit-workspace-saves.md). [ADR-048](048-sidebar-shortcut-identity.md)
+extends the saved arrangement with independent shortcuts.

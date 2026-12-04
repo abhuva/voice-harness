@@ -1,12 +1,11 @@
 import { button, field, status } from "./operator_forms.js";
 import { choiceList, element, localPanel } from "./view.js";
+import { canAddShortcut, launcherIcon, shortcutLabel } from "./workspace_navigation.js";
 
 const groupLimit = 32;
+const shortcutLimit = 128;
 const searchText = value => value.toLocaleLowerCase().replace(/[-_]/g, " ");
-const shortcut = panel => !panel.fixed && !panel.openFrom;
-const byTitle = (left, right) => left.title.localeCompare(right.title);
-
-const panelStyle = { className: "navigation-panel", minSize: { width: 340, height: 240 } };
+const minSize = { width: 340, height: 240 };
 
 function report(message, text, error = false) {
   message.textContent = text;
@@ -14,7 +13,7 @@ function report(message, text, error = false) {
   else delete message.dataset.kind;
 }
 
-function moduleBrowser(root, signal, navigation, openPanel, addShortcut) {
+function moduleBrowser(root, signal, navigation, renderActions, compact = false) {
   const filters = element("div", "navigation-toolbar");
   const query = field(filters, "Search modules", "search");
   const category = field(filters, "Category", "select");
@@ -24,31 +23,45 @@ function moduleBrowser(root, signal, navigation, openPanel, addShortcut) {
   results.setAttribute("aria-label", "Modules");
   root.append(results);
   const retry = button(root, "Retry loading modules", load);
-  let modules = [], catalog;
+  let modules = [], catalog, revealId;
   query.addEventListener("input", render);
   category.addEventListener("change", render);
 
-  function render() {
+  function matchesFilters() {
     const terms = searchText(query.value).trim().split(/\s+/).filter(Boolean);
-    const matches = modules.filter(({ panel, text }) =>
+    return modules.filter(({ panel, text }) =>
       (!category.value || category.value === panel.category) && terms.every(term => text.includes(term)));
+  }
+
+  function render() {
+    const matches = matchesFilters();
     report(message, matches.length === 1 ? "1 module" : `${matches.length} modules`);
     results.replaceChildren(...matches.map(({ panel }) => {
       const row = element("li");
+      row.dataset.module = panel.id;
+      row.tabIndex = -1;
       const title = element("h3", "", panel.title);
       const tags = element("p", "muted", [panel.category, ...panel.tags].join(" · "));
-      const actions = element("div", "navigation-toolbar");
-      const destination = catalog?.get(panel.openFrom);
-      const launch = button(actions, destination ? `Open ${destination.title}` : panel.launcherTitle ?? "Open",
-        () => openPanel(panel.openFrom ?? panel.id));
-      if (!panel.openFrom && !panel.launcherTitle) launch.setAttribute("aria-label", `Open ${panel.title}`);
-      if (shortcut(panel)) {
-        const add = button(actions, "Add to sidebar", () => addShortcut(panel.id));
-        add.setAttribute("aria-label", `Add ${panel.title} to sidebar`);
-      }
-      row.append(title, element("p", "", panel.summary), tags, actions);
+      row.append(title);
+      if (!compact) row.append(element("p", "", panel.summary));
+      row.append(tags);
+      renderActions(row, panel, catalog);
       return row;
     }));
+  }
+
+  function reveal(id) {
+    if (!catalog) {
+      revealId = id;
+      return;
+    }
+    const selector = `[data-module="${CSS.escape(id)}"]`;
+    if (!results.querySelector(selector)) {
+      query.value = category.value = "";
+      render();
+    }
+    const row = results.querySelector(selector);
+    (row?.querySelector("button:not(:disabled)") ?? row)?.focus();
   }
 
   async function load() {
@@ -57,27 +70,143 @@ function moduleBrowser(root, signal, navigation, openPanel, addShortcut) {
     try {
       catalog = await navigation.catalog();
       if (signal.aborted) return;
-      modules = [...catalog.values()].sort(byTitle).map(panel => ({ panel,
-        text: searchText([panel.title, panel.launcherTitle, panel.summary, panel.category, ...panel.tags].join(" ")),
-      }));
+      modules = [...catalog.values()].sort((left, right) => left.title.localeCompare(right.title))
+        .map(panel => ({ panel,
+          text: searchText([panel.title, panel.launcherTitle, panel.summary, panel.category, ...panel.tags].join(" ")),
+        }));
       const categories = [...new Set(modules.map(({ panel }) => panel.category))].sort();
       choiceList(category, [["", "All categories"], ...categories.map(name => [name, name])], "");
       query.disabled = category.disabled = false;
       render();
+      if (revealId) {
+        reveal(revealId);
+        revealId = undefined;
+      }
     } catch (error) {
       if (signal.aborted) return;
+      catalog = undefined;
       report(message, error.message || "Could not load modules.", true);
       retry.hidden = false;
     }
   }
 
   void load();
+  return reveal;
 }
 
-export function navigationPanels(navigation, openPanel) {
+function dragAndDrop() {
+  let drag, marker;
+
+  function clearMarker() {
+    if (marker) delete marker.dataset.drop;
+    marker = undefined;
+  }
+
+  function clear() {
+    drag = undefined;
+    clearMarker();
+  }
+
+  function source(node, item, enabled) {
+    node.draggable = true;
+    node.addEventListener("dragstart", event => {
+      if (!enabled()) return event.preventDefault();
+      event.stopPropagation();
+      clear();
+      drag = item;
+      event.dataTransfer.effectAllowed = item.kind === "module" ? "copy" : "move";
+      event.dataTransfer.setData("text/plain", node.textContent);
+    });
+    node.addEventListener("dragend", clear);
+  }
+
+  function target(node, accepts, position, drop) {
+    function dropPosition(event) {
+      if (position(drag) === "inside") return "inside";
+      const { top, height } = node.getBoundingClientRect();
+      return event.clientY < top + height / 2 ? "before" : "after";
+    }
+    node.addEventListener("dragover", event => {
+      if (!drag || !accepts(drag)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = drag.kind === "module" ? "copy" : "move";
+      if (marker !== node) clearMarker();
+      marker = node;
+      marker.dataset.drop = dropPosition(event);
+    });
+    node.addEventListener("dragleave", event => {
+      if (marker === node && !node.contains(event.relatedTarget)) clearMarker();
+    });
+    node.addEventListener("drop", event => {
+      if (!drag || !accepts(drag)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const item = drag;
+      const where = dropPosition(event);
+      clear();
+      drop(item, where);
+    });
+  }
+
+  return { source, target, clear };
+}
+
+function actionPopover(root) {
+  const popover = element("div", "navigation-popover");
+  popover.setAttribute("popover", "auto");
+  popover.setAttribute("role", "dialog");
+  popover.id = `navigation-actions-${crypto.randomUUID()}`;
+  root.append(popover);
+  let anchor;
+
+  popover.addEventListener("beforetoggle", event => {
+    if (event.newState === "closed") {
+      anchor?.setAttribute("aria-expanded", "false");
+      anchor = undefined;
+    }
+  });
+
+  function close() {
+    if (popover.matches(":popover-open")) popover.hidePopover();
+  }
+
+  function show(trigger, label, content) {
+    close();
+    anchor = trigger;
+    popover.setAttribute("aria-label", label);
+    popover.replaceChildren();
+    content(popover);
+    trigger.focus({ preventScroll: true });
+    popover.showPopover();
+    trigger.setAttribute("aria-expanded", "true");
+    const bounds = trigger.getBoundingClientRect();
+    const { width, height } = popover.getBoundingClientRect();
+    popover.style.left = `${Math.max(4, Math.min(bounds.left, innerWidth - width - 4))}px`;
+    popover.style.top = `${Math.max(4, bounds.bottom + height + 4 <= innerHeight ? bounds.bottom + 4 :
+      Math.min(bounds.top - height - 4, innerHeight - height - 4))}px`;
+    popover.querySelector("input, select, button:not(:disabled)")?.focus({ preventScroll: true });
+  }
+
+  function bind(trigger, label, content) {
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-controls", popover.id);
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.addEventListener("click", () => show(trigger, label, content));
+    trigger.addEventListener("contextmenu", event => {
+      if (trigger.disabled) return;
+      event.preventDefault();
+      show(trigger, label, content);
+    });
+  }
+
+  return { show, close, bind };
+}
+
+export function navigationPanels(navigation, openPanel, icon) {
   const events = new EventTarget();
-  const expanded = new Set();
-  let base, draft, catalog, pending, selectedPanel, selectedGroup;
+  const collapsed = new Set();
+  let base, draft, catalog, pending, requestedPanel;
   let notice = "", error = "", reload = false;
   const changed = () => events.dispatchEvent(new Event("change"));
   const dirty = () => draft && JSON.stringify(draft) !== JSON.stringify(base.groups);
@@ -124,13 +253,8 @@ export function navigationPanels(navigation, openPanel) {
     }
   }
 
-  function addShortcut(id) {
-    selectedPanel = id;
-    openPanel("navigation");
-    changed();
-  }
-
   function editor(root, signal) {
+    root.classList.add("navigation-editor");
     const toolbar = element("div", "navigation-toolbar");
     root.append(toolbar);
     const apply = button(toolbar, "Save navigation", save, true);
@@ -140,261 +264,246 @@ export function navigationPanels(navigation, openPanel) {
     });
     const retry = button(toolbar, "Reload saved navigation", load);
     const message = status(root);
-    const editorFields = element("fieldset", "navigation-fields");
-    root.append(editorFields);
-    const create = element("form", "navigation-toolbar");
-    editorFields.append(create);
-    const groupName = field(create, "New group name", "text", { maxLength: 40, required: true });
-    const createButton = button(create, "Create group");
-    createButton.type = "submit";
-    const add = element("div", "navigation-toolbar");
-    editorFields.append(add);
-    const panelPicker = field(add, "Available panel", "select");
-    const groupPicker = field(add, "Add to group", "select");
-    const addButton = button(add, "Add shortcut", () => {
-      const group = draft.find(item => item.id === selectedGroup);
-      if (!group || !selectedPanel) return;
-      const id = selectedPanel;
-      group.panels.push(id);
-      selectedPanel = "";
-      expanded.add(group.id);
-      edited(`${title(id)} added to ${group.name}.`);
-    });
+    const panes = element("fieldset", "navigation-panes");
+    panes.setAttribute("aria-label", "Edit sidebar navigation");
+    const preview = element("section", "navigation-preview");
+    const heading = element("div", "navigation-preview-heading");
+    heading.append(element("h3", "", "Sidebar"));
+    preview.append(heading);
+    const create = button(heading, "New group", () => nameForm(create, "New group", "Group name", "", "Create group",
+      name => {
+        const duplicate = duplicateGroupName(name);
+        if (duplicate) return duplicate;
+        const id = `group-${crypto.randomUUID()}`;
+        draft.push({ id, name, shortcuts: [] });
+        edited(`Created ${name}.`, groupFocus(id));
+      }));
     const groupList = element("div", "navigation-edit-groups");
-    editorFields.append(groupList);
-    let drag, marker;
+    preview.append(groupList);
+    const picker = element("section", "navigation-catalog");
+    picker.append(element("h3", "", "Modules"));
+    panes.append(preview, picker);
+    root.append(panes);
+    const actions = actionPopover(root);
+    const dnd = dragAndDrop();
+    const groupFocus = id => `group:${id}`;
+    const entryFocus = id => `shortcut:${id}`;
+    const count = () => draft?.reduce((total, group) => total + group.shortcuts.length, 0) ?? 0;
+    const canAdd = () => !pending && Boolean(draft?.length) && count() < shortcutLimit;
+    const nameOf = entry => shortcutLabel(entry, catalog.get(entry.panel));
 
-    const title = id => catalog.get(id)?.title ?? `${id} (unavailable)`;
-    const groupChoices = () => draft.map(group => [group.id, group.name]);
+    const revealModule = moduleBrowser(picker, signal, navigation, (row, panel, modules) => {
+      if (!canAddShortcut(panel)) {
+        const description = panel.fixed ? "Always in the sidebar" :
+          `Opens from ${modules.get(panel.openFrom)?.title ?? panel.openFrom}`;
+        row.append(element("p", "muted", description));
+        return;
+      }
+      const add = button(row, "Add to group…");
+      add.setAttribute("aria-label", `Add ${panel.title} to group`);
+      add.disabled = !canAdd();
+      actions.bind(add, `Add ${panel.title} to group`, menu =>
+        groupForm(menu, "Add shortcut", draft, group => place({ kind: "module", panel: panel.id }, group)));
+      dnd.source(row, { kind: "module", panel: panel.id }, canAdd);
+    }, true);
 
-    function edited(text = "") {
+    function edited(text = "", focus) {
       notice = text;
       if (!reload) error = "";
       changed();
+      if (focus) groupList.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
     }
 
-    function validName(name, ownId) {
-      if (!name || draft.some(group => group.id !== ownId &&
-          group.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-        report(message, name ? "Use a different name for each sidebar group." : "Enter a group name.", true);
-        return false;
-      }
-      return true;
+    function duplicateGroupName(name, ownId) {
+      if (draft.some(group => group.id !== ownId && group.name.toLocaleLowerCase() === name.toLocaleLowerCase()))
+        return "Use a different name for each sidebar group.";
     }
 
-    create.addEventListener("submit", event => {
-      event.preventDefault();
-      const name = groupName.value.trim();
-      if (draft.length >= groupLimit || !validName(name)) return;
-      const id = `group-${crypto.randomUUID()}`;
-      draft.push({ id, name, panels: [] });
-      selectedGroup = id;
-      expanded.add(id);
-      create.reset();
-      edited(`Created ${name}.`);
-      groupName.focus();
-    });
-    panelPicker.addEventListener("change", () => {
-      selectedPanel = panelPicker.value;
-      addButton.disabled = !selectedPanel || !selectedGroup;
-    });
-    groupPicker.addEventListener("change", () => {
-      selectedGroup = groupPicker.value;
-      addButton.disabled = !selectedPanel || !selectedGroup;
-    });
+    function nameForm(trigger, heading, label, value, submitLabel, submit, useDefault) {
+      actions.show(trigger, heading, menu => {
+        const form = element("form");
+        const input = field(form, label, "text", { value, maxLength: useDefault ? 80 : 40, required: true });
+        const controls = element("div", "navigation-toolbar");
+        button(controls, submitLabel, undefined, true).type = "submit";
+        if (useDefault) button(controls, "Use module name", useDefault);
+        button(controls, "Cancel", actions.close);
+        form.append(controls);
+        const feedback = status(form);
+        form.addEventListener("submit", event => {
+          event.preventDefault();
+          const name = input.value.trim();
+          const error = name ? submit(name) : `Enter a ${label.toLocaleLowerCase()}.`;
+          if (error) report(feedback, error, true);
+        });
+        menu.append(form);
+      });
+    }
 
-    function reorder(list, from, to) {
+    function groupForm(menu, label, groups, submit) {
+      const form = element("form");
+      const choose = field(form, "Destination group", "select");
+      choiceList(choose, groups.map(group => [group.id, group.name]), groups[0]?.id ?? "");
+      const controls = element("div", "navigation-toolbar");
+      button(controls, label, undefined, true).type = "submit";
+      button(controls, "Cancel", actions.close);
+      form.append(controls);
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        const target = groups.find(group => group.id === choose.value);
+        if (target) submit(target);
+      });
+      menu.append(form);
+    }
+
+    function reorder(list, from, to, focus) {
       if (from === to) return;
       list.splice(to, 0, list.splice(from, 1)[0]);
-      edited();
+      edited("Order updated.", focus);
     }
 
-    function moveShortcut(origin, id, target, anchor, after = false) {
-      if (anchor === id) return;
-      origin.panels.splice(origin.panels.indexOf(id), 1);
-      const index = anchor ? target.panels.indexOf(anchor) + Number(after) : target.panels.length;
-      target.panels.splice(index, 0, id);
-      expanded.add(target.id);
-      edited(`${title(id)} moved to ${target.name}.`);
+    function place(source, target, anchor, after = false) {
+      if (source.entry && source.entry === anchor) return;
+      const entry = source.entry ?? { id: `shortcut-${crypto.randomUUID()}`, panel: source.panel };
+      if (source.entry) source.group.shortcuts.splice(source.group.shortcuts.indexOf(entry), 1);
+      const index = anchor ? target.shortcuts.indexOf(anchor) + Number(after) : target.shortcuts.length;
+      target.shortcuts.splice(index, 0, entry);
+      collapsed.delete(target.id);
+      const verb = source.entry ? "moved" : "added";
+      edited(`${nameOf(entry)} ${verb} to ${target.name}.`, entryFocus(entry.id));
     }
 
-    function clearMarker() {
-      if (marker) delete marker.dataset.drop;
-      marker = undefined;
+    const acceptsEntry = source => !pending &&
+      (source.kind === "shortcut" || (source.kind === "module" && canAdd()));
+
+    function orderButtons(menu, items, index, focus) {
+      button(menu, "Move up", () => reorder(items, index, index - 1, focus)).disabled = index === 0;
+      button(menu, "Move down", () => reorder(items, index, index + 1, focus)).disabled = index === items.length - 1;
     }
 
-    function draggable(handle, source) {
-      handle.draggable = true;
-      handle.addEventListener("dragstart", event => {
-        if (pending) return event.preventDefault();
-        drag = source;
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", source.panel ?? source.group.id);
-      });
-      handle.addEventListener("dragend", () => {
-        drag = undefined;
-        clearMarker();
-      });
-    }
-
-    function dropTarget(node, zone, accepts, drop) {
-      const position = event => {
-        if (zone === "inside") return zone;
-        const { top, height } = node.getBoundingClientRect();
-        return event.clientY < top + height / 2 ? "before" : "after";
-      };
-      node.addEventListener("dragover", event => {
-        if (!drag || pending || !accepts(drag)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.dataTransfer.dropEffect = "move";
-        if (marker !== node) clearMarker();
-        marker = node;
-        marker.dataset.drop = position(event);
-      });
-      node.addEventListener("dragleave", event => {
-        if (marker === node && !node.contains(event.relatedTarget)) clearMarker();
-      });
-      node.addEventListener("drop", event => {
-        if (!drag || pending || !accepts(drag)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const source = drag;
-        drag = undefined;
-        clearMarker();
-        drop(source, position(event));
-      });
-    }
-
-    function control(parent, label, name, id, action, disabled = false) {
-      const item = button(parent, label, action);
-      item.setAttribute("aria-label", name);
-      item.dataset.focus = id;
-      item.disabled = disabled;
-      return item;
-    }
-
-    function renderShortcut(list, group, id, index) {
-      const name = title(id);
+    function renderShortcut(group, entry, index) {
+      const panel = catalog.get(entry.panel);
+      const name = nameOf(entry);
+      const focus = entryFocus(entry.id);
       const row = element("li", "navigation-shortcut");
-      const handle = element("span", "navigation-drag-handle", "⋮⋮");
-      handle.title = `Drag ${name}`;
-      handle.setAttribute("aria-hidden", "true");
-      draggable(handle, { group, panel: id });
-      row.append(handle, element("span", "", name));
-      const actions = element("div", "navigation-toolbar");
-      row.append(actions);
-      const move = element("select");
-      move.setAttribute("aria-label", `Move ${name} to group`);
-      move.dataset.focus = `move-${id}`;
-      choiceList(move, [["", "Move to group…"], ...groupChoices().filter(([key]) => key !== group.id)], "");
-      move.disabled = draft.length < 2;
-      actions.append(move);
-      move.addEventListener("change", () => {
-        const target = draft.find(item => item.id === move.value);
-        if (target) moveShortcut(group, id, target);
+      row.dataset.shortcut = entry.id;
+      const trigger = button(row, name);
+      trigger.classList.add("launcher", "navigation-item");
+      trigger.prepend(launcherIcon(icon(entry.panel)));
+      trigger.dataset.focus = focus;
+      if (!canAddShortcut(panel)) trigger.append(element("span", "muted", " (unavailable)"));
+      trigger.title = `Actions for ${name}`;
+      const source = { kind: "shortcut", group, entry };
+      dnd.source(trigger, source, () => !pending);
+      dnd.target(row, acceptsEntry, () => "between", (item, position) => place(item, group, entry, position === "after"));
+
+      function rename(label) {
+        if (label === undefined) delete entry.label;
+        else entry.label = label;
+        edited(`Shortcut named ${nameOf(entry)}.`, focus);
+      }
+
+      actions.bind(trigger, `Actions for ${name}`, menu => {
+        button(menu, "Rename…", () => nameForm(trigger, "Rename shortcut", "Shortcut label", name, "Rename",
+          rename, () => rename()));
+        button(menu, "Move to group…", () => actions.show(trigger, `Move ${name}`, form =>
+          groupForm(form, "Move shortcut", draft.filter(target => target !== group), target => place(source, target))))
+          .disabled = draft.length < 2;
+        orderButtons(menu, group.shortcuts, index, focus);
+        button(menu, "Remove shortcut", () => {
+          group.shortcuts.splice(index, 1);
+          const next = group.shortcuts[index] ?? group.shortcuts[index - 1];
+          edited(`${name} removed from the sidebar draft.`, next ? entryFocus(next.id) : groupFocus(group.id));
+        });
       });
-      control(actions, "↑", `Move ${name} up`, `up-${id}`,
-        () => reorder(group.panels, index, index - 1), index === 0);
-      control(actions, "↓", `Move ${name} down`, `down-${id}`,
-        () => reorder(group.panels, index, index + 1), index === group.panels.length - 1);
-      control(actions, "Remove", `Remove ${name} shortcut`, `remove-${id}`, () => {
-        group.panels.splice(index, 1);
-        edited(`${name} removed from the sidebar draft.`);
-        groupList.querySelector(`[data-focus="group-${group.id}"]`)?.focus();
-      });
-      dropTarget(row, "between", source => Boolean(source.panel), (source, position) =>
-        moveShortcut(source.group, source.panel, group, id, position === "after"));
-      list.append(row);
+      return row;
     }
 
     function renderGroup(group, index) {
-      const section = element("details", "navigation-edit-group");
-      section.open = expanded.has(group.id);
-      const heading = element("summary", "", group.name);
-      heading.dataset.focus = `group-${group.id}`;
-      heading.title = "Drag to reorder this group or drop a shortcut here";
-      draggable(heading, { group });
-      dropTarget(heading, "between", () => true, (source, position) => {
-        if (source.panel) return moveShortcut(source.group, source.panel, group);
-        if (source.group === group) return;
-        const from = draft.indexOf(source.group);
-        const to = index + Number(position === "after") - Number(from < index);
-        reorder(draft, from, to);
-      });
-      section.append(heading);
-      section.addEventListener("toggle", () => {
-        if (!section.isConnected) return;
-        if (section.open) expanded.add(group.id);
-        else expanded.delete(group.id);
-      });
-
-      const actions = element("form", "navigation-toolbar navigation-group-actions");
-      const rename = field(actions, "Group name", "text", { value: group.name, maxLength: 40, required: true });
-      const nameButton = button(actions, "Rename");
-      nameButton.type = "submit";
-      actions.addEventListener("submit", event => {
-        event.preventDefault();
-        const name = rename.value.trim();
-        if (name === group.name || !validName(name, group.id)) return;
-        group.name = name;
-        edited(`Renamed group to ${name}.`);
-        groupList.querySelector(`[data-focus="group-${group.id}"]`)?.focus();
-      });
-      control(actions, "↑", `Move group ${group.name} up`, `up-${group.id}`,
-        () => reorder(draft, index, index - 1), index === 0);
-      control(actions, "↓", `Move group ${group.name} down`, `down-${group.id}`,
-        () => reorder(draft, index, index + 1), index === draft.length - 1);
-      control(actions, "Delete group", `Delete group ${group.name}`, `delete-${group.id}`, () => {
-        draft.splice(index, 1);
-        expanded.delete(group.id);
-        edited(`Deleted ${group.name}.`);
-        groupName.focus();
-      });
-      const list = element("ul", "navigation-shortcuts");
+      const section = element("section", "navigation-edit-group");
+      section.dataset.group = group.id;
+      const header = element("div", "navigation-group-heading");
+      const list = element("ul", "action-list navigation-shortcuts");
+      list.id = `navigation-entries-${group.id}`;
       list.setAttribute("aria-label", `${group.name} shortcuts`);
-      dropTarget(list, "inside", source => Boolean(source.panel), source =>
-        moveShortcut(source.group, source.panel, group));
-      group.panels.forEach((id, position) => renderShortcut(list, group, id, position));
-      if (!group.panels.length) list.append(element("li", "muted", "No shortcuts"));
-      section.append(actions, list);
+      const toggle = button(header, "", () => {
+        if (collapsed.has(group.id)) collapsed.delete(group.id);
+        else collapsed.add(group.id);
+        showEntries();
+      });
+      toggle.classList.add("navigation-disclosure");
+      toggle.setAttribute("aria-controls", list.id);
+
+      function showEntries() {
+        const open = !collapsed.has(group.id);
+        toggle.textContent = open ? "▾" : "▸";
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute("aria-label", `${open ? "Collapse" : "Expand"} ${group.name}`);
+        list.hidden = !open;
+      }
+
+      showEntries();
+      const trigger = button(header, group.name);
+      const focus = groupFocus(group.id);
+      trigger.classList.add("navigation-item");
+      trigger.dataset.focus = focus;
+      trigger.title = `Actions for ${group.name}`;
+      actions.bind(trigger, `Actions for ${group.name}`, menu => {
+        button(menu, "Rename…", () => nameForm(trigger, "Rename group", "Group name", group.name, "Rename", name => {
+          const duplicate = duplicateGroupName(name, group.id);
+          if (duplicate) return duplicate;
+          group.name = name;
+          edited(`Renamed group to ${name}.`, focus);
+        }));
+        orderButtons(menu, draft, index, focus);
+        button(menu, "Delete group", () => {
+          const removed = group.shortcuts.length;
+          draft.splice(index, 1);
+          collapsed.delete(group.id);
+          const next = draft[index] ?? draft[index - 1];
+          edited(`Deleted ${group.name} and its ${removed} ${removed === 1 ? "shortcut" : "shortcuts"}.`,
+            next && groupFocus(next.id));
+          if (!next) create.focus();
+        });
+      });
+      dnd.source(trigger, { kind: "group", group }, () => !pending);
+      dnd.target(header, source => !pending && (source.kind === "group" || acceptsEntry(source)),
+        source => source.kind === "group" ? "between" : "inside", (source, position) => {
+          if (source.kind !== "group") return place(source, group);
+          if (source.group === group) return;
+          const from = draft.indexOf(source.group);
+          const to = index + Number(position === "after") - Number(from < index);
+          reorder(draft, from, to, groupFocus(source.group.id));
+        });
+      dnd.target(list, acceptsEntry, () => "inside", source => place(source, group));
+      list.append(...group.shortcuts.map((entry, position) => renderShortcut(group, entry, position)));
+      if (!group.shortcuts.length) list.append(element("li", "muted", "No shortcuts"));
+      section.append(header, list);
       return section;
     }
 
     function render() {
-      editorFields.hidden = !draft;
-      editorFields.disabled = Boolean(pending);
+      actions.close();
+      dnd.clear();
+      panes.disabled = Boolean(pending);
+      preview.hidden = !draft;
       apply.disabled = !dirty() || Boolean(pending) || reload;
       discard.disabled = !dirty() || Boolean(pending) || reload;
       retry.hidden = !reload;
       retry.disabled = Boolean(pending);
-      report(message, pending || error || [notice, dirty() && "Unsaved changes."].filter(Boolean).join(" "),
-        Boolean(error && !pending));
+      report(message, pending || error || [notice, dirty() && "Unsaved changes.",
+        draft?.length >= groupLimit && `Group limit reached (${groupLimit}).`,
+        count() >= shortcutLimit && `Shortcut limit reached (${shortcutLimit}).`].filter(Boolean).join(" "),
+      Boolean(error && !pending));
       if (!draft || pending) return;
       const focus = document.activeElement?.dataset.focus;
-      const pinned = new Set(draft.flatMap(group => group.panels));
-      const available = [...catalog.values()].filter(panel => shortcut(panel) && !pinned.has(panel.id)).sort(byTitle);
-      if (selectedPanel && pinned.has(selectedPanel)) {
-        const group = draft.find(item => item.panels.includes(selectedPanel));
-        expanded.add(group.id);
-        report(message, `${title(selectedPanel)} is already in ${group.name}.`);
-        selectedPanel = "";
-      }
-      const groups = groupChoices();
-      if (!groups.some(([id]) => id === selectedGroup)) selectedGroup = groups[0]?.[0] ?? "";
-      choiceList(groupPicker, groups, selectedGroup);
-      choiceList(panelPicker, [["", "Choose a panel…"], ...available.map(panel => [panel.id, panel.title])],
-        selectedPanel ?? "");
-      groupPicker.disabled = !groups.length;
-      panelPicker.disabled = !available.length;
-      addButton.disabled = !panelPicker.value || !selectedGroup;
-      createButton.disabled = draft.length >= groupLimit;
+      create.disabled = draft.length >= groupLimit;
+      for (const add of picker.querySelectorAll(".module-results button")) add.disabled = !canAdd();
       groupList.replaceChildren(...draft.map(renderGroup));
       if (!draft.length) groupList.append(element("p", "muted", "Create a group to add shortcuts."));
-      if (focus) {
-        const next = groupList.querySelector(`[data-focus="${CSS.escape(focus)}"]`);
-        if (next?.disabled) next.closest(".navigation-edit-group")?.firstChild.focus();
-        else next?.focus();
+      if (focus) groupList.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+      if (requestedPanel) {
+        revealModule(requestedPanel);
+        requestedPanel = undefined;
       }
     }
 
@@ -405,7 +514,22 @@ export function navigationPanels(navigation, openPanel) {
 
   return {
     modules: localPanel("Modules", "▦", (root, signal) =>
-      moduleBrowser(root, signal, navigation, openPanel, addShortcut), panelStyle),
-    navigation: localPanel("Navigation", "☷", editor, panelStyle),
+      moduleBrowser(root, signal, navigation, (row, panel, modules) => {
+        const actions = element("div", "navigation-toolbar");
+        const destination = modules.get(panel.openFrom);
+        const launch = button(actions, destination ? `Open ${destination.title}` : panel.launcherTitle ?? "Open",
+          () => openPanel(panel.openFrom ?? panel.id));
+        if (!panel.openFrom && !panel.launcherTitle) launch.setAttribute("aria-label", `Open ${panel.title}`);
+        if (canAddShortcut(panel)) {
+          const add = button(actions, "Add to sidebar", () => {
+            requestedPanel = panel.id;
+            openPanel("navigation");
+            changed();
+          });
+          add.setAttribute("aria-label", `Add ${panel.title} to sidebar`);
+        }
+        row.append(actions);
+      }), { className: "navigation-panel", minSize }),
+    navigation: localPanel("Navigation", "☷", editor, { className: "navigation-panel", minSize }),
   };
 }

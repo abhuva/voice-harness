@@ -854,33 +854,49 @@ class WorkspaceTests(unittest.TestCase):
         code, initial = self.request("GET", endpoint)
         self.assertEqual(code, 200)
         self.assertEqual(initial["revision"], 0)
-        self.assertLessEqual({panel for group in initial["groups"] for panel in group["panels"]},
+        self.assertLessEqual({entry["panel"] for group in initial["groups"] for entry in group["shortcuts"]},
                              {panel["id"] for panel in catalog if not (panel.get("fixed") or panel.get("openFrom"))})
         self.assertFalse(self.server.navigation.path.exists())
 
-        group = {"id": "focus", "name": "My tools", "panels": ["dbMeters", "sessions"]}
-        for invalid in (
-            {**group, "panels": ["notInstalled"]},
-            {**group, "panels": ["modules"]},
-            {**group, "panels": ["fileEditor"]},
-            {**group, "panels": ["sessions", "sessions"]},
-            {**group, "name": "  "},
-        ):
-            self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "groups": [invalid]})[0], 409)
-        self.assertFalse(self.server.navigation.path.exists())
+        path = self.server.navigation.path
+        path.parent.mkdir(exist_ok=True)
+        legacy = {"schema": 1, "revision": 3, "groups": [
+            {"id": "focus", "name": "My tools", "panels": ["dbMeters", "sessions", "retired"]},
+        ]}
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        previous = [
+            {"id": "dbMeters", "panel": "dbMeters"}, {"id": "sessions", "panel": "sessions"},
+            {"id": "retired", "panel": "retired"},
+        ]
+        group = {"id": "focus", "name": "My tools", "shortcuts": previous}
+        self.assertEqual(self.request("GET", endpoint), (200, {"revision": 3, "groups": [group]}))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), legacy)
 
-        draft = {"revision": 0, "groups": [group]}
-        saved = {"revision": 1, "groups": [group]}
+        invalid_entries = (
+            [{"id": "new", "panel": panel}] for panel in ("notInstalled", "modules", "fileEditor", "retired")
+        )
+        for shortcuts in (*invalid_entries, [previous[0], previous[0]], [{**previous[0], "label": "x" * 81}]):
+            self.assertEqual(self.request("PUT", endpoint, {
+                "revision": 3, "groups": [{**group, "shortcuts": shortcuts}],
+            })[0], 409)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), legacy)
+
+        renamed = {"id": "second-meter", "panel": "dbMeters", "label": "Mic levels"}
+        groups = [{**group, "shortcuts": [previous[0], renamed, previous[1], previous[2]]},
+                  {"id": "watch", "name": "Watch", "shortcuts": [{"id": "watch-meter", "panel": "dbMeters"}]}]
+        draft = {"revision": 3, "groups": groups}
+        saved = {"revision": 4, "groups": groups}
         self.assertEqual(self.request("PUT", endpoint, draft), (200, saved))
         self.assertEqual(self.request("PUT", endpoint, draft), (200, saved))
-        code, conflict = self.request("PUT", endpoint, {"revision": 0, "groups": []})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"schema": 2, **saved})
+        code, conflict = self.request("PUT", endpoint, {"revision": 3, "groups": []})
         self.assertEqual((code, conflict["code"]), (409, "navigation-changed"))
         self.assertEqual(self.request("GET", endpoint), (200, saved))
         self.assertIsNone(self.request("GET", "/api/layout")[1]["layout"])
         self.server = self.launch()
         self.assertEqual(self.request("GET", endpoint), (200, saved))
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 1, "groups": []}),
-                         (200, {"revision": 2, "groups": []}))
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 4, "groups": []}),
+                         (200, {"revision": 5, "groups": []}))
         self.assertEqual(self.monitor.commands, [])
 
     def test_theme_migrates_once_and_stays_independent_of_named_layouts(self):
@@ -1251,8 +1267,10 @@ class WorkspaceTests(unittest.TestCase):
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
         endpoint = "/api/navigation"
         self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "groups": [
-            {"id": "calls", "name": "Calls", "panels": ["sessions", "dbMeters"]},
-            {"id": "watch", "name": "Watch", "panels": ["nodes"]},
+            {"id": "calls", "name": "Calls", "shortcuts": [
+                {"id": "sessions", "panel": "sessions"}, {"id": "dbMeters", "panel": "dbMeters"},
+            ]},
+            {"id": "watch", "name": "Watch", "shortcuts": [{"id": "nodes", "panel": "nodes"}]},
         ]})[0], 200)
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
                   "root": {"kind": "panel", "id": "log-room", "views": ["log"], "selected": "log"},
@@ -1319,42 +1337,81 @@ class WorkspaceTests(unittest.TestCase):
             search.value = 'speech-to-text';
             search.dispatchEvent(new Event('input'));
             navClick('Add SST to sidebar'); }""")
-        wait_for("document.querySelector('select:has(option[value=sst])')?.value === 'sst'")
+        wait_for("document.activeElement?.getAttribute('aria-label') === 'Add SST to group'")
         self.assertEqual(reads.call_count, 2)
 
-        javascript("""{ window.editGroups = () => [...document.querySelectorAll('.navigation-edit-group')];
+        javascript("""window.navEdit = document.querySelector('.navigation-editor');
+            window.navMenu = () => navEdit.querySelector('.navigation-popover:popover-open');
+            window.navAction = label => [...navMenu().querySelectorAll('button')]
+                .find(button => button.textContent === label).click();
+            window.navGroup = id => navEdit.querySelector('[data-group="' + id + '"]');
+            window.navGroups = () => [...navEdit.querySelectorAll('.navigation-group-heading [data-focus]')]
+                .map(node => node.textContent);
+            window.navEntries = id => [...navGroup(id).querySelectorAll('.navigation-shortcut button')];
+            window.navCatalog = id => navEdit.querySelector('[data-module="' + id + '"]');
             window.currentNavTitle = () => [...document.querySelectorAll('#navigation-groups summary')]
                 .map(node => node.textContent);
-            navClick('Add shortcut');
-            const input = document.querySelector('.navigation-fields form input');
-            input.value = 'Scratch';
-            input.form.requestSubmit(); }""")
-        wait_for("editGroups().some(group => group.firstChild.textContent === 'Scratch')")
-        javascript("""{ navClick('Delete group Scratch');
-            const calls = editGroups()[0];
-            const input = calls.querySelector('input');
-            input.value = 'Voice desk';
-            input.form.requestSubmit(); }""")
-        wait_for("editGroups()[0].firstChild.textContent === 'Voice desk'")
-        javascript("""{ const calls = editGroups()[0], watch = editGroups()[1];
-            navDrag(calls.firstChild, watch.firstChild, true); }""")
-        wait_for("editGroups()[0].firstChild.textContent === 'Watch'")
-        javascript("""{ const calls = editGroups()[1];
-            const rows = calls.querySelectorAll('.navigation-shortcut');
-            navDrag(rows[2].firstChild, rows[0], false); }""")
-        self.assertEqual(javascript("""editGroups()[1].querySelector('.navigation-shortcut > span:nth-child(2)')
-            .textContent"""), "SST")
-        javascript("""{ const [watch, calls] = editGroups();
-            navDrag(calls.querySelector('.navigation-drag-handle'), watch.firstChild, false); }""")
-        self.assertEqual(javascript("""editGroups()[0].querySelectorAll('.navigation-shortcut')[1]
-            .querySelector('span:nth-child(2)').textContent"""), "SST")
-        javascript("""{ const move = document.querySelector('select[aria-label="Move SST to group"]');
-            move.value = 'calls';
-            move.dispatchEvent(new Event('change')); }""")
-        javascript("""{ navClick('Remove Kindroid Hannah shortcut');
-            const move = document.querySelector('select[aria-label="Move dB Meters to group"]');
-            move.value = 'watch';
-            move.dispatchEvent(new Event('change')); }""")
+            window.navName = value => {
+                const input = navMenu().querySelector('input');
+                input.value = value;
+                input.form.requestSubmit();
+            };""")
+        self.assertTrue(javascript("""{ const editor = navEdit.querySelector('.navigation-preview').getBoundingClientRect();
+            const catalog = navEdit.querySelector('.navigation-catalog').getBoundingClientRect();
+            editor.width > 0 && catalog.width > 0 && catalog.left >= editor.right; }"""))
+        self.assertTrue(javascript("""{ const catalog = navEdit.querySelector('.navigation-catalog');
+            catalog.scrollHeight > catalog.clientHeight; }"""))
+
+        javascript("""navCatalog('sst').querySelector('button').click();
+            navAction('Add shortcut');
+            const search = navEdit.querySelector('input[type=search]');
+            search.value = 'microphone';
+            search.dispatchEvent(new Event('input'));
+            const category = navEdit.querySelector('.navigation-catalog select');
+            category.value = 'Chat';
+            category.dispatchEvent(new Event('change'));
+            navDrag(navCatalog('dbMeters'), navEntries('calls')[1], false);""")
+        self.assertEqual(javascript("navEntries('calls').length"), 4)
+        self.assertEqual(javascript("""[...navEdit.querySelectorAll('.module-results li')].map(row => row.dataset.module)"""),
+                         ["dbMeters"])
+        javascript("""navEntries('calls')[1].dispatchEvent(new MouseEvent('contextmenu', { cancelable: true }));
+            navAction('Rename…');
+            navName('Mic levels');""")
+        self.assertTrue(javascript("navEntries('calls')[1].textContent.endsWith('Mic levels')"))
+        self.assertTrue(javascript("navEntries('calls')[2].textContent.endsWith('dB Meters')"))
+
+        javascript("""navGroup('watch').querySelector('.navigation-disclosure').click();
+            navDrag(navCatalog('dbMeters'), navGroup('watch').firstChild, true);""")
+        self.assertEqual(javascript("navEntries('watch').length"), 2)
+        self.assertEqual(javascript("navGroup('watch').querySelector('.navigation-disclosure').ariaExpanded"), "true")
+
+        javascript("""navEntries('calls')[2].click();
+            navAction('Move to group…');
+            navMenu().querySelector('select').value = 'watch';
+            navAction('Move shortcut');
+            navClick('New group');
+            navName('Scratch');""")
+        self.assertIn("Scratch", javascript("navGroups()"))
+        javascript("""window.scratchId = [...navEdit.querySelectorAll('[data-group]')].at(-1).dataset.group;
+            navDrag(navCatalog('dbMeters'), navGroup(scratchId).firstChild, true);
+            navDrag(navEntries('calls')[2], navGroup(scratchId).firstChild, true);""")
+        self.assertTrue(javascript("navEntries(scratchId)[1].textContent.endsWith('SST')"))
+        javascript("""navDrag(navEntries(scratchId)[1], navGroup('calls').firstChild, true);
+            navGroup(scratchId).querySelector('[data-focus]').click();
+            navAction('Delete group');""")
+        self.assertNotIn("Scratch", javascript("navGroups()"))
+        self.assertTrue(javascript("!navCatalog('dbMeters').querySelector('button').disabled"))
+
+        javascript("""navGroup('calls').querySelector('[data-focus]').click();
+            navAction('Rename…');
+            navName('Voice desk');
+            navDrag(navGroup('calls').querySelector('[data-focus]'), navGroup('watch').firstChild, true);
+            navDrag(navEntries('calls')[2], navEntries('calls')[0].parentNode, false);""")
+        self.assertEqual(javascript("navGroups()"), ["Watch", "Voice desk"])
+        self.assertTrue(javascript("navEntries('calls')[0].textContent.endsWith('SST')"))
+
+        javascript("""navEntries('calls')[1].click();
+            navAction('Remove shortcut');""")
         self.assertEqual(javascript("currentNavTitle()"), ["Calls", "Watch"])
         self.assertEqual(reads.call_count, 2)
 
@@ -1362,14 +1419,19 @@ class WorkspaceTests(unittest.TestCase):
             javascript("navClick('Save navigation')")
             wait_for("document.querySelector('.navigation-panel [data-kind=error]')?.textContent.includes('save')")
         self.assertEqual(javascript("currentNavTitle()"), ["Calls", "Watch"])
-        self.assertEqual(javascript("editGroups().map(group => group.firstChild.textContent)"), ["Watch", "Voice desk"])
+        self.assertEqual(javascript("navGroups()"), ["Watch", "Voice desk"])
         javascript("navClick('Save navigation')")
         wait_for("currentNavTitle().join(',') === 'Watch,Voice desk'")
         self.assertEqual(javascript("""[...document.querySelectorAll('[data-navigation-group=watch] button')]
-            .map(button => button.lastChild.textContent)"""), ["Nodes", "dB Meters"])
+            .map(button => button.lastChild.textContent)"""), ["Nodes", "dB Meters", "dB Meters"])
         self.assertEqual(javascript("""[...document.querySelectorAll('[data-navigation-group=calls] button')]
-            .map(button => button.lastChild.textContent)"""), ["SST"])
+            .map(button => button.lastChild.textContent)"""), ["SST", "Mic levels"])
         self.assertEqual(reads.call_count, 2)
+
+        javascript("""navEntries('calls')[1].click();
+            navAction('Remove shortcut');
+            navClick('Discard changes');""")
+        self.assertTrue(javascript("navEntries('calls')[1].textContent.endsWith('Mic levels')"))
 
         javascript("""document.querySelector('#workspace-name').click();
             [...document.querySelectorAll('#workspace-choices button')]

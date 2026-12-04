@@ -47,17 +47,23 @@ control and visible panel.
 Open **Modules** from the top of the sidebar to browse installed panels. Search
 names, descriptions, categories, or tags, and use **Category** to narrow the
 results. For example, searching **microphone** finds **dB Meters**. **Open**
-opens or focuses the panel. **Add to sidebar** opens **Navigation** with that
-panel selected. Some panels need a starting point. The file editor entry opens
-**File Explorer**, where you can choose a supported text file.
+opens or focuses the panel. **Add to sidebar** opens **Navigation** and takes you
+to that module in its catalog. Some panels need a starting point. The file
+editor entry opens **File Explorer**, where you can choose a supported text file.
 
-Open **Navigation** to edit the sidebar shared by all your workspaces. Create
-a group, choose an available panel and its destination group, and click
-**Add shortcut**. Expand a group to rename it, delete it, or remove or move its
-shortcuts. Drag group headings to reorder groups. Drag a shortcut by its handle
-onto another shortcut to place it there or onto a group heading to append it.
-The arrow buttons and **Move to group** menu provide keyboard controls.
-Deleting a group makes its panels available to add again.
+Open **Navigation** to edit the sidebar shared by all your workspaces. The
+sidebar preview is on the left and the searchable module catalog is on the
+right. Use **New group** to create a group. Drag a module onto a group heading
+to append a shortcut, or drop it above or below a shortcut to place it there.
+You can also use **Add to group…** with the keyboard. The catalog stays
+available as you add shortcuts, and you can add the same module more than once.
+
+Drag shortcuts to move them within or between groups. Drag group names to
+reorder the groups, and use the chevron to expand or collapse a group. Select a
+shortcut or group name to open its actions. Use **Move up**, **Move down**, or
+**Move to group…** to arrange shortcuts with the keyboard. **Rename…** sets a
+label for that shortcut. **Use module name** restores its default label.
+**Delete group** removes the group and all its shortcuts from the draft.
 
 Click **Save navigation** to apply the draft. The open sidebar refreshes once
 after a successful save, and Monitor reads the saved navigation once each time
@@ -1528,12 +1534,13 @@ Markdown and plain-text editing, autosave, conflicts with external changes,
 and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
-Sidebar fixtures cover catalog search, drag-and-drop ordering, keyboard
-controls, save failure and retry, and request timing during sidebar toggles
-and workspace switches. For visible Windows acceptance, move a shortcut to
-another group, save, switch workspaces, and restart Monitor. Check that the
-edited sidebar survives each step and that Modules can still open a panel whose
-shortcut you removed.
+Sidebar fixtures cover older saved layouts, repeated shortcuts, catalog search,
+drag-and-drop ordering, keyboard controls, save failure and retry, and request
+timing during sidebar toggles and workspace switches. For visible Windows
+acceptance, drag the same module into the sidebar twice, rename one shortcut
+and move it to another group. Save, switch workspaces, and restart Monitor.
+Check that both shortcuts still open the module, and that removing one leaves
+the other shortcut and the module catalog entry available.
 
 For visible Windows acceptance, choose a disposable folder and resize the
 explorer panes. Create `hello.md` with the plus icon in the Files pane and
