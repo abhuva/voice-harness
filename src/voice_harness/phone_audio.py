@@ -35,8 +35,31 @@ def empty(queue):
             return
 
 
+class SavedPhoneReplies:
+    """Keep recent original audio by Tailscale login, session, and reply ID."""
+
+    def __init__(self):
+        self._clips = {}
+        self._bytes = 0
+        self._lock = Lock()
+
+    def save(self, key, clip):
+        if not (0 < len(clip) <= MAX_REPLAY_CLIP) or len(clip) % OUTPUT_BYTES:
+            return
+        with self._lock:
+            self._bytes -= len(self._clips.pop(key, b""))
+            while len(self._clips) >= MAX_REPLAY_CLIPS or self._bytes + len(clip) > MAX_REPLAY_BYTES:
+                self._bytes -= len(self._clips.pop(next(iter(self._clips))))
+            self._clips[key] = clip
+            self._bytes += len(clip)
+
+    def get(self, key):
+        with self._lock:
+            return self._clips.get(key)
+
+
 class PhoneAudio:
-    def __init__(self, mode, address=None):
+    def __init__(self, mode, address=None, *, retain_reply=None):
         self.mode = mode
         self.address = address
         self.input = Queue(maxsize=300)
@@ -51,6 +74,7 @@ class PhoneAudio:
         self.replays = {}
         self.replay_bytes = 0
         self.replay_lock = Lock()
+        self.retain_reply = retain_reply
 
     @contextmanager
     def record_reply(self, ident):
@@ -71,6 +95,8 @@ class PhoneAudio:
             self.replays[ident] = clip
             self.replay_bytes += len(clip)
             self.event("replay_available", id=ident)
+        if self.retain_reply is not None:
+            self.retain_reply(ident, clip)
 
     def replay(self, ident):
         with self.replay_lock:

@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -29,6 +30,8 @@ import android.widget.Chronometer;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -110,6 +113,7 @@ public final class HannahActivity extends Activity {
     private Button call;
     private Button stop;
     private Button replay;
+    private Button audioControls;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -212,6 +216,8 @@ public final class HannahActivity extends Activity {
         stage = text("", 14, ACCENT);
         stage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.addView(stage, new LinearLayout.LayoutParams(0, -2, 1));
+        audioControls = button("Audio", this::editAudio);
+        status.addView(audioControls);
         notice = text("", 14, INK);
         notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(notice);
@@ -270,6 +276,52 @@ public final class HannahActivity extends Activity {
 
     private int dp(int size) {
         return Math.round(size * getResources().getDisplayMetrics().density);
+    }
+
+    private void editAudio() {
+        if (service == null) return;
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setPadding(dp(24), dp(12), dp(24), 0);
+
+        int initialVolume = service.replyVolume();
+        TextView label = text("Reply volume · " + initialVolume + "%", 16, INK);
+        controls.addView(label);
+        SeekBar volume = new SeekBar(this);
+        volume.setContentDescription("Reply volume");
+        volume.setMax(ReplyVolume.MAX);
+        volume.setKeyProgressIncrement(10);
+        volume.setProgress(initialVolume);
+        volume.setMinimumHeight(dp(48));
+        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int percent, boolean fromUser) {
+                setText(label, "Reply volume · " + percent + "%");
+                if (fromUser && service != null) service.setReplyVolume(percent);
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        controls.addView(volume, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Switch speaker = new Switch(this);
+        speaker.setText("Use phone speaker");
+        speaker.setMinHeight(dp(48));
+        speaker.setChecked(service.speakerForCalls());
+        controls.addView(speaker);
+        TextView routeStatus = text("", 14, MUTED);
+        routeStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        controls.addView(routeStatus);
+        speaker.setOnCheckedChangeListener((button, enabled) -> {
+            if (service == null || enabled == service.speakerForCalls()) return;
+            if (service.setSpeakerForCalls(enabled)) {
+                setText(routeStatus, "");
+            } else {
+                speaker.setChecked(!enabled);
+                setText(routeStatus, "Android could not select the phone speaker.");
+            }
+        });
+        new AlertDialog.Builder(this).setTitle("Audio").setView(controls).setPositiveButton("Done", null).show();
     }
 
     private void editHost() {
@@ -540,14 +592,14 @@ public final class HannahActivity extends Activity {
         boolean canNavigate = !usingAudio && !pendingCommand && sessionsRequest == null;
         sessions.setText(title.isEmpty() ? "Choose conversation" : title);
         host.setEnabled(canNavigate);
+        audioControls.setEnabled(service != null);
         sessions.setEnabled(canNavigate && api != null);
         setText(profile, connected ? view.optString("label") : api == null ? "" : "Private Tailscale host");
         profile.setVisibility(profile.length() == 0 ? View.GONE : View.VISIBLE);
         send.setEnabled(idle && view.optBoolean("can_send"));
         composer.setEnabled(!usingAudio && !pendingCommand && !session.isEmpty());
         call.setEnabled(idle && service != null && view.optBoolean("can_call"));
-        JSONObject currentPage = connected ? view.optJSONObject("page") : null;
-        replay.setEnabled(idle && service != null && currentPage != null && currentPage.optBoolean("has_reply"));
+        replay.setEnabled(idle && service != null && view.optBoolean("replay_available"));
         stop.setEnabled(!pendingCommand && (audio != null && audio.active()
                 || connected && !stopJob().isEmpty()));
         setText(stop, audio != null && audio.active() && audio.voice() ? "End call" : "Stop");
@@ -555,6 +607,8 @@ public final class HannahActivity extends Activity {
         older.setEnabled(historyRequest == null && page != null && !page.isNull("before"));
         latest.setEnabled(olderPage != null);
         boolean inCall = audio != null && audio.active() && audio.voice();
+        int stream = usingAudio ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+        if (getVolumeControlStream() != stream) setVolumeControlStream(stream);
         clock.setVisibility(inCall ? View.VISIBLE : View.GONE);
         if (inCall) {
             if (clock.getBase() != audio.elapsedStart()) clock.setBase(audio.elapsedStart());

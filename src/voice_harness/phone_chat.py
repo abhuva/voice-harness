@@ -19,9 +19,10 @@ def reply(body, *, status=200):
 
 
 class PhoneChat:
-    def __init__(self, application, authorize):
+    def __init__(self, application, authorize, saved_replies):
         self.application = application
         self.authorize = authorize
+        self.saved_replies = saved_replies
         # A typed turn occupies the single foreground slot. Only its initiating login
         # may cancel it from the phone; desktop controls retain their existing scope.
         self.owner = None
@@ -55,11 +56,16 @@ class PhoneChat:
             state = self.application.phone_session_view(ident, int(before) if before else None)
             job = state.pop("job")
             state["stop_job"] = job if state["busy"] and job and self.owner == (login, ident, job) else None
+            state["replay_available"] = bool(self.saved_replies.get((login, ident, state.pop("reply_id", None))))
             return reply(state)
         except VoiceError as exc:
             return reply({"error": str(exc)}, status=409)
         except StateError:
             return reply({"error": "Could not read the laptop’s conversation."}, status=503)
+
+    def last_reply_audio(self, login, ident):
+        reply_id = self.application.sessions.latest_reply_id(ident)
+        return self.saved_replies.get((login, ident, reply_id))
 
     async def send(self, request):
         login, ident = self.scope(request)

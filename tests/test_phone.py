@@ -342,32 +342,76 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 202)
         self.assertEqual(stopped, [job])
 
-    async def test_mobile_last_reply_streams_pcm_without_opening_a_call(self):
+    async def test_native_call_and_replay_use_the_same_peak_limited_level(self):
+        samples = np.resize(np.array([3000, -3000], dtype="<i2"), 480)
+        frame = samples.tobytes()
+        audio = PhoneAudio("rtc")
+        audio.output.put_nowait(frame)
+        call = ReplyTrack(audio, volume=100)
+        replay = ReplyTrack(PhoneAudio("rtc"), clip=frame, volume=100)
+        live_samples = (await call.recv()).to_ndarray().ravel()
+        replay_samples = (await replay.recv()).to_ndarray().ravel()
+        np.testing.assert_array_equal(live_samples, replay_samples)
+        np.testing.assert_array_equal(replay_samples, samples * 2)
+        peaks = np.resize(np.array([28000, -28000], dtype="<i2"), 480)
+        replay.volume = 200
+        out = np.frombuffer(replay._scale(peaks.tobytes()), dtype="<i2")
+        self.assertEqual((int(out.max()), int(out.min())), (29000, -29000))
+        replay.volume = 0
+        self.assertFalse(any(replay._scale(frame)))
+
+    async def test_mobile_replays_scoped_original_audio_over_receive_only_webrtc(self):
         self.gateway.origin = TAILNET_ORIGIN
         ident = uuid4().hex
+        reply_id = uuid4().hex
         self.gateway.sessions = lambda: [{"id": ident, "title": "Fixture"}]
-        frame = bytes([1, 2]) * 480
-        started = []
+        clip = (tone(OUTPUT_RATE, 35) * 32767).astype("<i2").tobytes()
+        application = SimpleNamespace(sessions=SimpleNamespace(
+            latest_reply_id=lambda selected: reply_id if selected == ident else None))
+        self.gateway.chat = PhoneChat(application, self.gateway.authorize, self.gateway.saved_replies)
 
-        def play(session, *, phone):
-            started.append((session, phone))
-            phone.say("Playing fixture reply")
-            phone.output.put_nowait(frame)
+        def capture_fixture(phone, *, session_id):
+            self.assertEqual(session_id, ident)
+            phone.save_replay(reply_id, clip)
+            phone.finish("Fixture call ended.")
 
-        self.gateway.chat = PhoneChat(SimpleNamespace(play_session_reply=play), self.gateway.authorize)
-        async with self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN,
-                                          headers=IDENTITY) as socket:
-            await socket.send_json({"type": "play_reply", "session": ident})
-            state = await self.until(socket, "status")
-            self.assertEqual(state["text"], "Playing fixture reply")
-            packet = await socket.receive(timeout=3)
-            self.assertEqual((packet.type, packet.data), (WSMsgType.BINARY, frame))
-            self.assertEqual(started[0][0], ident)
-            self.assertIsNone(self.gateway.active)
-            self.assertEqual(self.calls, [])
-            await socket.send_json({"type": "hangup"})
-            await socket.receive(timeout=3)
-            self.assertTrue(started[0][1].closed.is_set())
+        self.gateway.start_call = capture_fixture
+        call = await self.connect("ptt", session=ident)
+        async with asyncio.timeout(4):
+            while (await call.receive_json())["type"] != "ended":
+                pass
+        await call.close()
+        self.assertEqual(self.gateway.saved_replies.get((IDENTITY["Tailscale-User-Login"], ident, reply_id)), clip)
+
+        client = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(client.close)
+        incoming = asyncio.Queue()
+        client.on("track", incoming.put_nowait)
+        client.addTransceiver("audio", direction="recvonly")
+        await client.setLocalDescription(await client.createOffer())
+        offered, = SessionDescription.parse(client.localDescription.sdp).media
+        self.gateway.ice_address = next(item.ip for item in offered.ice_candidates if local_ipv4(item.ip))
+        denied = {**IDENTITY, "Tailscale-User-Login": "another@example.invalid"}
+        request = {"type": "play_reply", "session": ident, "offer": client.localDescription.sdp, "reply_volume": 100}
+        url = self.server.make_url("/session")
+        async with self.client.ws_connect(url, origin=TAILNET_ORIGIN, headers=denied) as socket:
+            await socket.send_json(request)
+            result = await socket.receive_json(timeout=3)
+            self.assertEqual(result["type"], "ended")
+            self.assertIn("no longer available", result["text"])
+        async with self.client.ws_connect(url, origin=TAILNET_ORIGIN, headers=IDENTITY) as socket:
+            await socket.send_json(request)
+            answer = await self.until(socket, "answer")
+            media, = SessionDescription.parse(answer["sdp"]).media
+            self.assertEqual(media.direction, "sendonly")
+            await client.setRemoteDescription(RTCSessionDescription(answer["sdp"], "answer"))
+            self.assertEqual((await self.until(socket, "status"))["text"], "Playing original reply")
+            reply = await asyncio.wait_for(incoming.get(), timeout=3)
+            async with asyncio.timeout(5):
+                while np.max(np.abs((await reply.recv()).to_ndarray().astype(np.int32))) < 3000:
+                    pass
+            self.assertEqual((await socket.receive_json(timeout=4))["text"], "Reply playback finished.")
+        self.assertEqual(self.sent, [])
 
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
         self.gateway.origin = TAILNET_ORIGIN

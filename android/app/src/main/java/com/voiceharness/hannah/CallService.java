@@ -9,6 +9,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -32,7 +33,6 @@ import java.util.function.Consumer;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
-import okio.ByteString;
 
 public final class CallService extends Service {
     static final String START = "com.voiceharness.hannah.START_AUDIO";
@@ -40,6 +40,9 @@ public final class CallService extends Service {
     static final String PREFS = "hannah";
     static final String INTERRUPTED = "audio_active";
     static final String NOTICE = "audio_notice";
+    private static final String REPLY_VOLUME = "reply_volume";
+    private static final String CALL_SPEAKER = "call_speaker";
+    private static final String SPEAKER_UNAVAILABLE = "Android could not select the phone speaker.";
     private static final String CHANNEL = "active_audio";
     private static final int NOTIFICATION = 1;
     private static final int MAX_LIVE_MESSAGES = 50;
@@ -72,16 +75,16 @@ public final class CallService extends Service {
             if (run == this && rtcWaiting) end(this, "The call lost its audio connection.", true);
         };
         boolean micWaiting;
-        boolean draining;
         String stage = "Connecting to the laptop…";
         String issue = "";
         WebSocket socket;
         RtcAudio rtc;
-        ReplyPlayback playback;
+        boolean initialRequestSent;
         AudioFocusRequest focus;
         PowerManager.WakeLock wakeLock;
         int previousMode;
         boolean modeChanged;
+        boolean speakerSelected;
 
         Run(PhoneApi api, String session, boolean voice) {
             this.api = api;
@@ -103,6 +106,52 @@ public final class CallService extends Service {
 
     void stopAudio() {
         if (run != null) end(run, run.voice ? "Call ended." : "Playback stopped.", true);
+    }
+
+    int replyVolume() {
+        return ReplyVolume.limit(preferences().getInt(REPLY_VOLUME, ReplyVolume.UNITY));
+    }
+
+    void setReplyVolume(int percent) {
+        int volume = ReplyVolume.limit(percent);
+        preferences().edit().putInt(REPLY_VOLUME, volume).apply();
+        if (run != null && run.initialRequestSent) {
+            JSONObject request = PhoneApi.payload("type", "reply_volume");
+            PhoneApi.put(request, "percent", volume);
+            run.socket.send(request.toString());
+        }
+    }
+
+    boolean speakerForCalls() {
+        return preferences().getBoolean(CALL_SPEAKER, false);
+    }
+
+    boolean setSpeakerForCalls(boolean enabled) {
+        if (run != null && run.modeChanged) {
+            if (!selectCallSpeaker(run, getSystemService(AudioManager.class), enabled)) return false;
+            if (SPEAKER_UNAVAILABLE.equals(run.issue)) {
+                run.issue = "";
+                publish(run);
+            }
+        }
+        preferences().edit().putBoolean(CALL_SPEAKER, enabled).apply();
+        return true;
+    }
+
+    private boolean selectCallSpeaker(Run next, AudioManager audio, boolean enabled) {
+        if (!enabled) {
+            if (next.speakerSelected) audio.clearCommunicationDevice();
+            next.speakerSelected = false;
+            return true;
+        }
+        for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
+            if (device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    && audio.setCommunicationDevice(device)) {
+                next.speakerSelected = true;
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -144,7 +193,7 @@ public final class CallService extends Service {
 
         AudioManager audio = getSystemService(AudioManager.class);
         next.focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(next.voice ? RtcAudio.ATTRIBUTES : ReplyPlayback.ATTRIBUTES)
+                .setAudioAttributes(RtcAudio.ATTRIBUTES)
                 .setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener(change -> {
                     if (run == next && change < 0) {
@@ -159,30 +208,29 @@ public final class CallService extends Service {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceHarness:HannahAudio");
         next.wakeLock.acquire();
         main.postDelayed(next.connectDeadline, 32_000);
-        if (next.voice) {
-            next.previousMode = audio.getMode();
-            audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            next.modeChanged = true;
-            next.rtc = new RtcAudio(this, new RtcAudio.Listener() {
-                @Override public void offer(String sdp) {
-                    main.post(() -> {
-                        if (run == next) connect(next, sdp);
-                    });
-                }
-
-                @Override public void connection(PeerConnection.PeerConnectionState connection) {
-                    main.post(() -> connectionChanged(next, connection));
-                }
-
-                @Override public void failed(String reason) {
-                    fail(next, reason);
-                }
-            });
-            next.rtc.start();
-        } else {
-            next.playback = new ReplyPlayback(message -> main.post(() -> end(next, message, false)));
-            connect(next, null);
+        next.previousMode = audio.getMode();
+        audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        next.modeChanged = true;
+        if (speakerForCalls() && !selectCallSpeaker(next, audio, true)) {
+            next.issue = SPEAKER_UNAVAILABLE;
+            publish(next);
         }
+        next.rtc = new RtcAudio(this, next.voice, new RtcAudio.Listener() {
+            @Override public void offer(String sdp) {
+                main.post(() -> {
+                    if (run == next) connect(next, sdp);
+                });
+            }
+
+            @Override public void connection(PeerConnection.PeerConnectionState connection) {
+                main.post(() -> connectionChanged(next, connection));
+            }
+
+            @Override public void failed(String reason) {
+                fail(next, reason);
+            }
+        });
+        next.rtc.start();
     }
 
     private Notification notification(Run next, String title) {
@@ -229,17 +277,18 @@ public final class CallService extends Service {
     private void connect(Run next, String offer) {
         JSONObject request = PhoneApi.payload("type", next.voice ? "call" : "play_reply");
         PhoneApi.put(request, "session", next.session);
-        if (next.voice) {
-            PhoneApi.put(request, "mode", "rtc");
-            PhoneApi.put(request, "offer", offer);
-        }
-        ReplyPlayback playback = next.playback;
+        PhoneApi.put(request, "mode", "rtc");
+        PhoneApi.put(request, "offer", offer);
         next.socket = next.api.openAudio(new WebSocketListener() {
             @Override public void onOpen(WebSocket socket, Response response) {
                 main.post(() -> {
                     if (run != next) {
                         socket.cancel();
-                    } else if (!socket.send(request.toString())) {
+                        return;
+                    }
+                    PhoneApi.put(request, "reply_volume", replyVolume());
+                    next.initialRequestSent = socket.send(request.toString());
+                    if (!next.initialRequestSent) {
                         end(next, "Could not start audio on the laptop.", true);
                     }
                 });
@@ -247,12 +296,6 @@ public final class CallService extends Service {
 
             @Override public void onMessage(WebSocket socket, String text) {
                 main.post(() -> receive(next, text));
-            }
-
-            @Override public void onMessage(WebSocket socket, ByteString bytes) {
-                if (playback != null && !playback.enqueue(bytes.toByteArray())) {
-                    fail(next, "Reply audio fell behind. Try playing it again.");
-                }
             }
 
             @Override public void onClosing(WebSocket socket, int code, String reason) {
@@ -271,7 +314,7 @@ public final class CallService extends Service {
 
     private void disconnected(Run next, String message) {
         main.post(() -> {
-            if (run == next && !next.draining) end(next, message, false);
+            if (run == next) end(next, message, false);
         });
     }
 
@@ -280,14 +323,12 @@ public final class CallService extends Service {
     }
 
     private void receive(Run next, String message) {
-        if (run != next || next.draining) return;
+        if (run != next) return;
         try {
             JSONObject data = new JSONObject(message);
             String text = data.optString("text");
             switch (data.optString("type")) {
-                case "answer" -> {
-                    if (next.voice) next.rtc.answer(data.getString("sdp"));
-                }
+                case "answer" -> next.rtc.answer(data.getString("sdp"));
                 case "ready" -> main.removeCallbacks(next.connectDeadline);
                 case "status" -> {
                     next.stage = text;
@@ -304,14 +345,7 @@ public final class CallService extends Service {
                     }
                 }
                 case "ended" -> {
-                    if (!next.voice) {
-                        next.draining = true;
-                        if (!next.playback.finish(text)) {
-                            end(next, "Reply audio fell behind. Try playing it again.", false);
-                        }
-                    } else {
-                        end(next, text, false);
-                    }
+                    end(next, text, false);
                     return;
                 }
                 default -> { return; }
@@ -349,8 +383,8 @@ public final class CallService extends Service {
             main.postDelayed(next.socket::cancel, 1_000);
         }
         if (next.rtc != null) next.rtc.close();
-        if (next.playback != null) next.playback.close();
         AudioManager audio = getSystemService(AudioManager.class);
+        if (next.speakerSelected) audio.clearCommunicationDevice();
         if (next.modeChanged && audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
             audio.setMode(next.previousMode);
         }

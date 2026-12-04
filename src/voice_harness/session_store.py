@@ -256,11 +256,18 @@ class SessionStore:
                 turns.append(Message(row["reply_id"], row["speaker"], row["reply"]))
         return tuple(turns), rows[limit - 1]["seq"] if len(rows) > limit else None
 
-    def latest_reply(self, ident):
+    def _latest_reply(self, ident):
         with self.connect() as db:
-            row = db.execute("SELECT reply FROM turn WHERE session_id = ? AND reply IS NOT NULL"
-                             " ORDER BY seq DESC LIMIT 1", (ident,)).fetchone()
-        return row[0] if row else ""
+            return db.execute("SELECT reply_id, reply FROM turn WHERE session_id = ? AND reply IS NOT NULL"
+                              " ORDER BY seq DESC LIMIT 1", (ident,)).fetchone()
+
+    def latest_reply(self, ident):
+        row = self._latest_reply(ident)
+        return row["reply"] if row else ""
+
+    def latest_reply_id(self, ident):
+        row = self._latest_reply(ident)
+        return row["reply_id"] if row else None
 
     def resolve_delivery(self, ident):
         with self.connect() as db:

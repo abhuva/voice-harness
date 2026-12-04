@@ -44,19 +44,13 @@ class ApplicationTests(unittest.TestCase):
         self.assertTrue(self.application.stopped)
         self.application.release_models()
 
-    def test_phone_last_reply_uses_the_handset_playback_sink(self):
+    def test_phone_session_view_identifies_the_latest_saved_reply(self):
         app = self.application
-        app.save_output(OutputSettings(muted=False))
         session = app.sessions.get()
+        self.assertIsNone(app.phone_session_view(session.id)["reply_id"])
         app.sessions.begin(session, "fixture-turn", "Fixture prompt", "typed")
         app.sessions.settle("fixture-turn", "complete", Message("fixture-reply", "Hannah", "Fixture reply"))
-        phone = PhoneAudio("playback")
-        with patch("voice_harness.application.preview_voice", return_value="Voice preview finished.") as preview:
-            self.assertTrue(app.play_session_reply(session.id, phone=phone))
-            self.assertTrue(self.finished.wait(3), self.events)
-        self.assertEqual(preview.call_args.args[2], "Fixture reply")
-        self.assertEqual(preview.call_args.kwargs["playback_factory"], phone.playback)
-        self.assertEqual(phone.events[-1], {"type": "ended", "text": "Voice preview finished."})
+        self.assertEqual(app.phone_session_view(session.id)["reply_id"], "fixture-reply")
 
     def test_desktop_and_phone_run_headless_with_one_slot_and_matching_disconnect(self):
         app = self.application

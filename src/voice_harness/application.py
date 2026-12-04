@@ -257,6 +257,7 @@ class Application:
                 "delivery_review": controls.delivery_review,
                 "error": controls.error,
                 "job": operation.get("id"),
+                "reply_id": self.sessions.latest_reply_id(session.id),
                 "stage": operation.get("stage", ""),
             }
 
@@ -402,16 +403,15 @@ class Application:
                 raise VoiceError("Could not start the session reply.")
             return self.active.job.id
 
-    def play_session_reply(self, ident, *, phone=None):
+    def play_session_reply(self, ident):
         with self._lock:
             text = self.sessions.latest_reply(self.sessions.get(ident).id)
             if not text:
-                return self._refuse("This session has no completed reply to play.", phone)
+                return self._refuse("This session has no completed reply to play.")
             target = self.placement.routes["tts"]
             preference = (self.settings.load_routed_tts(target)
                           if target not in (LOCAL, self.placement.identity.ident) else None)
-            return self.start_preview(preference or self.voice, text, limit=MAX_REPLY, phone=phone,
-                                      session_id=ident if phone is not None else None)
+            return self.start_preview(preference or self.voice, text, limit=MAX_REPLY)
 
     def start_import(self, paths):
         with self._lock:
@@ -432,30 +432,26 @@ class Application:
             return self._start("Voice cloning", partial(build_preset, self.library, recipe),
                                "Preparing reference clips")
 
-    def start_preview(self, voice, text, *, limit=4000, phone=None, session_id=None):
+    def start_preview(self, voice, text, *, limit=4000):
         with self._lock:
             if not self._idle():
-                return False if phone is None else self._refuse("The laptop is busy.", phone)
+                return False
             preference = voice if isinstance(voice, TtsChoice) or voice == WORKER_DEFAULT else None
             voice = voice.synthesis if isinstance(voice, TtsChoice) else self.voice if preference else voice
             playback = self.output.apply_to(voice)
             if not playback.speed:
-                return self._refuse("Unmute playback on the laptop to hear the reply." if phone is not None
-                                    else "Expand Playback in Sessions and unmute to hear the reply.", phone)
+                return self._refuse("Expand Playback in Sessions and unmute to hear the reply.")
             text = text.strip()
             if not 1 <= len(text) <= limit:
-                return self._refuse(f"Enter 1 to {limit:,} characters to play.", phone)
+                return self._refuse(f"Enter 1 to {limit:,} characters to play.")
             factory = self.settings.synthesis
             target = self.placement.routes["tts"]
             local = target in (LOCAL, self.placement.identity.ident)
             operation = (partial(preview_voice, factory, playback, text) if local else
                          partial(preview_voice, factory, playback, text, placement=self.placement,
                                  target=target, preference=preference))
-            if phone is not None:
-                operation = partial(operation, playback_factory=phone.playback)
             keys = (factory.key(playback),) if local or target == AUTO else ()
-            return self._start("Voice preview", operation, "Preparing voice preview", models=keys,
-                               phone=phone, session_id=session_id)
+            return self._start("Voice preview", operation, "Preparing voice preview", models=keys)
 
     def _idle(self):
         return self.active is None and not self.closing

@@ -9,8 +9,10 @@ import org.webrtc.DataChannel;
 import org.webrtc.IceCandidate;
 import org.webrtc.MediaConstraints;
 import org.webrtc.MediaStream;
+import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
 import org.webrtc.audio.JavaAudioDeviceModule;
@@ -36,14 +38,16 @@ final class RtcAudio {
 
     private final Context context;
     private final Listener listener;
+    private final boolean voice;
     private volatile boolean closed;
     private PeerConnectionFactory factory;
     private PeerConnection peer;
     private AudioSource source;
     private AudioTrack microphone;
 
-    RtcAudio(Context context, Listener listener) {
+    RtcAudio(Context context, boolean voice, Listener listener) {
         this.context = context.getApplicationContext();
+        this.voice = voice;
         this.listener = listener;
     }
 
@@ -73,11 +77,19 @@ final class RtcAudio {
                 listener.failed("Android could not open the WebRTC connection.");
                 return;
             }
-            source = factory.createAudioSource(new MediaConstraints());
-            microphone = factory.createAudioTrack("handset-microphone", source);
-            if (peer.addTrack(microphone, Collections.singletonList("handset")) == null) {
-                listener.failed("Android could not add the microphone to the call.");
-                return;
+            if (voice) {
+                source = factory.createAudioSource(new MediaConstraints());
+                microphone = factory.createAudioTrack("handset-microphone", source);
+                if (peer.addTrack(microphone, Collections.singletonList("handset")) == null) {
+                    listener.failed("Android could not add the microphone to the call.");
+                    return;
+                }
+            } else {
+                var receiveOnly = new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY);
+                if (peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, receiveOnly) == null) {
+                    listener.failed("Android could not open a replay audio track.");
+                    return;
+                }
             }
             peer.createOffer(new SdpEvents() {
                 @Override public void onCreateSuccess(SessionDescription offer) {

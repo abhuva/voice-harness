@@ -128,7 +128,7 @@ final class PhoneApi {
         return data;
     }
 
-    static void put(JSONObject data, String key, String value) {
+    static void put(JSONObject data, String key, Object value) {
         try {
             data.put(key, value);
         } catch (JSONException failure) {

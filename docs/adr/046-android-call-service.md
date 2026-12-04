@@ -25,8 +25,8 @@ hangup and reopens the activity.
 The Windows host owns the call and its delivery effects. Android uses the
 existing WebRTC call transport and the private Tailscale Serve gateway. A small
 versioned phone API exposes saved conversations, typed send, and cancellation of
-the initiating login's typed job. Last-reply playback uses the host's configured
-speech route and streams to the handset. The host retains transcripts,
+the initiating login's typed job. [ADR-047](047-android-reply-playout.md) defines
+last-reply playback. The host retains transcripts,
 credentials, foreground admission, and delivery claims. The existing Monitor
 reconciliation action clears an unconfirmed claim after the operator checks
 Kindroid.
