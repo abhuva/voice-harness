@@ -8,7 +8,9 @@ import re
 from secrets import token_hex
 from urllib.parse import urlsplit
 
-from .codex_service import FRAME_LIMIT, KEY, LOCAL_PROOF, NONCE, PORT, SESSION_ROUTE, local_proof, read_key
+from .codex_service import (
+    FRAME_LIMIT, KEY, LOCAL_PROOF, MANAGER_ROUTE, NONCE, PORT, SESSION_ROUTE, local_proof, read_key,
+)
 from .codex_sessions import CATALOG_RPC_SECONDS, IDENT
 from .codex_startup import CodexStartup
 from .codex_worktrees import WORKTREE_SECONDS
@@ -44,12 +46,18 @@ class CodexBridge:
         return key
 
     def local_session_root(self, ident):
+        return self.local_directory(ident, "/v1/sessions/{}/location")
+
+    def local_worktree_root(self, ident):
+        return self.local_directory(ident, "/v1/manager/{}/folder")
+
+    def local_directory(self, ident, route):
         if not isinstance(ident, str) or not IDENT.fullmatch(ident):
             raise VoiceError("Choose a local Codex session.")
         http = HTTPConnection("127.0.0.1", PORT, timeout=3)
         try:
             key = self.authenticate_local(http)
-            http.request("GET", f"/v1/sessions/{ident}/location", headers={"Authorization": f"Bearer {key}"})
+            http.request("GET", route.format(ident), headers={"Authorization": f"Bearer {key}"})
             with http.getresponse() as response:
                 if response.status == 200 and response.headers.get_content_type() == "application/json":
                     data = json.loads(response.read(FRAME_LIMIT + 1))
@@ -124,9 +132,14 @@ class CodexBridge:
         ident, separator, path = handler.path.removeprefix("/api/codex/").partition("/")
         endpoint = "/v1/" + path
         route = SESSION_ROUTE.fullmatch(endpoint)
+        management = MANAGER_ROUTE.fullmatch(endpoint) if ident == "local" else None
         watch = bool(route and route[2] == "events")
         allowed = (endpoint in ("/v1/catalog", "/v1/sessions", "/v1/usage") or watch) if handler.command == "GET" else (
             endpoint == "/v1/sessions" or route and route[2] not in ("events", "location"))
+        if ident == "local":
+            allowed = allowed or (handler.command == "GET" and (
+                endpoint == "/v1/manager" or management and management[2] == "worktree")) or (
+                handler.command == "PUT" and management and management[2] in ("settings", "remove", "delete"))
         if not separator or not allowed or ident != "local" and ident not in peers:
             return handler.json(404, {"error": "Unknown Codex host or route."})
         http = None
@@ -136,6 +149,8 @@ class CodexBridge:
         if endpoint == "/v1/sessions" and handler.command == "PUT" and (
                 data.get("worktree") is True or data.keys() == {"id"}):
             timeout = CATALOG_RPC_SECONDS + WORKTREE_SECONDS + 24
+        if management:
+            timeout = 85 if management[2] == "remove" else 45
         try:
             if ident == "local":
                 http = HTTPConnection("127.0.0.1", PORT, timeout=timeout)

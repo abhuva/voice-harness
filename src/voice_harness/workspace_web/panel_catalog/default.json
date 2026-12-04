@@ -46,7 +46,8 @@
     "id": "codex",
     "name": "Codex",
     "panels": [
-      "codex"
+      "codex",
+      "codexManager"
     ]
   },
   {

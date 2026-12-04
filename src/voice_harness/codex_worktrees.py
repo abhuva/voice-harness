@@ -3,13 +3,16 @@
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+from time import monotonic
 
 from .codex_rpc import NO_WINDOW
 from .contracts import VoiceError
 
 
 WORKTREE_SECONDS = 40
+INSPECT_SECONDS = 10
 COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -24,9 +27,9 @@ def git(root, *arguments, timeout=4):
             encoding="utf-8", errors="replace", timeout=timeout, creationflags=NO_WINDOW, env=environment,
         )
     except FileNotFoundError:
-        raise VoiceError("Install Git on the selected machine to create an isolated task.") from None
+        raise VoiceError("Install Git on the selected machine to manage isolated worktrees.") from None
     except subprocess.TimeoutExpired:
-        raise VoiceError("Git timed out while preparing the isolated worktree. Try again.") from None
+        raise VoiceError("Git timed out while checking or changing the isolated worktree.") from None
     except OSError:
         raise VoiceError("Could not run Git on the selected machine.") from None
 
@@ -99,3 +102,114 @@ def prepare(root, branch, planned):
         if status.returncode or status.stdout:
             raise VoiceError("The saved worktree has changes. Review it before starting a new task.")
     return git_dir
+
+
+def reparse(info):
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def estimate(root, deadline):
+    size = 0
+    pending = [root]
+    while pending:
+        if monotonic() >= deadline:
+            return None, False
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if monotonic() >= deadline:
+                    return None, False
+                info = entry.stat(follow_symlinks=False)
+                if reparse(info):
+                    return None, False
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+                else:
+                    size += info.st_size
+    return size, True
+
+
+def verify_registration(root, worktree):
+    source, common, branch = (worktree[key] for key in ("source", "common", "branch"))
+    if (git_paths(source) != (Path(source), Path(common))
+            or git_directory(root, common, branch) != worktree["gitDir"]):
+        raise VoiceError("The repository or checkout no longer matches the saved task.")
+
+
+def inspect(root, worktree):
+    """Verify ownership and report whether removing this checkout would discard work."""
+    deadline = monotonic() + INSPECT_SECONDS
+    path = Path(root)
+    if worktree.get("removed"):
+        return {"state": "removed", "reason": "Worktree removed"}
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        git_dir = worktree.get("gitDir")
+        if worktree.get("removalPending") and git_dir and not os.path.lexists(git_dir):
+            return {"state": "ready", "finalizing": True,
+                    "reason": "Removal completed on disk. Confirm to update the session."}
+        return {"state": "missing", "reason": "Checkout folder is missing. Review its Git registration."}
+    if reparse(info) or not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
+        return {"state": "review", "reason": "The checkout path cannot be verified."}
+    if not worktree.get("gitDir"):
+        return {"state": "pending", "reason": "Worktree setup is incomplete."}
+    verify_registration(root, worktree)
+    if os.path.lexists(Path(worktree["gitDir"]) / "locked"):
+        return {"state": "review", "reason": "Git has locked this worktree."}
+    size, inspected = estimate(root, deadline)
+    result = {"bytes": size}
+    if not inspected:
+        return {**result, "state": "review",
+                "reason": "The checkout contains links or could not be fully scanned in time."}
+    index = git(root, "ls-files", "-v", "-z")
+    if index.returncode:
+        return {**result, "state": "review", "reason": "Git could not inspect the worktree index."}
+    if any(entry.startswith("S ") or entry[:1].islower() for entry in index.stdout.split("\0")):
+        return {**result, "state": "review", "reason": "Git is configured to skip checking some tracked files."}
+    status = git(root, "--no-optional-locks", "-c", "status.renames=false", "status", "--porcelain=v1", "-z",
+                 "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none")
+    if status.returncode:
+        return {**result, "state": "review", "reason": "Git could not check for local changes."}
+    if status.stdout:
+        kinds = set()
+        for item in status.stdout.split("\0"):
+            if item.startswith("??"):
+                kinds.add("untracked files")
+            elif item.startswith("!!"):
+                kinds.add("ignored files")
+            elif len(item) >= 2:
+                if item[0] != " ":
+                    kinds.add("staged changes")
+                if item[1] != " ":
+                    kinds.add("unstaged changes")
+        return {**result, "state": "dirty", "reason": "Contains " + ", ".join(sorted(kinds)) + "."}
+    tip = git(root, "rev-parse", "--verify", "HEAD")
+    if tip.returncode or not COMMIT.fullmatch(tip.stdout.strip()):
+        return {**result, "state": "review", "reason": "Git could not verify the task commit."}
+    if tip.stdout.strip() == worktree["base"]:
+        return {**result, "state": "ready", "reason": "Clean checkout at the original commit."}
+    integrated = git(worktree["source"], "merge-base", "--is-ancestor", tip.stdout.strip(), "HEAD")
+    if integrated.returncode == 0:
+        return {**result, "state": "ready", "reason": "Clean checkout. Its tip is in the source checkout’s HEAD."}
+    if integrated.returncode == 1:
+        return {**result, "state": "commits", "reason": "The task tip is outside the source checkout’s HEAD."}
+    return {**result, "state": "review", "reason": "Git could not compare the task and source commits."}
+
+
+def remove(root, worktree, *, finalizing=False):
+    path = Path(root)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if not os.path.lexists(worktree["gitDir"]):
+            return
+        raise VoiceError("The checkout is missing, but its Git registration remains.")
+    if finalizing:
+        raise VoiceError("A checkout reappeared at the saved path. Refresh the inventory to review it.")
+    if reparse(info) or not stat.S_ISDIR(info.st_mode):
+        raise VoiceError("The checkout path cannot be verified.")
+    verify_registration(root, worktree)
+    result = git(worktree["source"], "worktree", "remove", "--", root, timeout=WORKTREE_SECONDS)
+    if result.returncode or os.path.lexists(root) or os.path.lexists(worktree["gitDir"]):
+        raise VoiceError("Git could not complete worktree removal. Refresh the inventory to review its state.")

@@ -1160,7 +1160,7 @@ class WorkspaceTests(unittest.TestCase):
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
-                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Monitor Settings", "Color Themes"]
+                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Monitor Settings", "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
         for name in expected:

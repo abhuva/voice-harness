@@ -25,7 +25,8 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| `workspace_web/codex_panel.js` | Select a machine and session, display live activity, and submit prompts, approval decisions, and Stop. |
+| `workspace_web/codex_panel.js` | Create or attach to a session, display activity, and submit prompts, approval decisions, and Stop. |
+| `workspace_web/codex_manager.js`, `codex_management.py` | Present saved sessions and checkout inventory, and coordinate confirmed local maintenance. |
 | `codex_bridge.py`, `codex_startup.py` | Relay authenticated workspace requests to the configured endpoint and share one bounded local startup attempt among panels. |
 | `codex_service.py`, `codex_sessions.py` | Authorize the selected scope and directory, admit one active turn per session, persist receipts, and address Stop or approval to the active request. |
 | `codex_rpc.py`, `codex_activity.py` | Discover the native CLI, supervise its stdio transport, and turn protocol events into a bounded view of the conversation. |
@@ -53,6 +54,15 @@ The versioned API exposes `GET /v1/catalog`, `GET /v1/usage`, `GET /v1/sessions`
 The event stream is newline-delimited JSON. The first frame supplies current
 state and recent turns, and later frames update the transcript and approvals.
 Reconnecting opens a fresh stream with current state.
+
+The local listener exposes `GET /v1/manager` and per-session routes under
+`/v1/manager/{id}/` for worktree inspection, settings, removal, and deletion.
+Local favorites and lifecycle flags are persisted with the session. The
+service persists a removal claim before asking Git to remove the worktree.
+If Git removed both the folder and its registration before an interruption,
+a subsequent explicit removal can finalize the saved state. After removal,
+history loads from the Codex profile using `thread/turns/list`; turn admission
+requires an available checkout.
 The panel retains unchanged turns and skips DOM updates when a reconnect
 returns the current transcript and status. Ready and Working badges update
 their own tabs.
@@ -123,8 +133,12 @@ neighboring Codex session runs and an idle stream reconnects.
 The isolated-task fixture sends two edits to the same committed file through
 separate sessions, stages and commits each edit, and checks their branches and
 the source checkout. For visible Windows acceptance, repeat this with a
-disposable Git project and reopen each task from **Saved session** to verify
+disposable Git project and reopen each task from **Session Manager** to verify
 its path, branch, and base commit.
+The cleanup fixture covers active and dirty checkout rejection, branch
+integration, interrupted removal, read-only history, and conversation deletion.
+For visible Windows acceptance, use a disposable task to preview removal,
+confirm it, and verify that the folder disappears and the history still opens.
 For live Tailnet acceptance, use the Office PC setup and read-only prompt
 procedure. Check that the selected host's allowance matches its signed-in
 Codex account. [Office PC setup and acceptance](operations.md#run-codex-on-office-pc)

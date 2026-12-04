@@ -17,12 +17,14 @@ CLOSE_SAVE_TIMEOUT = 10
 
 
 class WorkspacePage(QWebEnginePage):
-    def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None):
+    def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None,
+                 codex_directory=None):
         super().__init__(profile, parent)
         self.origin = origin
         self.choose_recordings = choose_recordings
         self.choose_prompt = choose_prompt
         self.explorer = explorer
+        self.codex_directory = codex_directory
         self.newWindowRequested.connect(self.open_link)
         self.settings().setAttribute(QWebEngineSettings.WebAttribute.NavigateOnDropEnabled, False)
 
@@ -70,6 +72,14 @@ class WorkspacePage(QWebEnginePage):
         if url.path().startswith("/native/explorer/") and self.acceptNavigationRequest(url, None, False):
             if self.explorer is not None:
                 self.explorer_action(url)
+        elif url.path() == "/native/codex/open-folder" and self.acceptNavigationRequest(url, None, False):
+            if self.codex_directory:
+                try:
+                    path = self.codex_directory(QUrlQuery(url).queryItemValue("session"))
+                    if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                        raise VoiceError("Windows could not open the worktree folder.")
+                except (VoiceError, OSError) as exc:
+                    self.publish_selection("codex-folder", {"error": str(exc)})
         elif url.scheme() in ("http", "https") and url.host() and not url.userInfo():
             QDesktopServices.openUrl(url)
 
@@ -93,14 +103,15 @@ class WorkspacePage(QWebEnginePage):
 
 
 class WorkspaceWindow(QMainWindow):
-    def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None):
+    def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None,
+                 codex_directory=None):
         super().__init__()
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1240, 800)
         self.profile = QWebEngineProfile(app)
         self.web_view = QWebEngineView(self)
         self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
-                                            explorer))
+                                            explorer, codex_directory))
         self.url = QUrl(origin)
         self.url.setPath("/")
         self.url.setFragment(token)

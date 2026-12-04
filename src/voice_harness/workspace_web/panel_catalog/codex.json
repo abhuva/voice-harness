@@ -2,7 +2,7 @@
   "id": "codex",
   "title": "Codex",
   "category": "Codex",
-  "summary": "Open or reconnect to a Codex session on the local or configured remote machine.",
+  "summary": "Create a Codex session on this machine or a configured remote machine.",
   "tags": [
     "coding",
     "agent",

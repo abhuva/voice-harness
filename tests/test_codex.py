@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QApplication
 
 from voice_harness.codex_activity import turn_snapshot, turn_view, update_delta, update_item
 from voice_harness.codex_bridge import CodexBridge
-from voice_harness.codex_rpc import CodexRpc, codex_executable
+from voice_harness.codex_rpc import CodexRpc, CodexRpcError, codex_executable
 from voice_harness.codex_service import CodexServer, LOCAL_PROOF, key_file
 from voice_harness.codex_startup import CodexStartup
 from voice_harness import codex_worktrees
@@ -170,6 +170,8 @@ class CodexTests(unittest.TestCase):
         self.project.mkdir()
         self.var = self.root / "var"
         self.var.mkdir()
+        self.history = self.var / "fixture-history"
+        self.history.mkdir()
         (self.var / "codex-service.json").write_text(json.dumps({"roots": {"Project": str(self.project)}}))
         self.service = self.start_service()
         self.monitor = WorkspaceServer(self.root)
@@ -190,7 +192,8 @@ class CodexTests(unittest.TestCase):
 
     def start_service(self):
         server = self.run_server(CodexServer(("127.0.0.1", 0), self.root,
-                                             [sys.executable, str(FIXTURE.resolve())], ("127.0.0.1", 0)))
+                                             [sys.executable, str(FIXTURE.resolve()), "--history", str(self.history)],
+                                             ("127.0.0.1", 0)))
         self.run_server(server.remote)
         return server
 
@@ -511,12 +514,312 @@ class CodexTests(unittest.TestCase):
                 self.assertEqual(self.request("PUT", empty + "/send", second)[0], 202)
                 self.assertTrue(self.until(stream, lambda state: state["approvals"])["session"]["active"])
 
+    def test_manager_cleans_only_verified_worktrees_and_keeps_history(self):
+        self.init_project_git()
+        settings = self.isolated_settings()
+        sessions = "/api/codex/local/sessions"
+        manager = "/api/codex/local/manager"
+        endpoint = f"{manager}/{settings['id']}"
+        chat = f"{sessions}/{settings['id']}"
+        code, result = self.request("PUT", sessions, settings)
+        self.assertEqual(code, 200, result)
+        root = Path(result["session"]["root"])
+        orphan = root.with_name("unmatched-checkout")
+        orphan.mkdir()
+        self.assertEqual(self.request("GET", manager)[1]["unmatched"], [str(orphan)])
+        self.assertEqual(self.monitor.codex.local_worktree_root(settings["id"]), str(root))
+        self.assertEqual(self.request("PUT", endpoint + "/settings", {"favorite": True})[0], 200)
+        self.assertEqual(self.request("PUT", endpoint + "/remove", {})[0], 400)
+        self.assertEqual(self.request("GET", endpoint + "/worktree")[1]["state"], "ready")
+
+        ignored = root / "local-only.tmp"
+        ignored.write_text("Synthetic ignored file")
+        self.assertEqual(self.request("GET", endpoint + "/worktree")[1]["state"], "dirty")
+        self.assertEqual(self.request("PUT", endpoint + "/remove", {"confirm": True})[0], 409)
+        self.assertTrue(ignored.is_file())
+        ignored.unlink()
+
+        prompt = {"id": uuid4().hex, "text": "Edit shared fixture: Review and integrate"}
+        with self.response("GET", chat + "/events") as stream:
+            self.assertEqual(self.request("PUT", chat + "/send", prompt)[0], 202)
+            waiting = self.until(stream, lambda state: state["approvals"])
+            self.assertTrue(waiting["session"]["waiting"])
+            self.assertEqual(self.request("PUT", endpoint + "/remove", {"confirm": True})[0], 409)
+            self.assertEqual(self.request("PUT", endpoint + "/delete", {"confirm": True})[0], 409)
+            approval = {"id": waiting["approvals"][0]["id"], "decision": "accept"}
+            self.assertEqual(self.request("PUT", chat + "/approve", approval)[0], 202)
+            self.until(stream, lambda state: not state["session"]["active"])
+        self.git(root, "add", "shared.txt")
+        self.git(root, "commit", "-m", "Finish fixture task")
+        task_branch = result["session"]["branch"]
+        self.assertEqual(self.request("GET", endpoint + "/worktree")[1]["state"], "commits")
+        self.git(self.project, "merge", "--ff-only", task_branch)
+        self.assertEqual(self.request("GET", endpoint + "/worktree")[1]["state"], "ready")
+        self.assertEqual(self.request("PUT", endpoint + "/settings", {"done": True})[0], 200)
+
+        # Model interruption after Git finishes and before the service commits the result.
+        original = codex_worktrees.remove
+        def finish_git_before_interruption(*args, **kwargs):
+            original(*args, **kwargs)
+            raise VoiceError("Simulated interruption after removal.")
+        with patch.object(codex_worktrees, "remove", side_effect=finish_git_before_interruption):
+            self.assertEqual(self.request("PUT", endpoint + "/remove", {"confirm": True})[0], 409)
+        self.assertFalse(root.exists())
+        self.assertTrue(orphan.is_dir())
+        restarted = self.restart()
+        with patch("voice_harness.codex_bridge.PORT", restarted.server_port):
+            info = self.request("GET", manager)[1]["sessions"][0]
+            self.assertTrue(info["favorite"] and info["done"] and info["worktree"]["removalPending"])
+            code, removed = self.request("PUT", endpoint + "/remove", {"confirm": True})
+            self.assertEqual(code, 200, removed)
+            self.assertTrue(removed["session"]["worktree"]["removed"])
+            self.assertEqual(self.git(self.project, "rev-parse", task_branch),
+                             self.git(self.project, "rev-parse", "HEAD"))
+            self.assertEqual(self.request("PUT", chat + "/send", prompt)[0], 409)
+            with self.response("GET", chat + "/events") as stream:
+                state = self.until(stream, lambda state: not state["loading"])
+                self.assertTrue(state["session"]["readOnly"])
+                self.assertIn("Fixture **reply**", json.dumps(state["turns"]))
+            manager_service = restarted.sessions.management
+            profile_call = manager_service.profile_call
+
+            def lose_deletion_reply(method, parameters):
+                profile_call(method, parameters)
+                raise VoiceError("Simulated disconnection after transcript deletion.")
+
+            with patch.object(manager_service, "profile_call", side_effect=lose_deletion_reply):
+                self.assertEqual(self.request("PUT", endpoint + "/delete", {"confirm": True})[0], 409)
+            self.assertTrue(self.request("GET", manager)[1]["sessions"][0]["deletionPending"])
+            self.assertEqual(list(self.history.iterdir()), [])
+            self.assertEqual(self.request("PUT", endpoint + "/delete", {"confirm": True})[0], 200)
+            self.assertEqual(list(self.history.iterdir()), [])
+            self.assertEqual(self.request("GET", sessions)[1]["sessions"], [])
+            self.assertEqual(self.request("GET", chat + "/events")[0], 410)
+            self.assertTrue(self.request("GET", manager)[1]["sessions"][0]["deleted"])
+
+    def test_manager_refuses_checkout_shared_with_another_session(self):
+        self.init_project_git()
+        settings = self.isolated_settings()
+        sessions = "/api/codex/local/sessions"
+        endpoint = f"/api/codex/local/manager/{settings['id']}"
+        code, result = self.request("PUT", sessions, settings)
+        self.assertEqual(code, 200, result)
+        root = result["session"]["root"]
+        self.create(sessions, root=root)
+        self.assertEqual(self.request("GET", endpoint + "/worktree")[1]["state"], "review")
+        self.assertEqual(self.request("PUT", endpoint + "/remove", {"confirm": True})[0], 409)
+        self.assertTrue(Path(root).is_dir())
+
+    def test_manager_removal_serializes_late_session_registration(self):
+        self.init_project_git()
+        settings = self.isolated_settings()
+        sessions = "/api/codex/local/sessions"
+        endpoint = f"/api/codex/local/manager/{settings['id']}"
+        code, result = self.request("PUT", sessions, settings)
+        self.assertEqual(code, 200, result)
+        root = result["session"]["root"]
+        second = {**settings, "id": uuid4().hex, "root": root, "worktree": False}
+        removal_claimed, competing_root_checked, proceed = Event(), Event(), Event()
+        remove = codex_worktrees.remove
+        root_for = self.service.sessions.root_for
+
+        def delayed_remove(*args, **kwargs):
+            removal_claimed.set()
+            if not proceed.wait(3):
+                raise VoiceError("Fixture timed out waiting for the competing session.")
+            return remove(*args, **kwargs)
+
+        def check_root(scope, value):
+            path = root_for(scope, value)
+            if path == root:
+                competing_root_checked.set()
+            return path
+
+        with (ThreadPoolExecutor(2) as pool, patch.object(codex_worktrees, "remove", side_effect=delayed_remove),
+              patch.object(self.service.sessions, "root_for", side_effect=check_root)):
+            cleanup = pool.submit(self.request, "PUT", endpoint + "/remove", {"confirm": True})
+            try:
+                self.assertTrue(removal_claimed.wait(3))
+                create = pool.submit(self.request, "PUT", sessions, second)
+                self.assertTrue(competing_root_checked.wait(3))
+            finally:
+                proceed.set()
+            self.assertEqual(cleanup.result(timeout=4)[0], 200)
+            self.assertEqual(create.result(timeout=4)[0], 409)
+        self.assertEqual([session["id"] for session in self.request("GET", sessions)[1]["sessions"]],
+                         [settings["id"]])
+
+    def test_manager_refuses_checkout_with_changes_hidden_by_git_index_flags(self):
+        self.init_project_git()
+        sessions = "/api/codex/local/sessions"
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                settings = self.isolated_settings()
+                endpoint = f"/api/codex/local/manager/{settings['id']}"
+                code, result = self.request("PUT", sessions, settings)
+                self.assertEqual(code, 200, result)
+                root = Path(result["session"]["root"])
+                self.git(root, "update-index", f"--{flag}", "shared.txt")
+                changed = root / "shared.txt"
+                changed.write_text("Hidden edit", encoding="utf-8")
+                self.assertEqual(self.git(root, "status", "--porcelain"), "")
+                self.assertEqual(self.request("GET", endpoint + "/worktree")[1]["state"], "review")
+                self.assertEqual(self.request("PUT", endpoint + "/remove", {"confirm": True})[0], 409)
+                self.assertEqual(changed.read_text(encoding="utf-8"), "Hidden edit")
+
+    def test_manager_revalidates_git_registration_before_removing_checkout(self):
+        self.init_project_git()
+        settings = self.isolated_settings()
+        sessions = "/api/codex/local/sessions"
+        endpoint = f"/api/codex/local/manager/{settings['id']}"
+        code, result = self.request("PUT", sessions, settings)
+        self.assertEqual(code, 200, result)
+        root = Path(result["session"]["root"])
+        inspect = codex_worktrees.inspect
+
+        def detach_after_inspection(*args):
+            candidate = inspect(*args)
+            self.assertEqual(candidate["state"], "ready")
+            self.git(root, "switch", "--detach")
+            return candidate
+
+        with patch.object(codex_worktrees, "inspect", side_effect=detach_after_inspection):
+            self.assertEqual(self.request("PUT", endpoint + "/remove", {"confirm": True})[0], 409)
+        self.assertTrue((root / "shared.txt").is_file())
+
+    def test_manager_archive_and_unsupported_deletion_preserve_the_session(self):
+        chat, ident = self.create("/api/codex/local/sessions")
+        endpoint = f"/api/codex/local/manager/{ident}"
+        session = self.service.sessions.get("local", ident)
+        session.connect()
+        self.assertEqual(self.request("PUT", endpoint + "/settings", {"archived": True})[0], 200)
+        with self.response("GET", chat + "/events") as stream:
+            self.assertTrue(self.until(stream, lambda state: True)["session"]["readOnly"])
+        manager = self.service.sessions.management
+        unsupported = CodexRpcError({"code": -32601, "message": "Method not found"})
+        with patch.object(manager, "profile_call", side_effect=unsupported):
+            code, response = self.request("PUT", endpoint + "/delete", {"confirm": True})
+        self.assertEqual(code, 409)
+        self.assertIn("does not support", response["error"])
+        self.assertFalse(session.info()["deletionPending"])
+        self.assertTrue(session.info()["archived"])
+        self.assertEqual(self.request("PUT", endpoint + "/settings", {"archived": False})[0], 200)
+        self.assertFalse(session.info()["readOnly"])
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_manager_search_favorite_focus_and_cleanup_in_monitor(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        self.init_project_git()
+        endpoint = "/api/codex/local/sessions"
+        settings = self.isolated_settings()
+        self.assertEqual(self.request("PUT", endpoint, {**settings, "name": "Cleanup fixture"})[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, {
+            **settings, "id": uuid4().hex, "worktree": False, "name": "Another fixture",
+        })[0], 200)
+        usage_started, usage_release = Event(), Event()
+
+        def delayed_usage():
+            usage_started.set()
+            usage_release.wait(14)
+            return {"windows": []}
+
+        self.enterContext(patch.object(self.service.sessions, "usage", side_effect=delayed_usage))
+        self.addCleanup(usage_release.set)
+        window = WorkspaceWindow(self.monitor.origin, self.monitor.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+
+        def javascript(source):
+            results = []
+            page.runJavaScript(source, results.append)
+            deadline = monotonic() + 2
+            while not results and monotonic() < deadline:
+                QTest.qWait(10)
+            return results[0] if results else None
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while monotonic() < deadline:
+                if javascript(source):
+                    return
+                QTest.qWait(30)
+            self.fail(f"Monitor did not reach expected state: {source}")
+
+        def click(label, selector=".codex-manager button"):
+            text = "button.lastChild.textContent" if selector.startswith("#workspace-sidebar") else "button.textContent"
+            find = (f"[...document.querySelectorAll({json.dumps(selector)})].find(button => "
+                    f"{text} === {json.dumps(label)} && !button.hidden && !button.disabled)")
+            wait_for(f"Boolean({find})")
+            javascript(f"{find}.click()")
+
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        click("New Codex panel", "#workspace-sidebar .launcher")
+        wait_for("document.querySelectorAll('.codex-setup:not([hidden])').length === 1")
+        click("Session Manager", "#workspace-sidebar .launcher")
+        wait_for("document.querySelectorAll('.codex-manager-row').length === 2")
+        javascript("const search = document.querySelector('.codex-manager input[type=search]');"
+                   "search.value = 'cleanup'; search.dispatchEvent(new Event('input'))")
+        wait_for("document.querySelectorAll('.codex-manager-row').length === 1")
+        click("☆")
+        wait_for("Boolean(document.querySelector('.codex-manager [aria-label^=\"Remove favorite\"]'))")
+        javascript("document.querySelector('.codex-manager input[type=search]').value = '';"
+                   "document.querySelector('.codex-manager input[type=search]').dispatchEvent(new Event('input'))")
+        wait_for("document.querySelector('.codex-manager-row strong')?.textContent === 'Cleanup fixture'")
+        javascript("""
+            window.fixtureUsageTimers = 0;
+            const originalTimer = window.setTimeout;
+            window.setTimeout = (callback, delay, ...args) => {
+              if (delay === 60000) window.fixtureUsageTimers++;
+              return originalTimer(callback, delay, ...args);
+            };
+            const originalFetch = window.fetch;
+            window.fetch = async (...args) => {
+              const response = await originalFetch(...args);
+              if (args[0].endsWith("/usage")) {
+                const readJson = response.json.bind(response);
+                response.json = async () => {
+                  const data = await readJson();
+                  window.fixtureUsageRead = true;
+                  return data;
+                };
+              }
+              return response;
+            };
+        """)
+        click("Open", ".codex-manager-row:first-child button")
+        wait_for("document.querySelectorAll('.codex-chat:not([hidden])').length === 1")
+        deadline = monotonic() + 6
+        while not usage_started.is_set() and monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertTrue(usage_started.is_set())
+        click("Open", ".codex-manager-row:first-child button")
+        self.assertEqual(javascript("document.querySelectorAll('.codex-chat:not([hidden])').length"), 1)
+        click("Worktrees")
+        click("Review cleanup")
+        wait_for("document.querySelector('.codex-manager-dialog[open]')?.textContent.includes('Cleanup fixture')")
+        click("Remove 1 worktree", ".codex-manager-dialog button")
+        wait_for("document.querySelector('.codex-manager')?.textContent.includes('Removed 1 of 1 worktrees.')")
+        wait_for("document.querySelector('.codex-chat:not([hidden])')?.textContent.includes('Worktree removed')")
+        self.assertTrue(javascript("document.querySelector('.codex-chat:not([hidden]) textarea').disabled"))
+        deletion = f"/api/codex/local/manager/{settings['id']}/delete"
+        self.assertEqual(self.request("PUT", deletion, {"confirm": True})[0], 200)
+        wait_for("document.querySelector('.codex-chat:not([hidden])')?.textContent.includes('conversation was deleted')")
+        usage_release.set()
+        wait_for("window.fixtureUsageRead === true")
+        self.assertEqual(javascript("window.fixtureUsageTimers"), 0)
+
     def test_remote_scope_authorizes_named_roots_and_isolates_sessions(self):
         service, key = self.service.remote, self.service.remote.key
         self.assertEqual(self.request("GET", "/v1/catalog", key="wrong", server=service)[0], 403)
         code, catalog = self.request("GET", "/v1/catalog", key=key, server=service)
         self.assertEqual((code, catalog["roots"], catalog["fullAccess"]), (200, ["Project"], False))
         remote, ident = self.create("/v1/sessions", root="Project", key=key, server=service)
+        self.assertEqual(self.request("GET", "/v1/manager", key=key, server=service)[0], 404)
+        self.assertEqual(self.request("PUT", f"/api/codex/local/manager/{ident}/settings", {"favorite": True})[0], 409)
         self.assertEqual(self.request("GET", "/v1/sessions", key=self.service.key, server=self.service),
                          (200, {"sessions": []}))
         self.assertEqual(self.request("GET", remote + "/events", key=self.service.key, server=self.service)[0], 409)
@@ -643,7 +946,7 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(self.request("PUT", path + "/approve", {"id": approval, "decision": "accept"})[0], 202)
             self.until(stream, lambda state: not state["session"]["active"])
         session = self.service.sessions.get("local", ident)
-        archive = self.project / f"{session.record['thread']}.json"
+        archive = self.history / f"{session.record['thread']}.json"
         fixture_turns = json.loads(archive.read_text())
         self.assertEqual(fixture_turns[0]["items"][0]["content"], [{"type": "image", "url": IMAGE_URL}])
         self.assertNotIn(IMAGE_URL, (self.var / "codex-sessions" / f"{ident}.json").read_text())
