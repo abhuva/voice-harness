@@ -66,8 +66,9 @@ class DocumentVersion:
 
 
 class WorkspaceDocuments:
-    def __init__(self, explorer):
+    def __init__(self, explorer, *, readonly=None):
         self.explorer = explorer
+        self.readonly = readonly
         self.lock = Lock()
         self.opened = {}
         self.handles = {}
@@ -88,8 +89,15 @@ class WorkspaceDocuments:
 
     def _open(self, root, path, kind):
         version = DocumentVersion.read(path)
-        return {"document": self._handle(root, path), "name": path.name, "kind": kind,
-                "text": version.text, "revision": version.revision}
+        result = {"document": self._handle(root, path), "name": path.name, "kind": kind,
+                  "text": version.text, "revision": version.revision}
+        if self.readonly is not None and path.is_relative_to(self.readonly):
+            result["readOnly"] = True
+        return result
+
+    def open_managed(self, root, parts):
+        with self.lock:
+            return self._open(root, local_file(root, parts), "markdown")
 
     def _follow(self, entry, destination):
         if (not isinstance(destination, str) or not 1 <= len(destination) <= 8192
@@ -187,6 +195,8 @@ class WorkspaceDocuments:
         if not isinstance(revision, str) or not isinstance(text, str) or "\x00" in text or "\r" in text:
             raise ValueError
         path = local_file(*entry)
+        if self.readonly is not None and path.is_relative_to(self.readonly):
+            raise VoiceError("Edit the brief or add a progress note in Tasks.")
         # A sibling lock is shared across Monitor instances and installations.
         key = sha256(os.path.normcase(path.name).encode("utf-8")).hexdigest()
         lock = QLockFile(str(path.with_name(f".monitor-edit-{key}.lock")))

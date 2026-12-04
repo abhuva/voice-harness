@@ -55,6 +55,8 @@ class WorkRequest:
     for_next_turn: bool = False
     session_only: bool = False
     yield_to_interactive: bool = False
+    targeted: bool = False
+    retain_result_on_cancel: bool = False
 
     def __post_init__(self):
         if self.session_only and self.retry_safe:

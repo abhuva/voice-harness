@@ -1,0 +1,7 @@
+{
+  "id": "taskInbox",
+  "title": "Inbox",
+  "category": "Planning",
+  "summary": "Capture ideas and requests in the local inbox.md file.",
+  "tags": ["inbox", "markdown", "tasks"]
+}

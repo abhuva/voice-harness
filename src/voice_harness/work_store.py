@@ -17,8 +17,8 @@ class WorkStore:
     def __init__(self, state):
         self.state = state
 
-    def enqueue(self, request, *, workflow_id=None, turn_id=None, foreground=False):
-        ident = uuid4().hex
+    def enqueue(self, request, *, workflow_id=None, turn_id=None, foreground=False, job_id=None):
+        ident = job_id or uuid4().hex
         scope = Lineage(workflow_id or ident, ident, turn_id)
         with self.state.connect() as db:
             db.execute("""
@@ -103,6 +103,12 @@ class WorkStore:
             row = db.execute("SELECT status FROM work WHERE id = ?", (ident,)).fetchone()
             return row[0] if row else None
 
+    def result(self, ident):
+        with self.state.connect() as db:
+            row = db.execute("SELECT result_id, result_version FROM work WHERE id = ? AND status IN ('completed', 'cancelled')",
+                             (ident,)).fetchone()
+        return ArtifactRef(*row) if row and row[0] else None
+
     def cancel(self, ident):
         with self.state.connect() as db:
             return db.execute("""
@@ -111,15 +117,16 @@ class WorkStore:
             """, (ident,)).rowcount == 1
 
     def finish(self, work, owner, status, result=None):
+        late_result = work.request.retain_result_on_cancel
         with self.state.connect() as db:
             row = db.execute("""
-                UPDATE work SET status = CASE status WHEN 'cancelling' THEN 'cancelled' ELSE ? END,
-                    result_id = CASE status WHEN 'running' THEN ? END,
-                    result_version = CASE status WHEN 'running' THEN ? END
-                WHERE id = ? AND owner = ? AND status IN ('running', 'cancelling')
+                UPDATE work SET status = CASE status WHEN 'cancelling' THEN 'cancelled' ELSE :status END,
+                    result_id = CASE WHEN status = 'running' OR :late_result THEN :result END,
+                    result_version = CASE WHEN status = 'running' OR :late_result THEN :version END
+                WHERE id = :job AND owner = :owner AND status IN ('running', 'cancelling')
                 RETURNING status
-            """, (status, result.id if result else None, result.version if result else None,
-                  work.scope.job_id, owner)).fetchone()
+            """, {"status": status, "late_result": late_result, "result": result.id if result else None,
+                  "version": result.version if result else None, "job": work.scope.job_id, "owner": owner}).fetchone()
             return row[0] if row else None
 
     def context(self, workflow_id, current_turn):

@@ -52,6 +52,14 @@
     ]
   },
   {
+    "id": "planning",
+    "name": "Planning",
+    "panels": [
+      "taskInbox",
+      "tasks"
+    ]
+  },
+  {
     "id": "ui",
     "name": "UI",
     "panels": [

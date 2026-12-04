@@ -20,10 +20,12 @@ from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMAN
 from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
-from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
+from .workspace_documents import DocumentChanged, DocumentVersion, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
+from .task_documents import publish_documents
+from .task_store import TaskStore, ident
 
 
 WEB = Path(__file__).with_name("workspace_web")
@@ -39,6 +41,8 @@ ASSETS = {
     "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
+    "/tasks.js": ("tasks.js", "text/javascript"),
+    "/tasks.css": ("tasks.css", "text/css"),
     "/supernote.js": ("supernote.js", "text/javascript"),
     "/supernote.css": ("supernote.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
@@ -109,7 +113,8 @@ def monitor_exchange(root, command, argument=None):
 class WorkspaceServer(ThreadingHTTPServer):
     def __init__(self, root, assets=None):
         self.explorer = WorkspaceExplorer(root)
-        self.documents = WorkspaceDocuments(self.explorer)
+        self.tasks = TaskStore(root.resolve() / "var" / "tasks")
+        self.documents = WorkspaceDocuments(self.explorer, readonly=self.tasks.documents)
         super().__init__(("127.0.0.1", 0), WorkspaceHandler)
         self.root = root
         self.origin = f"http://127.0.0.1:{self.server_port}"
@@ -225,10 +230,16 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(500, {"error": "Could not read the local Supernote inbox."})
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
-                             "/api/module-catalog"):
+                             "/api/module-catalog", "/api/tasks"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+        if self.path == "/api/tasks":
+            try:
+                self.server.tasks.prepare()
+                return self.json(200, self.server.tasks.snapshot(summary=True))
+            except (OSError, sqlite3.Error, VoiceError):
+                return self.json(503, {"error": "The task store is unavailable. Try again shortly."})
         if self.path == "/api/module-catalog":
             try:
                 return self.json(200, self.server.navigation.catalog())
@@ -281,7 +292,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/supernote")
+                                      "/api/tasks", "/api/supernote")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -310,6 +321,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.navigation.save(data))
             if self.path == "/api/explorer":
                 return self.json(200, self.server.explorer.change(data))
+            if self.path == "/api/tasks":
+                return self.task_command(data)
             if self.path == "/api/supernote":
                 try:
                     return self.json(200, self.server.supernote.change(data))
@@ -341,8 +354,32 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(409, {"error": str(exc)})
         except (ValueError, RecursionError):
             return self.json(400, {"error": "Invalid workspace request."})
-        except OSError:
+        except (OSError, sqlite3.Error):
             return self.json(500, {"error": "Could not read or save workspace settings."})
+
+    def task_command(self, data):
+        if not isinstance(data, dict):
+            raise ValueError
+        store = self.server.tasks
+        store.prepare()
+        action = data.get("action")
+        if action == "open-inbox":
+            return self.json(200, self.server.documents.open_managed(store.directory, ("inbox.md",)))
+        if action == "detail":
+            return self.json(200, store.detail(data.get("id")))
+        if action == "open-task":
+            path = publish_documents(store, ident(data.get("id")))
+            return self.json(200, self.server.documents.open_managed(store.directory, ("documents", path.name)))
+        if action == "process-inbox":
+            document = self.server.documents.open_managed(store.directory, ("inbox.md",))
+            result = {"added": store.capture(document["text"])}
+        else:
+            result = store.change(data)
+        try:
+            publish_documents(store)
+        except (OSError, sqlite3.Error, VoiceError):
+            result["warning"] = "Work was saved. Markdown documents will refresh when opened."
+        return self.json(200, result)
 
     def exchange(self, command, argument=None):
         try:

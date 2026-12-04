@@ -99,6 +99,14 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.worker.inspect(work.scope.job_id)["state"], "cancelled")
         self.assertFalse(self.results)
 
+    def test_task_report_can_only_be_claimed_by_exact_job_id(self):
+        work = submit_review(self.harness, REQUEST, targeted=True)
+        self.runtime.release.set()
+        self.assertIsNone(self.harness.run_next(self.remote.worker()))
+        self.assertEqual(self.harness.queue.status(work.scope.job_id), "queued")
+        self.assertEqual(self.harness.run_next(self.remote.worker(), job_id=work.scope.job_id), work)
+        self.assertEqual(self.harness.queue.status(work.scope.job_id), "completed")
+
     def test_duplicate_and_restart_receipts(self):
         scope = {"job_id": uuid4().hex, "workflow_id": "fixture", "turn_id": None}
         ident = scope["job_id"]

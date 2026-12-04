@@ -20,11 +20,11 @@ STAGES = {
 }
 
 
-def submit_review(harness, request, *, workflow_id=None, turn_id=None):
+def submit_review(harness, request, *, workflow_id=None, turn_id=None, job_id=None, targeted=False):
     snapshot(request)
     ref = harness.catalog.save(encode(request), media_type=MEDIA_TYPE, source="git", revision=request["revision"])
-    return harness.submit_work(WorkRequest(CAPABILITY, grants=(DataGrant(ref),)),
-                               workflow_id=workflow_id, turn_id=turn_id)
+    return harness.submit_work(WorkRequest(CAPABILITY, grants=(DataGrant(ref),), targeted=targeted),
+                               workflow_id=workflow_id, turn_id=turn_id, job_id=job_id)
 
 
 class RemoteReview:

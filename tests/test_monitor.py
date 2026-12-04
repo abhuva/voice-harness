@@ -220,13 +220,13 @@ from PyQt6.QtCore import QTimer
 from voice_harness import __main__ as host
 
 original = host.headless_loop
-def loop(app, application, origin):
+def loop(app, application, origin, tasks):
     stop_file = Path(sys.argv[2]) / "stop-fixture"
     timer = QTimer(interval=40)
     timer.timeout.connect(lambda: application.close() if stop_file.exists() else None)
     timer.start()
     QTimer.singleShot(8000, application.close)
-    return original(app, application, origin)
+    return original(app, application, origin, tasks)
 
 host.headless_loop = loop
 sys.exit(host.main())

@@ -1,0 +1,31 @@
+.task-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: .6rem; overflow: hidden; }
+.task-toolbar, .task-filters, .task-actions, .task-links li { display: flex; flex-wrap: wrap; align-items: end; gap: .35rem; }
+.task-panel > .muted, .task-details p { margin: 0; }
+.task-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: .7rem; flex: 1; min-height: 0; }
+.task-listing, .task-details { min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+.task-details { border-inline-start: 1px solid var(--line); padding-inline-start: .7rem; }
+.task-filters { padding-block: .2rem .55rem; }
+.task-filters .field { flex: 1 1 6rem; min-width: 0; }
+.task-filters .field:first-child { flex-basis: 100%; }
+.task-table { width: 100%; border-collapse: collapse; }
+.task-table th, .task-table td { text-align: left; vertical-align: middle; padding: .3rem .2rem; border-bottom: 1px solid var(--line); }
+.task-table th:not(:first-child), .task-table td:not(:first-child) { white-space: nowrap; }
+.task-table td[data-state="needs_you"], .task-table td[data-state="needs_review"], .task-reason { color: var(--warn, var(--ink)); }
+.task-title-cell { display: flex; align-items: start; min-width: 0; gap: .2rem; }
+.task-title-cell .task-title { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.task-title-cell button { padding: .2rem .35rem; }
+.task-title[aria-pressed="true"] { background: var(--brand-surface); border-color: var(--mint); }
+.task-detail-heading, .task-section { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+.task-detail-heading h3, .task-section h4, .task-form h3 { margin: 0 0 .35rem; }
+.task-details > .task-actions, .task-details > .task-reason { margin-bottom: .65rem; }
+.task-section .task-prose { margin: .25rem 0 .7rem; overflow-wrap: anywhere; }
+.task-links { margin: 0; padding: 0; list-style: none; }
+.task-links li { align-items: center; margin-block: .2rem; }
+.task-dialog { width: min(94vw, 36rem); max-height: 90vh; overflow: auto; }
+.task-form { display: grid; gap: .55rem; }
+.task-form textarea { resize: vertical; }
+.task-panel { container-type: inline-size; }
+@container (max-width: 690px) {
+  .task-columns { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(8rem, 2fr) minmax(8rem, 3fr); }
+  .task-details { border-inline-start: 0; border-top: 1px solid var(--line); padding-inline-start: 0; padding-block-start: .55rem; }
+}

@@ -135,7 +135,7 @@ class CodexBridge:
         management = MANAGER_ROUTE.fullmatch(endpoint) if ident == "local" else None
         watch = bool(route and route[2] == "events")
         allowed = (endpoint in ("/v1/catalog", "/v1/sessions", "/v1/usage") or watch) if handler.command == "GET" else (
-            endpoint == "/v1/sessions" or route and route[2] not in ("events", "location"))
+            endpoint == "/v1/sessions" or route and route[2] not in ("events", "location", "task-result"))
         if ident == "local":
             allowed = allowed or (handler.command == "GET" and (
                 endpoint == "/v1/manager" or management and management[2] == "worktree")) or (

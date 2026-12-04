@@ -619,10 +619,11 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
         const readOnly = current?.session.readOnly || current?.session.maintaining;
         const badge = !online || current.loading || readOnly ? null : current.session.active ? workingBadge : readyBadge;
         if (view.badge !== badge) view.setBadge(badge);
-        setDisabled(composer, Boolean(readOnly));
-        setDisabled(send, !online || readOnly || busy || readingImages || current.loading || current.session.active);
+        const composerLocked = Boolean(readOnly || current?.session?.backgroundTask);
+        setDisabled(composer, composerLocked);
+        setDisabled(send, !online || composerLocked || busy || readingImages || current.loading || current.session.active);
         const imageLimit = attachedCatalog?.imageAttachments?.count;
-        setDisabled(addMedia, Boolean(readOnly) || busy || readingImages || !imageLimit || attachments.length >= imageLimit);
+        setDisabled(addMedia, composerLocked || busy || readingImages || !imageLimit || attachments.length >= imageLimit);
         for (const row of previewRows.values()) setDisabled(row.removeButton, busy || readingImages);
         for (const control of [turnModel, turnEffort, turnAccess])
           setDisabled(control, send.disabled || !attachedCatalog?.turnSettings || !attachedCatalog.models.length);

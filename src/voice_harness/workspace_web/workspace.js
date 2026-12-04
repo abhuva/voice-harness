@@ -18,6 +18,7 @@ import { codexManager } from "./codex_manager.js";
 import { fileExplorer } from "./file_explorer.js";
 import { supernotePanel } from "./supernote.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
+import { tasksPanel } from "./tasks.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
 import { sessions } from "./sessions.js";
@@ -288,6 +289,8 @@ async function start() {
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
+    taskInbox: editors.inboxType,
+    tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox")),
     supernote: supernotePanel(request),
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };

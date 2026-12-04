@@ -18,9 +18,12 @@ from .monitor_ipc import MonitorServer
 from .monitor_service import MonitorService
 from .settings import Settings
 from .state import State
+from .task_runner import TaskRunner
+from .task_store import TaskStore
+from .task_workers import CodexTaskWorker, TaskWorkers
 
 
-def headless_loop(app, application, origin):
+def headless_loop(app, application, origin, tasks):
     print("Voice Harness is running without desktop windows.", flush=True)
     if origin is not None:
         print(f"Phone gateway: {origin}", flush=True)
@@ -28,8 +31,10 @@ def headless_loop(app, application, origin):
     timer = QTimer(interval=100)
 
     def finish_when_stopped():
-        if application.closing and application.stopped:
-            app.quit()
+        if application.closing:
+            tasks.close()
+            if application.stopped and tasks.stopped:
+                app.quit()
 
     timer.timeout.connect(finish_when_stopped)
     timer.start()
@@ -96,6 +101,7 @@ def main():
     application = None
     phone = None
     monitor = None
+    tasks = None
     try:
         settings.local.mkdir(parents=True, exist_ok=True)
         settings.history_guard.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +123,10 @@ def main():
             application.attach_phone(phone.gateway)
             phone.start()
         monitor = MonitorServer(root, MonitorService(application, origin if phone else None, headless=True))
-        return headless_loop(app, application, origin if phone else None)
+        workers = TaskWorkers(application.harness, application.completion, CodexTaskWorker(root))
+        tasks = TaskRunner(TaskStore(settings.local / "tasks"), application.harness, workers)
+        tasks.start()
+        return headless_loop(app, application, origin if phone else None, tasks)
     except (OSError, StateError, VoiceError) as exc:
         error = str(exc) if isinstance(exc, VoiceError) else "Could not open the local voice state or bundle."
         print(error, file=sys.stderr)
@@ -127,10 +136,12 @@ def main():
             monitor.close()
         if application is not None:
             application.close()
+        if tasks is not None:
+            tasks.close()
         if phone is not None:
             phone.close()
         if application is not None:
-            while not application.stopped:
+            while not application.stopped or tasks is not None and not tasks.stopped:
                 sleep(0.05)
             application.release_models()
 
