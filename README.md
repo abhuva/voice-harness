@@ -18,7 +18,7 @@ synthesis, JevOS scoring, and local text completion.
    headless host. [Monitor controls](docs/operations.md#monitor)
 3. Use **Chat → Profile** to open or create a conversation and **Chat → Kindroid Hannah**
    to send a message or start a call. Desktop text, desktop voice, and phone
-   calls can continue the same session. [Sessions and profiles](docs/operations.md#reply-profiles) · [Phone calls](docs/operations.md#phone-calls)
+   calls can continue the same session. [Sessions and profiles](docs/operations.md#reply-profiles) · [Android app](docs/operations.md#use-kindroid-hannah-on-android) · [Browser phone calls](docs/operations.md#browser-phone-calls)
 
 ## In Monitor
 

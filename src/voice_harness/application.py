@@ -23,6 +23,7 @@ from .presets import OutputSettings, SynthesisSettings, VoiceLibrary
 from .recognizer import recognition_key
 from .session_runtime import SessionConversation, TypedTurn
 from .session_store import SessionStore
+from .session_paging import session_page
 from .settings import WORKER_DEFAULT
 from .tailnet import TailnetPresence
 from .voice_jobs import build_preset, import_clips, preview_voice
@@ -106,6 +107,7 @@ class Application:
         self.active = None
         self.closing = False
         self.operation_status = {}
+        self.operation_session = None
         self.worker_voice_defaults = {}
         self.session_live = {}
         self.completion_live = {}
@@ -152,6 +154,7 @@ class Application:
         if kind == "started":
             job, stage = values
             self.operation_status = {"id": job.id, "label": job.label, "stage": stage, "busy": True}
+            self.operation_session = self.active.session_id
             self.session_live = {}
             self.mic_levels = self.speaker_levels = (None, None)
             if job.label == COMPLETION_LABEL:
@@ -200,6 +203,7 @@ class Application:
             self.operation_status = {**self.operation_status, "stage": values[0], "busy": False}
         elif kind == "status" and self.active is None:
             self.operation_status = {"stage": values[0], "busy": False}
+            self.operation_session = None
         try:
             self.notify(kind, *values)
         except Exception:
@@ -237,6 +241,26 @@ class Application:
             return [{"id": row.id, "title": row.title} for row in sessions]
         except StateError:
             raise VoiceError("Could not read sessions from the laptop.") from None
+
+    def phone_session_view(self, ident, before=None):
+        with self._lock:
+            session = self.sessions.get(ident)
+            controls = self.controls(phone=True)
+            operation = self.operation_status if self.operation_session == session.id else {}
+            page, reply_id = session_page(self, session.id, before)
+            return {
+                "page": page,
+                "label": session.config.label,
+                "busy": controls.busy,
+                "can_call": controls.can_call,
+                "can_send": self._idle() and not controls.error and
+                            (session.config.model.provider == "local" or not controls.delivery_review),
+                "delivery_review": controls.delivery_review,
+                "error": controls.error,
+                "job": operation.get("id"),
+                "reply_id": reply_id,
+                "stage": operation.get("stage", ""),
+            }
 
     def start_call(self, phone=None, *, session_id=None):
         with self._lock:
@@ -378,6 +402,7 @@ class Application:
                                profile=profile):
                 conversation.settle(turn, "not_sent")
                 raise VoiceError("Could not start the session reply.")
+            return self.active.job.id
 
     def play_session_reply(self, ident):
         with self._lock:
@@ -521,7 +546,7 @@ class Application:
         if receiver is not None:
             receiver.bind_call(job.stop)
         if phone is not None:
-            phone.bind_call(job.stop)
+            phone.bind_call(job.stop, session_id=session_id)
             phone.say(stage)
         self._publish("started", job, stage)
         try:

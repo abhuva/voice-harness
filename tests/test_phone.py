@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
 from voice_harness.dictation import capture_turn
 from voice_harness.echo import FRAME_SAMPLES, FRAME_SECONDS
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
@@ -30,6 +30,7 @@ if PHONE_MODULES:
     from aiortc.sdp import SessionDescription
 
     from voice_harness.phone_rtc import ReplyTrack, local_ipv4
+    from voice_harness.phone_chat import PhoneChat
     from voice_harness.phone_server import PhoneGateway, authenticated_login
 
 
@@ -267,6 +268,154 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             while (await call.receive_json())["type"] != "ended":
                 pass
         self.assertEqual(selected, [ident])
+
+    async def test_mobile_chat_scopes_paging_send_and_stop_to_the_private_gateway(self):
+        ident, other = uuid4().hex, uuid4().hex
+        job = uuid4().hex
+        sent = []
+        stopped = []
+        pages = []
+        row = {"id": ident, "title": "Synthetic conversation"}
+
+        def view(session, before):
+            pages.append((session, before))
+            return {"page": {"id": session, "messages": [], "before": None},
+                    "busy": bool(sent and not stopped), "job": job, "stage": "Waiting for fixture"}
+
+        def send(session, text):
+            if sent and not stopped:
+                raise VoiceError("Laptop is busy.")
+            sent.append((session, text))
+            return job
+
+        def stop(*, expected_job):
+            stopped.append(expected_job)
+            return True
+
+        application = SimpleNamespace(phone_sessions=lambda: [row], phone_session_view=view,
+                                      send_session_text=send, stop=stop)
+        gateway = PhoneGateway(TAILNET_ORIGIN, None, self.run_fixture, stop,
+                               sessions=application.phone_sessions, application=application)
+        server = TestServer(gateway.app())
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        headers = {"Origin": TAILNET_ORIGIN, **IDENTITY}
+        urls = {key: server.make_url(path) for key, path in {
+            "sessions": "/mobile/v1/sessions", "view": f"/mobile/v1/session/{ident}",
+            "send": f"/mobile/v1/session/{ident}/send", "stop": f"/mobile/v1/session/{ident}/stop",
+            "wrong_stop": f"/mobile/v1/session/{other}/stop",
+        }.items()}
+
+        async with self.client.get(urls["sessions"], headers=headers) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(await response.json(), {"items": [row]})
+        for denied in (IDENTITY, {"Origin": TAILNET_ORIGIN}, {**headers, "Origin": "https://other.invalid"}):
+            async with self.client.post(urls["send"], headers=denied, json={"text": "No authority"}) as response:
+                self.assertEqual(response.status, 403)
+        for cursor in ("-1", "abc", str(2**63)):
+            async with self.client.get(urls["view"], headers=headers, params={"before": cursor}) as response:
+                self.assertEqual(response.status, 400)
+        async with self.client.get(urls["view"], headers=headers, params={"before": "5"}) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIsNone((await response.json())["stop_job"])
+        self.assertEqual(pages, [(ident, 5)])
+        async with self.client.post(urls["send"], headers=headers, json={"text": "\udc00"}) as response:
+            self.assertEqual(response.status, 400)
+        async with self.client.post(urls["send"], headers=headers, json={"text": "Fixture <b>text</b>"}) as response:
+            self.assertEqual(response.status, 202)
+            self.assertEqual(await response.json(), {"job": job})
+        async with self.client.post(urls["send"], headers=headers, json={"text": "Duplicate"}) as response:
+            self.assertEqual(response.status, 409)
+        self.assertEqual(sent, [(ident, "Fixture <b>text</b>")])
+
+        other_login = {**headers, "Tailscale-User-Login": "other@example.invalid"}
+        async with self.client.get(urls["view"], headers=other_login) as response:
+            self.assertIsNone((await response.json())["stop_job"])
+        async with self.client.get(urls["view"], headers=headers) as response:
+            self.assertEqual((await response.json())["stop_job"], job)
+        for url, scope, token in ((urls["wrong_stop"], headers, job), (urls["stop"], other_login, job),
+                                  (urls["stop"], headers, uuid4().hex)):
+            async with self.client.post(url, headers=scope, json={"job": token}) as response:
+                self.assertEqual(response.status, 404)
+        self.assertEqual(stopped, [])
+        async with self.client.post(urls["stop"], headers=headers, json={"job": job}) as response:
+            self.assertEqual(response.status, 202)
+        self.assertEqual(stopped, [job])
+
+    async def test_native_call_and_replay_use_the_same_peak_limited_level(self):
+        samples = np.resize(np.array([3000, -3000], dtype="<i2"), 480)
+        frame = samples.tobytes()
+        audio = PhoneAudio("rtc")
+        audio.output.put_nowait(frame)
+        call = ReplyTrack(audio, volume=100)
+        replay = ReplyTrack(PhoneAudio("rtc"), clip=frame, volume=100)
+        live_samples = (await call.recv()).to_ndarray().ravel()
+        replay_samples = (await replay.recv()).to_ndarray().ravel()
+        np.testing.assert_array_equal(live_samples, replay_samples)
+        np.testing.assert_array_equal(replay_samples, samples * 2)
+        peaks = np.resize(np.array([28000, -28000], dtype="<i2"), 480)
+        replay.volume = 200
+        out = np.frombuffer(replay._scale(peaks.tobytes()), dtype="<i2")
+        self.assertEqual((int(out.max()), int(out.min())), (29000, -29000))
+        replay.volume = 0
+        self.assertFalse(any(replay._scale(frame)))
+
+    async def test_mobile_replays_scoped_original_audio_over_receive_only_webrtc(self):
+        self.gateway.origin = TAILNET_ORIGIN
+        ident = uuid4().hex
+        reply_ids = {ident: uuid4().hex, None: uuid4().hex}
+        reply_id = reply_ids[None]
+        self.gateway.sessions = lambda: [{"id": ident, "title": "Fixture"}]
+        clip = (tone(OUTPUT_RATE, 35) * 32767).astype("<i2").tobytes()
+        application = SimpleNamespace(sessions=SimpleNamespace(
+            latest_reply_id=lambda selected: reply_id if selected == ident else None))
+        self.gateway.chat = PhoneChat(application, self.gateway.authorize, self.gateway.saved_replies)
+
+        def capture_fixture(phone, *, session_id=None):
+            phone.bind_call(Event(), session_id=ident)
+            phone.save_replay(reply_ids[session_id], clip)
+            phone.finish("Fixture call ended.")
+
+        self.gateway.start_call = capture_fixture
+        for selected, saved_reply in reply_ids.items():
+            with self.subTest(session=selected):
+                call = await self.connect("ptt", session=selected)
+                async with asyncio.timeout(4):
+                    while (await call.receive_json())["type"] != "ended":
+                        pass
+                await call.close()
+                key = (IDENTITY["Tailscale-User-Login"], ident, saved_reply)
+                self.assertEqual(self.gateway.saved_replies.get(key), clip)
+
+        client = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.addAsyncCleanup(client.close)
+        incoming = asyncio.Queue()
+        client.on("track", incoming.put_nowait)
+        client.addTransceiver("audio", direction="recvonly")
+        await client.setLocalDescription(await client.createOffer())
+        offered, = SessionDescription.parse(client.localDescription.sdp).media
+        self.gateway.ice_address = next(item.ip for item in offered.ice_candidates if local_ipv4(item.ip))
+        denied = {**IDENTITY, "Tailscale-User-Login": "another@example.invalid"}
+        request = {"type": "play_reply", "session": ident, "offer": client.localDescription.sdp, "reply_volume": 100}
+        url = self.server.make_url("/session")
+        async with self.client.ws_connect(url, origin=TAILNET_ORIGIN, headers=denied) as socket:
+            await socket.send_json(request)
+            result = await socket.receive_json(timeout=3)
+            self.assertEqual(result["type"], "ended")
+            self.assertIn("no longer available", result["text"])
+        async with self.client.ws_connect(url, origin=TAILNET_ORIGIN, headers=IDENTITY) as socket:
+            await socket.send_json(request)
+            answer = await self.until(socket, "answer")
+            media, = SessionDescription.parse(answer["sdp"]).media
+            self.assertEqual(media.direction, "sendonly")
+            await client.setRemoteDescription(RTCSessionDescription(answer["sdp"], "answer"))
+            self.assertEqual((await self.until(socket, "status"))["text"], "Playing original reply")
+            reply = await asyncio.wait_for(incoming.get(), timeout=3)
+            async with asyncio.timeout(5):
+                while np.max(np.abs((await reply.recv()).to_ndarray().astype(np.int32))) < 3000:
+                    pass
+            self.assertEqual((await socket.receive_json(timeout=4))["text"], "Reply playback finished.")
+        self.assertEqual(self.sent, [])
 
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
         self.gateway.origin = TAILNET_ORIGIN

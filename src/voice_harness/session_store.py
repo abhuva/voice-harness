@@ -237,12 +237,23 @@ class SessionStore:
 
     def transcript(self, ident, *, limit=100, before=None):
         with self.connect() as db:
-            rows = db.execute(
-                "SELECT current.*, (SELECT previous.config FROM turn AS previous"
-                " WHERE previous.session_id = current.session_id AND previous.seq < current.seq"
-                " ORDER BY previous.seq DESC LIMIT 1) AS previous_config FROM turn AS current"
-                " WHERE session_id = ? AND (? IS NULL OR seq < ?) ORDER BY seq DESC LIMIT ?",
-                (ident, before, before, limit + 1)).fetchall()
+            return self._transcript(db, ident, limit, before)
+
+    def transcript_page(self, ident, *, limit, before):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            messages, previous = self._transcript(db, ident, limit, before)
+            reply = self._latest_reply(db, ident)
+        return messages, previous, reply["reply_id"] if reply else None, bool(reply and reply["reply"])
+
+    @staticmethod
+    def _transcript(db, ident, limit, before):
+        rows = db.execute(
+            "SELECT current.*, (SELECT previous.config FROM turn AS previous"
+            " WHERE previous.session_id = current.session_id AND previous.seq < current.seq"
+            " ORDER BY previous.seq DESC LIMIT 1) AS previous_config FROM turn AS current"
+            " WHERE session_id = ? AND (? IS NULL OR seq < ?) ORDER BY seq DESC LIMIT ?",
+            (ident, before, before, limit + 1)).fetchall()
         turns = []
         for row in reversed(rows[:limit]):
             mode = "Voice" if row["input_mode"] == "voice" else "Typed"
@@ -256,11 +267,20 @@ class SessionStore:
                 turns.append(Message(row["reply_id"], row["speaker"], row["reply"]))
         return tuple(turns), rows[limit - 1]["seq"] if len(rows) > limit else None
 
+    @staticmethod
+    def _latest_reply(db, ident):
+        return db.execute("SELECT reply_id, reply FROM turn WHERE session_id = ? AND reply IS NOT NULL"
+                          " ORDER BY seq DESC LIMIT 1", (ident,)).fetchone()
+
     def latest_reply(self, ident):
         with self.connect() as db:
-            row = db.execute("SELECT reply FROM turn WHERE session_id = ? AND reply IS NOT NULL"
-                             " ORDER BY seq DESC LIMIT 1", (ident,)).fetchone()
-        return row[0] if row else ""
+            row = self._latest_reply(db, ident)
+        return row["reply"] if row else ""
+
+    def latest_reply_id(self, ident):
+        with self.connect() as db:
+            row = self._latest_reply(db, ident)
+        return row["reply_id"] if row else None
 
     def resolve_delivery(self, ident):
         with self.connect() as db:

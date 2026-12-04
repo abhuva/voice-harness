@@ -78,7 +78,8 @@ def preview_voice(factory, settings, text, context, stop, *, placement=None, tar
                 return "Voice preview stopped."
             harness.watch_process(job, model.process_id, warm=True)
         harness.ready(job)
-        speaker = SynthesizedSpeech(model, AudioPlayback(settings, lambda *values: context.report("speaker_level", *values)))
+        speaker = SynthesizedSpeech(model, AudioPlayback(
+            settings, lambda *values: context.report("speaker_level", *values)))
         total = len(segments)
         context.report("progress", 0, total, "preview segments queued for playback")
         remaining = iter(segments)
