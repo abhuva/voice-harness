@@ -110,28 +110,30 @@ class ApplicationTests(unittest.TestCase):
         provider = SimpleNamespace(label="Fixture", send=reply)
         retain_reply = Mock()
         phone = PhoneAudio("ptt", retain_reply=retain_reply)
+        # The completion event includes the durable session write on the call worker.
+        event_timeout = 10
         with (patch("voice_harness.call.capture_turn", side_effect=capture),
               patch("voice_harness.call_runtime.SpeechInput", return_value=desktop),
               patch("voice_harness.session_runtime.KindroidClient", return_value=provider),
               patch.object(self.settings, "credentials", return_value=("fixture", "fixture")),
               patch.object(app.decisions, "observe", side_effect=observe)):
             self.assertTrue(app.start_call())
-            self.assertTrue(ready.wait(2), self.events)
+            self.assertTrue(ready.wait(event_timeout), self.events)
             refused = PhoneAudio("ptt")
             self.assertFalse(app.start_call(refused))
             self.assertIn("busy", refused.events[-1]["text"])
             app.stop()
-            self.assertTrue(self.finished.wait(2))
+            self.assertTrue(self.finished.wait(event_timeout), self.events)
             self.finished.clear()
             ready.clear()
             self.assertTrue(app.start_call(PhoneAudio("rtc")))
-            self.assertTrue(ready.wait(2), self.events)
+            self.assertTrue(ready.wait(event_timeout), self.events)
             app.stop()
-            self.assertTrue(self.finished.wait(2))
+            self.assertTrue(self.finished.wait(event_timeout), self.events)
             self.finished.clear()
             ready.clear()
             self.assertTrue(app.start_call(phone))
-            self.assertTrue(ready.wait(2), self.events)
+            self.assertTrue(ready.wait(event_timeout), self.events)
             clip = bytes(OUTPUT_BYTES)
             phone.save_replay("fixture-reply", clip)
             retain_reply.assert_called_once_with(app.sessions.get().id, "fixture-reply", clip)
@@ -139,7 +141,7 @@ class ApplicationTests(unittest.TestCase):
             app.stop(refused)
             self.assertTrue(app.controls().can_stop)
             receiver.disconnect()
-            self.assertTrue(self.finished.wait(2))
+            self.assertTrue(self.finished.wait(event_timeout), self.events)
         self.assertEqual(sent, ["Synthetic dictation"] * 3)
         self.assertIn("Fixture speaker playback disconnected", phone.events[-1]["text"])
         self.assertEqual([msg.body for _, msg in observed], ["Synthetic dictation", "Synthetic reply."] * 3)
