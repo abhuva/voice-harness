@@ -58,3 +58,4 @@ reviewed: 2026-12-02
 | [ADR-049 Verify local services and worker job owners](049-authenticated-local-services.md) | Accepted |
 | [ADR-050 Preserve provider confirmation and phone submission receipts](050-durable-session-receipts.md) | Accepted |
 | [ADR-051 Manage local Codex worktree retirement explicitly](051-codex-worktree-retirement.md) | Accepted |
+| [ADR-052 Import Supernote notebooks into Monitor](052-supernote-import.md) | Accepted |
