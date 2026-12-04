@@ -539,10 +539,16 @@ class Worker:
                     return
             self._finish_eviction(decision)
 
-    def submit(self, ident, payload):
+    def _owned_claim(self, ident, observer):
+        claim = self.claims[ident]
+        if claim.observer != observer:
+            raise KeyError(ident)
+        return claim
+
+    def submit(self, ident, payload, *, observer=None):
         digest = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).digest()
         with self.lock:
-            claim = self.claims[ident]
+            claim = self._owned_claim(ident, observer)
             if claim.state != "reserved":
                 if digest != claim.input_digest:
                     raise ValueError("Job input does not match the original submission.")
@@ -640,18 +646,18 @@ class Worker:
                     value = claim.progress.get(kind, "") + value
                 claim.progress[kind] = value
 
-    def input_limit(self, ident):
+    def input_limit(self, ident, *, observer=None):
         with self.lock:
-            claim = self.claims.get(ident)
-            return MAX_COMPLETION_INPUT if claim and claim.offer.kind == "completion" else MAX_INPUT
+            claim = self._owned_claim(ident, observer)
+            return MAX_COMPLETION_INPUT if claim.offer.kind == "completion" else MAX_INPUT
 
-    def inspect(self, ident):
+    def inspect(self, ident, *, observer=None):
         with self.lock:
-            return self._receipt(self.claims[ident])
+            return self._receipt(self._owned_claim(ident, observer))
 
-    def cancel(self, ident):
+    def cancel(self, ident, *, observer=None):
         with self.lock:
-            claim = self.claims[ident]
+            claim = self._owned_claim(ident, observer)
             claim.stop.set()
             if claim.state != "running":
                 self.activity.finish(ident, "cancelled")
@@ -723,11 +729,12 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith(prefix + "/"):
                 ident = path.removeprefix(prefix + "/")
                 if self.command == "POST":
-                    return self.send_json(200, worker.submit(ident, self.body(worker.input_limit(ident))))
+                    limit = worker.input_limit(ident, observer=address)
+                    return self.send_json(200, worker.submit(ident, self.body(limit), observer=address))
                 if self.command == "GET":
-                    return self.send_json(200, worker.inspect(ident))
+                    return self.send_json(200, worker.inspect(ident, observer=address))
                 if self.command == "DELETE":
-                    return self.send_json(200, worker.cancel(ident))
+                    return self.send_json(200, worker.cancel(ident, observer=address))
         except Busy:
             return self.send_json(409, {})
         except (KeyError, ValueError, TypeError, RecursionError, OSError, VoiceError):

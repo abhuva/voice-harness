@@ -41,10 +41,21 @@ class SessionStore:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
                 self._initialize(db, *(legacy() if legacy is not None else ({}, None)))
-            elif version != 1:
+                version = 1
+            if version == 1:
+                db.execute("ALTER TABLE turn ADD COLUMN delivery_confirmed INTEGER NOT NULL DEFAULT 0")
+                db.execute("ALTER TABLE turn ADD COLUMN destination_ref TEXT")
+                db.execute("UPDATE turn SET delivery_confirmed = 1"
+                           " WHERE status = 'complete' AND json_extract(config, '$.model.provider') <> 'local'")
+                db.execute("CREATE TABLE phone_submission (login TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES session,"
+                           " request_id TEXT NOT NULL, turn_id TEXT NOT NULL UNIQUE REFERENCES turn(id),"
+                           " PRIMARY KEY(login, session_id, request_id))")
+                db.execute("PRAGMA user_version = 2")
+            elif version != 2:
                 raise VoiceError("The session database requires a different version of Voice Harness.")
             db.execute("UPDATE turn SET status = 'interrupted' WHERE status = 'pending'")
-            db.executemany("UPDATE turn SET status = 'uncertain' WHERE id = ? AND status IN ('interrupted', 'uncertain')",
+            db.executemany("UPDATE turn SET status = 'uncertain' WHERE id = ? AND status IN ('interrupted', 'uncertain')"
+                           " AND delivery_confirmed = 0",
                            ((ident,) for ident in unresolved))
             db.execute("UPDATE turn SET status = 'interrupted' WHERE status = 'uncertain' AND id NOT IN"
                        " (SELECT value FROM json_each(?))", (encode(unresolved),))
@@ -102,15 +113,20 @@ class SessionStore:
                    " name=excluded.name, name_key=excluded.name_key, model_id=excluded.model_id, prompt=excluded.prompt",
                    (ident, profile.name, profile.name.casefold(), profile.model_id, profile.prompt))
 
-    def models(self):
+    def models(self, *, limit=-1, offset=0):
         with self.connect() as db:
             return {row["id"]: ModelProfile(**json.loads(row["data"]))
-                    for row in db.execute("SELECT * FROM model_profile ORDER BY name_key")}
+                    for row in db.execute("SELECT * FROM model_profile ORDER BY name_key LIMIT ? OFFSET ?", (limit, offset))}
 
-    def prompts(self):
+    def prompts(self, *, limit=-1, offset=0):
         with self.connect() as db:
             return {row["id"]: PromptProfile(row["name"], row["model_id"], row["prompt"])
-                    for row in db.execute("SELECT * FROM prompt_profile ORDER BY name_key")}
+                    for row in db.execute("SELECT * FROM prompt_profile ORDER BY name_key LIMIT ? OFFSET ?", (limit, offset))}
+
+    def summaries(self, *, limit, offset=0):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT id, title FROM session ORDER BY updated DESC, id LIMIT ? OFFSET ?", (limit, offset))]
 
     def save_model(self, profile, editing=None):
         ident = editing or uuid4().hex
@@ -208,11 +224,40 @@ class SessionStore:
             db.execute("UPDATE session SET config = ?, updated = ? WHERE id = ?", (encode(config.encode()), now, ident))
             return Session(ident, row["title"], config, row["created"], now)
 
-    def begin(self, session, ident, text, mode):
+    def begin(self, session, ident, text, mode, *, submission=None):
         with self.connect() as db:
             db.execute("INSERT INTO turn (id, session_id, input_mode, text, config, status) VALUES (?, ?, ?, ?, ?, 'pending')",
                        (ident, session.id, mode, text, encode(session.config.encode())))
             db.execute("UPDATE session SET updated = ? WHERE id = ?", (time(), session.id))
+            if submission is not None:
+                login, request_id = submission
+                db.execute("INSERT INTO phone_submission VALUES (?, ?, ?, ?)", (login, session.id, request_id, ident))
+
+    def phone_submission(self, login, session_id, request_id):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT turn.id, turn.text, turn.status, turn.delivery_confirmed FROM phone_submission"
+                " JOIN turn ON turn.id = phone_submission.turn_id"
+                " WHERE login = ? AND phone_submission.session_id = ? AND request_id = ?",
+                (login, session_id, request_id)).fetchone()
+
+    def delivery_destination(self, ident, reference):
+        with self.connect() as db:
+            db.execute("UPDATE turn SET destination_ref = ? WHERE id = ? AND status = 'pending'", (reference, ident))
+
+    def confirm_delivery(self, ident):
+        with self.connect() as db:
+            changed = db.execute("UPDATE turn SET delivery_confirmed = 1 WHERE id = ? AND status = 'pending'",
+                                 (ident,)).rowcount
+            if changed != 1:
+                raise VoiceError("Could not record provider delivery for the current turn.")
+
+    def settled_deliveries(self, ids):
+        with self.connect() as db:
+            return tuple(row[0] for row in db.execute(
+                "SELECT id FROM turn WHERE (delivery_confirmed = 1 OR status = 'checked')"
+                " AND id IN (SELECT value FROM json_each(?))",
+                (encode(ids),)))
 
     def bind_provider(self, ident, key, reference):
         with self.connect() as db:
@@ -259,6 +304,9 @@ class SessionStore:
             mode = "Voice" if row["input_mode"] == "voice" else "Typed"
             status = {"complete": "", "pending": "Sending", "uncertain": "Delivery unconfirmed", "checked": "Delivery checked",
                       "not_sent": "Not sent", "interrupted": "Interrupted", "failed": "Reply incomplete"}.get(row["status"], "")
+            if row["delivery_confirmed"] and row["status"] != "complete":
+                status = {"pending": "Sent", "interrupted": "Sent · reply interrupted",
+                          "failed": "Sent · reply incomplete"}.get(row["status"], status)
             label = SessionConfig.decode(json.loads(row["config"])).label
             if row["previous_config"] is not None and row["previous_config"] != row["config"]:
                 label = f"Profile changed to {label}"

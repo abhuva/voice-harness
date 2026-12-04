@@ -2,9 +2,8 @@
 
 from pathlib import Path
 import sys
-from threading import Event
 
-from PyQt6.QtCore import QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
@@ -13,15 +12,14 @@ from PyQt6.QtWidgets import (
 
 from .completion import (
     DEFAULT_ENDPOINT, DEFAULT_SYSTEM, GENERATION_TIMEOUT, MAX_GENERATION_SECONDS, MAX_PROMPT_CHARS, PROMPT_LIMIT,
-    CompletionRequest, GenerationSettings, generate, loopback_endpoint,
+    CompletionRequest, GenerationSettings,
 )
-from .completion_work import CompletionConversation
 from .contracts import VoiceError
+from .playground_completion import PlaygroundCompletion
 from .session_profiles import ModelProfile
 from .session_view import report_error
 from sqlite3 import Error as DatabaseError
 from .lfm3_prompt import read_system_file
-from .placement import LOCAL
 
 
 DEFAULT_PROMPT_FILE = Path(__file__).resolve().parents[2] / "var/lfm3/test-prompt.md"
@@ -61,38 +59,19 @@ def decimal(minimum, maximum, value):
     return field
 
 
-class Generation(QThread):
-    update = pyqtSignal(str, str)
-
-    def __init__(self, endpoint, model, request, parent):
-        super().__init__(parent)
-        self.endpoint, self.model, self.request = endpoint, model, request
-        self.stop = Event()
-        self.result = None
-        self.note = ""
-
-    def run(self):
-        try:
-            self.result = generate(self.endpoint, self.model, self.request, self.stop, self.update.emit)
-            self.note = self.result.status() if self.result is not None else "Stopped."
-        except VoiceError as exc:
-            self.note = str(exc)
-        except Exception:
-            self.note = "Could not complete the local request."
-        if self.stop.is_set():
-            self.note = "Stopped."
-            self.result = None
-
-
 class Playground(QWidget):
+    generation_update = pyqtSignal(str, str)
+    generation_finished = pyqtSignal(object, str, object)
+
     def __init__(self, model_ids=(), *, application=None):
         super().__init__()
         self.setWindowTitle("LFM3 Playground")
         if application is None:
             self.resize(1060, 720)
         self.application = application
-        self.conversation = CompletionConversation()
-        self.history = self.conversation.history
+        self.runtime = PlaygroundCompletion() if application is None else None
+        self.generation_update.connect(self.show_update, Qt.ConnectionType.QueuedConnection)
+        self.generation_finished.connect(self.finish, Qt.ConnectionType.QueuedConnection)
         self.system_file = None
         self.job = None
         self.clearing = False
@@ -314,23 +293,23 @@ class Playground(QWidget):
 
     @property
     def route_target(self):
-        return self.application.placement.routes["completion"]
+        return self.application.completion_destination()
+
+    @property
+    def history(self):
+        return self.runtime.history if self.runtime is not None else ()
 
     def refresh_catalogue(self):
         if self.job is not None:
             return
-        target = self.route_target
-        offers, notice = self.application.completion_models(target)
+        target, label, offers, default, notice = self.application.completion_catalog()
         snapshot = target, offers, notice
         if snapshot == self.catalogue:
             return
-        labels = dict(self.application.completion_routes())
-        label = labels.get(LOCAL if target == self.application.placement.identity.ident else target,
-                           "Saved destination unavailable")
         self.route_label.setText(f"{label} · set in Routing")
         same_target = self.catalogue is not None and target == self.catalogue[0]
         previous = self.model.currentData() if same_target else None
-        preferred = previous if previous in offers else self.application.completion_preferences.last.get(target)
+        preferred = previous if previous in offers else default
         self.catalogue = snapshot
         with QSignalBlocker(self.model):
             self.model.clear()
@@ -340,7 +319,7 @@ class Playground(QWidget):
             self.model.setCurrentIndex(index if index >= 0 else 0 if offers else -1)
         if self.model.currentData() != previous:
             self.load_settings()
-        self.status.setText(notice or self.application.completion_preferences.error or "Ready")
+        self.status.setText(notice or "Ready")
         selected = self.saved_profiles.currentData()
         if selected is not None and self.local_profiles[selected].local()[0] != self.model.currentData():
             self.load_profile()
@@ -358,7 +337,7 @@ class Playground(QWidget):
         offer = self.model.currentData()
         if offer is None:
             return
-        values = self.application.completion_preferences.for_model(self.route_target, offer)
+        values = self.application.completion_generation(self.route_target, offer)
         self.set_generation(values)
 
     def set_generation(self, values):
@@ -375,7 +354,7 @@ class Playground(QWidget):
         self.stream.setChecked(values.stream)
 
     def refresh_profiles(self, selected=None):
-        self.local_profiles = {ident: row for ident, row in self.application.sessions.models().items()
+        self.local_profiles = {ident: row for ident, row in self.application.model_profiles().items()
                                if row.provider == "local"}
         with QSignalBlocker(self.saved_profiles):
             self.saved_profiles.clear()
@@ -449,13 +428,9 @@ class Playground(QWidget):
             request = CompletionRequest(prompt, self.system.toPlainText(), self.generation_settings())
             if self.application is None:
                 endpoint = self.endpoint.text().strip()
-                loopback_endpoint(endpoint)
                 model = self.model.currentText().strip()
-                request = self.conversation.prepare((endpoint, model), request, self.context.isChecked())
-                self.job = Generation(endpoint, model, request, self)
-                self.history_key = (endpoint, model), self.conversation.revision
-                self.job.update.connect(self.show_update)
-                self.job.finished.connect(self.finish)
+                self.job = self.runtime.start(endpoint, model, request, include_history=self.context.isChecked(),
+                                              report=self.generation_update.emit, finished=self.generation_finished.emit)
             else:
                 offer = self.model.currentData()
                 self.job = self.application.start_completion(self.route_target, offer, request,
@@ -475,8 +450,6 @@ class Playground(QWidget):
         self.send.setEnabled(False)
         self.settings_fields.setEnabled(False)
         self.stop.setEnabled(True)
-        if self.application is None:
-            self.job.start()
 
     def append_text(self, text, editor=None):
         editor = self.output if editor is None else editor
@@ -525,16 +498,16 @@ class Playground(QWidget):
     def cancel(self):
         if self.job is not None:
             if self.application is None:
-                self.job.stop.set()
+                self.runtime.cancel(self.job)
             else:
-                self.application.stop_completion()
+                self.application.stop_completion(expected_job=self.job.id)
             self.stop.setEnabled(False)
             self.status.setText("Stopping…")
 
     def clear_chat(self):
         self.clearing = self.job is not None
         if self.application is None:
-            self.conversation.clear()
+            self.runtime.clear()
             self.cancel()
         else:
             self.application.clear_completion()
@@ -553,13 +526,11 @@ class Playground(QWidget):
         self.user.clear()
         self.user.setFocus()
 
-    def finish(self):
-        job, self.job = self.job, None
-        result = None if job.stop.is_set() else job.result
-        if result is not None and not self.clearing:
-            self.conversation.remember(*self.history_key, job.request.prompt, result)
-        self.finish_display("Stopped." if job.stop.is_set() else job.note, result)
-        job.deleteLater()
+    def finish(self, job, note, result):
+        if self.job is not job:
+            return
+        self.job = None
+        self.finish_display(note, result)
         if self.closing:
             self.close()
 

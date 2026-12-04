@@ -265,6 +265,12 @@ sys.exit(host.main())
                 operator = monitor_exchange(root, "operator_state")
                 self.assertEqual(operator["session"]["title"], "Fixture session")
                 session = operator["session"]["id"]
+                self.assertNotIn("models", operator)
+                catalog = monitor_exchange(root, "operator_catalog", {
+                    "kind": "models", "revision": operator["catalog_revision"], "offset": 0,
+                })
+                self.assertIsNone(catalog["next"])
+                self.assertIn(profile["profile_id"], dict(catalog["items"]))
                 page = monitor_exchange(root, "session_page", {"id": session})["page"]
                 self.assertEqual((page["id"], page["messages"]), (session, []))
                 self.assertEqual(monitor_exchange(root, "stop_host")["state"], "stopping")

@@ -30,6 +30,10 @@ The save preserves the UTF-8 BOM and uses the existing first line ending for
 the edited text. A detected external change pauses autosave and retains the
 draft until the operator chooses how to proceed.
 
+Monitor instances share a per-file lock through the revision check and
+replacement. Other editors manage their own writes, so a change made during
+the final replacement can still race the save.
+
 The frontend owns the textarea, preview, and save status. It coalesces
 keystrokes and sends saves sequentially. Closing an editor or exiting Monitor
 flushes pending edits and asks before discarding a draft if a save fails.

@@ -30,6 +30,8 @@ class PhoneChat:
     def register(self, router):
         router.add_get("/mobile/v1/sessions", self.sessions)
         router.add_get("/mobile/v1/session/{id}", self.view)
+        router.add_get("/mobile/v1/session/{id}/submissions/{request_id}", self.submission)
+        router.add_post("/mobile/v1/session/{id}/submissions/{request_id}", self.send)
         router.add_post("/mobile/v1/session/{id}/send", self.send)
         router.add_post("/mobile/v1/session/{id}/stop", self.stop)
 
@@ -67,10 +69,23 @@ class PhoneChat:
         reply_id = self.application.sessions.latest_reply_id(ident)
         return self.saved_replies.get((login, ident, reply_id))
 
+    async def submission(self, request):
+        login, ident = self.scope(request)
+        request_id = request.match_info["request_id"]
+        if not session_id(request_id):
+            raise web.HTTPNotFound()
+        try:
+            return reply({"receipt": self.application.phone_submission(login or "", ident, request_id)})
+        except StateError:
+            return reply({"error": "Could not read the laptop’s submission receipt."}, status=503)
+
     async def send(self, request):
         login, ident = self.scope(request)
         data = await self.read_body(request)
         text = data.get("text")
+        request_id = request.match_info.get("request_id")
+        if request_id is not None and not session_id(request_id):
+            raise web.HTTPBadRequest()
         if not isinstance(text, str) or not text.strip():
             return reply({"error": "Enter a message to send."}, status=400)
         try:
@@ -78,6 +93,11 @@ class PhoneChat:
         except UnicodeEncodeError:
             return reply({"error": "The message contains invalid text."}, status=400)
         try:
+            if request_id is not None:
+                receipt = self.application.send_session_text(ident, text, phone_submission=(login or "", request_id))
+                if receipt["job"] is not None:
+                    self.owner = login, ident, receipt["job"]
+                return reply({"job": receipt["job"], "receipt": receipt}, status=202)
             job = self.application.send_session_text(ident, text)
             self.owner = login, ident, job
             return reply({"job": job}, status=202)

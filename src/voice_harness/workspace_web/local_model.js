@@ -83,8 +83,8 @@ export const localModel = {
       if (valid() && user.value.trim()) run("completion_start", { ...selection(), prompt: user.value,
         system: system.value, include_history: context.checked });
     }, true);
-    const stop = button(actions, "Stop", () => run("completion_stop"));
-    const clear = button(actions, "Clear chat", () => run("completion_clear"));
+    const stop = button(actions, "Stop", () => run("completion_stop", completion?.result?.id));
+    const clear = button(actions, "Clear chat", () => run("completion_clear", completion?.result?.id ?? ""));
     const reset = button(actions, "Clear prompts", () => { system.value = user.value = ""; user.focus(); });
     const generationStatus = status(root);
     const budget = status(root);

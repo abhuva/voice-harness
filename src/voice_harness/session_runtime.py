@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from time import monotonic
 from types import SimpleNamespace
+from typing import Callable
 
 from .completion import CompletionRequest
 from .completion_work import CompletionOperation
@@ -24,13 +25,20 @@ class SessionConversation:
     completion: object
     target: str
     cooldown: dict
+    begin_turn: Callable
 
     @property
     def cloud(self):
         return self.session.config.model.provider != "local"
 
-    def begin(self, ident, text, mode):
-        self.store.begin(self.session, ident, text, mode)
+    def begin(self, ident, text, mode, *, submission=None):
+        self.begin_turn(self.session, ident, text, mode, submission=submission)
+
+    def delivery_destination(self, ident, reference):
+        self.store.delivery_destination(ident, reference)
+
+    def confirm_delivery(self, ident):
+        self.store.confirm_delivery(ident)
 
     def settle(self, ident, status, reply=None):
         self.store.settle(ident, status, reply)
@@ -49,7 +57,8 @@ class SessionConversation:
             identity = sha256(ai_id.encode("utf-8")).hexdigest()
             self.store.bind_provider(self.session.id, references["ai_id"], identity)
             client = KindroidClient(key, ai_id, cooldown=self.cooldown)
-            return SimpleNamespace(label=model.name, speaker="Hannah", send=client.send)
+            return SimpleNamespace(label=model.name, speaker="Hannah", send=client.send,
+                                   destination_ref="kindroid:" + identity)
         profile = model.api(config.prompt)
         client = ChatClient(profile, self.settings.reply_key(profile.credential))
 
@@ -57,7 +66,9 @@ class SessionConversation:
             history = self.store.history(self.session.id)
             return client.send(request, stop, history_pairs=history)
 
-        return SimpleNamespace(label=model.name, speaker=client.speaker, send=send)
+        identity = sha256(f"{profile.endpoint}\0{profile.model}\0{profile.credential}".encode()).hexdigest()
+        return SimpleNamespace(label=model.name, speaker=client.speaker, send=send,
+                               destination_ref="chat_api:" + identity)
 
 
 class LocalSessionProvider:

@@ -7,6 +7,7 @@ from uuid import uuid4
 from PyQt6.QtCore import QIODevice, QLockFile, QObject, QSaveFile, QTimer
 
 from .contracts import VoiceError
+from .display_text import bounded_text, json_text_size
 from .hermes_api import DEFAULT_ORIGIN, RUN_ID, HermesApi, local_origin
 
 
@@ -146,10 +147,12 @@ class HermesRun(QObject):
         for turn in reversed(self.turns[max(0, end - 50):end]):
             prompt = turn["prompt"]
             reply = turn.get("reply", "")
-            remaining -= len(prompt.encode()) + len(reply.encode())
+            remaining -= json_text_size(prompt) + json_text_size(reply)
             if remaining < 0:
                 if not recent:
-                    recent.append({"prompt": prompt, "reply": reply[-100_000:], "status": turn["status"], "truncated": True})
+                    recent.append({"prompt": bounded_text(prompt, 64 * 1024),
+                                   "reply": bounded_text(reply, 448 * 1024),
+                                   "status": turn["status"], "truncated": True})
                 break
             recent.append({"prompt": prompt, "reply": reply, "status": turn["status"]})
         return {"turns": list(reversed(recent)), "before": end - len(recent) or None}

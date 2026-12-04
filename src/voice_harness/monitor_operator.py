@@ -11,7 +11,6 @@ from .node_protocol import ModelChoice, Offer
 from .presets import OutputSettings
 from .session_profiles import ModelProfile
 from .session_store import PromptProfile
-from .session_paging import session_page
 
 
 HERMES_COMMANDS = {
@@ -30,34 +29,23 @@ class OperatorService:
 
     def snapshot(self):
         app = self.app
-        current = app.sessions.get()
-        controls = app.controls()
-        target = app.placement.routes["completion"]
-        offers, notice = app.completion_models(target)
-        default = app.completion_preferences.last.get(target)
+        target, label, offers, default, notice = app.completion_catalog()
+        result, recent = app.completion_output()
         decision = app.decisions.settings
         results = app.decision_status(self.decision_tick)
         if results.rows is not None:
             self.scores = [asdict(row) for row in results.rows]
             self.decision_tick = results.tick
-        page, _ = session_page(app, current.id)
         return {
-            "sessions": [{"id": row.id, "title": row.title} for row in app.sessions.list(limit=-1)],
-            "session": {"id": current.id, "title": current.title, "label": current.config.label,
-                        "provider": current.config.model.provider, "model_id": current.config.model_id,
-                        "prompt_id": current.config.prompt_id, "page": page,
-                        "operation": app.operation_status, "controls": asdict(controls),
-                        "startup_error": app.startup_error,
-                        "mic": app.mic_levels, "speaker": app.speaker_levels},
-            "models": {ident: asdict(profile) for ident, profile in app.sessions.models().items()},
+            "catalog_revision": app.catalog_revision,
+            "session": app.operator_session(),
             "cloud_defaults": ModelProfile.with_api(LlmProfile()).settings,
-            "prompts": {ident: asdict(profile) for ident, profile in app.sessions.prompts().items()},
             "playback": asdict(app.output),
-            "completion": {"target": target, "label": dict(app.completion_routes()).get(target, target),
-                           "notice": notice or app.completion_preferences.error, "default": asdict(default) if default else None,
-                           "models": [{"offer": asdict(offer), "generation": asdict(app.completion_preferences.for_model(target, offer))}
+            "completion": {"target": target, "label": label,
+                           "notice": notice, "default": asdict(default) if default else None,
+                           "models": [{"offer": asdict(offer), "generation": asdict(app.completion_generation(target, offer))}
                                       for offer in offers],
-                           "result": app.completion_live, "recent": app.completion_recent},
+                           "result": result, "recent": recent},
             "decision": {"enabled": decision.enabled, "backend": decision.backend, "directory": decision.directory,
                          "questions": decision.questions, "defaults": QUESTIONS, "devices": DEVICES,
                          "route": route_snapshot(app, "decision", app.routed_model("decision")),
@@ -75,9 +63,10 @@ class OperatorService:
         if command == "hermes_page":
             return self.hermes.page(argument)
         match command:
+            case "operator_catalog":
+                return app.operator_catalog_page(argument["kind"], argument["offset"], argument["revision"])
             case "session_page":
-                page, _ = session_page(app, argument["id"], argument.get("before"))
-                return {"page": page}
+                return {"page": app.transcript_page(argument["id"], argument.get("before"))}
             case "session_select":
                 app.select_session(argument)
             case "session_configure":
@@ -107,7 +96,7 @@ class OperatorService:
                     app.tune_output(output)
             case "completion_settings" | "completion_start":
                 target = argument["target"]
-                if target != app.placement.routes["completion"]:
+                if target != app.completion_destination():
                     raise VoiceError("The completion destination changed. Review the current route.")
                 offer = Offer(**argument["offer"])
                 generation = GenerationSettings(**argument["generation"])
@@ -119,9 +108,12 @@ class OperatorService:
                         raise ValueError
                     app.start_completion(target, offer, request, include_history=argument["include_history"])
             case "completion_stop":
-                app.stop_completion()
+                if not isinstance(argument, str) or not app.stop_completion(expected_job=argument):
+                    raise VoiceError("The selected operation has already ended.")
             case "completion_clear":
-                app.clear_completion()
+                if not isinstance(argument, str):
+                    raise ValueError
+                app.clear_completion(expected_job=argument)
             case "decision_save":
                 route = app.routed_model("decision")
                 if argument["target"] != (route.target if route else None) or type(argument["enabled"]) is not bool:

@@ -55,7 +55,6 @@ public final class HannahActivity extends Activity {
     private static final String ORIGIN = "origin";
     private static final String SESSION = "session";
     private static final String TITLE = "title";
-    private static final String SEND_PENDING = "send_pending";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::refreshConversation;
@@ -79,6 +78,7 @@ public final class HannahActivity extends Activity {
     };
 
     private SharedPreferences preferences;
+    private PhoneSubmission submissions;
     private PhoneApi api;
     private String session = "";
     private String title = "";
@@ -89,10 +89,10 @@ public final class HannahActivity extends Activity {
     private Call pageRequest;
     private Call historyRequest;
     private Call sessionsRequest;
+    private Call receiptRequest;
     private boolean started;
     private boolean bound;
     private boolean pendingCommand;
-    private boolean checking;
     private boolean startingAudio;
     private boolean requestedVoice;
     private CallService service;
@@ -110,6 +110,7 @@ public final class HannahActivity extends Activity {
     private Button older;
     private Button latest;
     private Button send;
+    private Button discardPending;
     private Button call;
     private Button stop;
     private Button replay;
@@ -118,6 +119,7 @@ public final class HannahActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         preferences = getSharedPreferences(CallService.PREFS, MODE_PRIVATE);
+        submissions = new PhoneSubmission(preferences);
         String origin = preferences.getString(ORIGIN, "");
         if (!origin.isEmpty()) api = new PhoneApi(origin);
         session = preferences.getString(SESSION, "");
@@ -127,15 +129,20 @@ public final class HannahActivity extends Activity {
         } else {
             noticeText = preferences.getString(CallService.NOTICE, "");
         }
-        if (preferences.getBoolean(SEND_PENDING, false)) {
+        PhoneSubmission.Pending pending = submissions.pending();
+        if (pending != null) {
+            api = new PhoneApi(pending.origin());
+            session = pending.session();
+            noticeText = "Checking the previous send with the laptop…";
+        } else if (submissions.legacyPending()) {
             noticeText = "Previous send status unknown. Check the conversation before sending again.";
-            checking = true;
         }
         buildScreen();
         if (saved != null) {
             composer.setText(saved.getString("draft", ""));
             requestedVoice = saved.getBoolean("requested_voice");
         }
+        if (pending != null) composer.setText(pending.text());
         render();
     }
 
@@ -221,6 +228,8 @@ public final class HannahActivity extends Activity {
         notice = text("", 14, INK);
         notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(notice);
+        discardPending = button("Resolve pending send", this::resolvePendingSend);
+        root.addView(discardPending);
 
         LinearLayout compose = row(root, Gravity.BOTTOM);
         composer = new EditText(this);
@@ -416,7 +425,9 @@ public final class HannahActivity extends Activity {
         if (pageRequest != null) pageRequest.cancel();
         if (historyRequest != null) historyRequest.cancel();
         if (sessionsRequest != null) sessionsRequest.cancel();
+        if (receiptRequest != null) receiptRequest.cancel();
         pageRequest = historyRequest = sessionsRequest = null;
+        receiptRequest = null;
     }
 
     private void reload() {
@@ -430,12 +441,11 @@ public final class HannahActivity extends Activity {
 
     private void refreshConversation() {
         if (!started || api == null || session.isEmpty() || pageRequest != null) return;
+        checkSubmission();
         pageRequest = api.page(session, null, result -> {
             pageRequest = null;
             if (result.error() == null) {
                 view = result.body();
-                if (checking) preferences.edit().remove(SEND_PENDING).apply();
-                checking = false;
                 loadFailure = "";
             } else {
                 loadFailure = result.error();
@@ -444,6 +454,42 @@ public final class HannahActivity extends Activity {
             if (started) main.postDelayed(refresh,
                     loadFailure.isEmpty() && view != null && view.optBoolean("busy") ? 1_000 : 5_000);
         });
+    }
+
+    private void checkSubmission() {
+        PhoneSubmission.Pending pending = submissions.pending();
+        if (pending == null || pendingCommand || receiptRequest != null) return;
+        receiptRequest = api.submission(pending, result -> {
+            receiptRequest = null;
+            if (result.error() != null) {
+                feedback("Could not check the send receipt. Check the conversation and retry the same draft.");
+            } else if (!settleSubmission(pending, result.body().optJSONObject("receipt"))) {
+                feedback("The laptop has no receipt yet. Send again to retry the same draft safely.");
+            }
+        });
+    }
+
+    private boolean settleSubmission(PhoneSubmission.Pending pending, JSONObject receipt) {
+        PhoneSubmission.Settled settled = submissions.settle(pending, receipt);
+        if (settled == null) return false;
+        if (settled.clearDraft() && composer.getText().toString().equals(pending.text())) {
+            composer.setText("");
+            olderPage = null;
+        }
+        feedback(settled.notice());
+        return true;
+    }
+
+    private void resolvePendingSend() {
+        PhoneSubmission.Pending pending = submissions.pending();
+        new AlertDialog.Builder(this).setTitle("Resolve pending send")
+                .setMessage("Check the shared conversation or Monitor first. Resolving this check keeps the draft.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("I checked", (dialog, button) -> {
+                    if (pending == null) submissions.acknowledgeLegacy();
+                    else submissions.clear(pending);
+                    feedback("");
+                }).show();
     }
 
     private JSONObject displayedPage() {
@@ -474,19 +520,25 @@ public final class HannahActivity extends Activity {
 
     private void sendText() {
         String draft = composer.getText().toString();
-        if (draft.isBlank() || pendingCommand || checking || audioInUse()) return;
+        if (draft.isBlank() || pendingCommand || submissions.legacyPending() || audioInUse()) return;
+        PhoneSubmission.Pending pending;
+        try {
+            pending = submissions.begin(api.origin, session, draft);
+        } catch (IllegalStateException failure) {
+            feedback(failure.getMessage());
+            return;
+        }
+        if (receiptRequest != null) receiptRequest.cancel();
+        receiptRequest = null;
         pendingCommand = true;
-        preferences.edit().putBoolean(SEND_PENDING, true).apply();
         feedback("Submitting message…");
-        api.command(session, "send", PhoneApi.payload("text", draft), result -> {
+        api.submit(pending, result -> {
             if (isDestroyed()) return;
             pendingCommand = false;
-            checking = true;
-            if (!result.uncertain()) preferences.edit().remove(SEND_PENDING).apply();
             if (result.error() == null) {
-                if (composer.getText().toString().equals(draft)) composer.setText("");
-                olderPage = null;
-                feedback("");
+                if (!settleSubmission(pending, result.body().optJSONObject("receipt"))) {
+                    feedback("The laptop did not return a send receipt. Check the conversation.");
+                }
             } else {
                 feedback(result.uncertain() ? "Send status unknown. Check the conversation before sending again."
                                             : result.error());
@@ -588,17 +640,19 @@ public final class HannahActivity extends Activity {
     private void render() {
         boolean usingAudio = audioInUse();
         boolean connected = view != null && loadFailure.isEmpty();
-        boolean idle = connected && !view.optBoolean("busy") && !usingAudio && !pendingCommand && !checking;
-        boolean canNavigate = !usingAudio && !pendingCommand && sessionsRequest == null;
+        boolean idle = connected && !view.optBoolean("busy") && !usingAudio && !pendingCommand;
+        boolean hasPendingSend = submissions.pending() != null || submissions.legacyPending();
+        boolean canNavigate = !usingAudio && !pendingCommand && !hasPendingSend && sessionsRequest == null;
         sessions.setText(title.isEmpty() ? "Choose conversation" : title);
         host.setEnabled(canNavigate);
         audioControls.setEnabled(service != null);
         sessions.setEnabled(canNavigate && api != null);
         setText(profile, connected ? view.optString("label") : api == null ? "" : "Private Tailscale host");
         profile.setVisibility(profile.length() == 0 ? View.GONE : View.VISIBLE);
-        send.setEnabled(idle && view.optBoolean("can_send"));
+        send.setEnabled(idle && !submissions.legacyPending() && view.optBoolean("can_send"));
+        discardPending.setVisibility(hasPendingSend && !pendingCommand ? View.VISIBLE : View.GONE);
         composer.setEnabled(!usingAudio && !pendingCommand && !session.isEmpty());
-        call.setEnabled(idle && service != null && view.optBoolean("can_call"));
+        call.setEnabled(idle && !hasPendingSend && service != null && view.optBoolean("can_call"));
         replay.setEnabled(idle && service != null && view.optBoolean("replay_available"));
         stop.setEnabled(!pendingCommand && (audio != null && audio.active()
                 || connected && !stopJob().isEmpty()));

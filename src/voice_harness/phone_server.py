@@ -18,6 +18,7 @@ from .phone_audio import OUTPUT_RATE, PhoneAudio, SavedPhoneReplies
 from .phone_chat import PhoneChat, session_id as valid_session_id
 from .phone_rtc import PhonePeer
 from .receiver import PlaybackReceiver, receiver_id
+from .windows_services import tailscale_proxy
 
 
 ASSETS = Path(__file__).with_name("phone_web")
@@ -51,13 +52,14 @@ def client_address(request):
         return None
 
 
-def authenticated_login(request, origin):
+def authenticated_login(request, origin, verify_proxy=tailscale_proxy):
     if request.remote != "127.0.0.1":
         raise web.HTTPForbidden()
     logins = request.headers.getall("Tailscale-User-Login", [])
     if origin.startswith("https://"):
-        # Private Tailscale Serve replaces client-supplied identity headers. The server binds to loopback.
-        if len(logins) != 1 or not logins[0].strip():
+        transport = request.transport
+        if (len(logins) != 1 or not logins[0].strip() or transport is None or
+                not verify_proxy(transport.get_extra_info("peername"), transport.get_extra_info("sockname"))):
             raise web.HTTPForbidden()
         return logins[0].strip()
     if logins or any(name in request.headers for name in ("Forwarded", "X-Forwarded-For")):
@@ -66,8 +68,10 @@ def authenticated_login(request, origin):
 
 
 class PhoneGateway:
-    def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None, application=None):
+    def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None, application=None,
+                 verify_proxy=tailscale_proxy):
         self.origin = origin
+        self.verify_proxy = verify_proxy
         self.ice_address = ice_address
         self.start_call, self.stop_call = start_call, stop_call
         self.sessions = sessions
@@ -114,7 +118,7 @@ class PhoneGateway:
         await asyncio.gather(*(socket.close(code=1001) for socket in tuple(self.sockets)))
 
     async def replay(self, request):
-        login = authenticated_login(request, self.origin)
+        login = authenticated_login(request, self.origin, self.verify_proxy)
         audio = self.active
         auth = request.headers.get("Authorization", "").encode("utf-8")
         if (audio is None or login != self.active_login or audio.closed.is_set() or audio.finished.is_set()
@@ -130,7 +134,7 @@ class PhoneGateway:
     def authorize(self, request):
         if request.headers.get("Origin") != self.origin:
             raise web.HTTPForbidden()
-        return authenticated_login(request, self.origin)
+        return authenticated_login(request, self.origin, self.verify_proxy)
 
     async def handle(self, request):
         login = self.authorize(request)

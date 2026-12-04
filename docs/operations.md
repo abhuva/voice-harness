@@ -145,7 +145,9 @@ pause in typing, and **Ctrl+S** saves immediately.
 
 If another program changes a file before autosave, Monitor pauses saving
 and keeps your edits in the panel. You can copy them before using
-**Reload from disk**. Monitor also checks for pending edits when closing an
+**Reload from disk**. Monitor windows serialize saves to the same file.
+Coordinate concurrent edits in other applications, which can still race
+the final replacement. Monitor also checks for pending edits when closing an
 editor or exiting. File contents are saved to the original files, and
 editor panels are temporary within the Monitor session.
 
@@ -209,7 +211,9 @@ Opening a local Codex panel makes Monitor check the service and run
 `.\scripts\start-codex.ps1` if needed. The service stays running after
 Monitor closes and can run while the voice harness is stopped. If startup fails, use **Refresh hosts
 and models** to retry. Monitor writes launcher output to
-`var/codex-startup.log`. The launcher looks for the native CLI on PATH and in
+`var/codex-startup.log`. After updating, restart a local Codex service from an
+earlier release so it can authenticate to Monitor.
+The launcher looks for the native CLI on PATH and in
 the current account's standard npm and Scoop Node.js installations, including
 cached npx installations of Codex. The script accepts `-Python` and `-Codex`
 for explicit executable paths. Use the same Windows account and Codex profile
@@ -1107,6 +1111,8 @@ an approved caller's Tailscale IPv4 address to grant worker defaults editing
 for that capability. The address must also be in
 `-Client`. Approved callers can read defaults and use the models they
 are configured to route.
+Job submission, progress, results, and cancellation stay with the approved
+caller address that reserved the job.
 
 Copy the worker's ID from its local `var/node-id`. In the call host's ignored
 `var/node-peers.json`, register the ID, display name, private URL, shared key,
@@ -1260,8 +1266,9 @@ during an approved disposable conversation.
 
 Restrict access to the Serve address to the users or devices that should be able
 to open saved sessions, send a typed message, start calls, and connect playback
-receivers. The gateway trusts the login supplied by private Tailscale Serve over
-the loopback proxy. Use a user-owned device for this connection. Funnel traffic
+receivers. The gateway checks that the loopback connection came from the
+installed Windows Tailscale service before accepting its login header. Use a
+user-owned device for this connection. Funnel traffic
 and tagged devices lack the required user login. [Tailscale Serve identity](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
 
 ### Use Kindroid Hannah on Android
@@ -1280,8 +1287,11 @@ and paste the **Phone link**. Choose a saved conversation. The phone shows the
 selected model and can page back through saved messages.
 
 - Use **Send** for a typed turn and **Stop** to cancel a typed turn started from
-  the phone. A lost send response leaves the draft visible. Check the shared
-  transcript before sending it again.
+  the phone. If the response is lost, Hannah keeps the draft and checks the
+  laptop's receipt. **Send** retries the same draft with the same submission
+  ID. Use **Resolve pending send** after checking the shared conversation if
+  you need to release that draft. Receipt-based sending requires an updated
+  host alongside the updated Android app.
 - Tap **Call** from the visible app and grant microphone access. Allow
   notifications to use **End call** from the notification. Speak at least three
   recognized words to begin a hands-free turn, then pause to send. Call audio
@@ -1520,7 +1530,10 @@ call’s login and replay key.
 Run `.\scripts\test.ps1 -Pattern test_application.py` to exercise desktop
 and phone calls through the shared controller without creating a window. The
 fixture checks the shared slot, the selected receiver's disconnect, delivery
-recovery, and explicit scoring inputs.
+recovery, paged operator queries, and explicit scoring inputs.
+Session fixtures cover handset receipt retries across restarts and recovery
+between provider confirmation and delivery-claim cleanup. The harness contract
+fixture checks that reply playback can fail after the connector completes.
 
 Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
@@ -1531,7 +1544,7 @@ layouts while the host stays active. Explorer fixtures check the local root
 boundary, folder navigation, background discovery, paging, pane arrangement,
 exact-name file creation, and the file-open handoff. Editor fixtures check
 Markdown and plain-text editing, autosave, conflicts with external changes,
-and saving on close.
+concurrent Monitor saves, and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
 Sidebar fixtures cover older saved layouts, repeated shortcuts, catalog search,

@@ -1,6 +1,6 @@
 """Application commands and operation lifecycle shared by desktop and phone."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from sqlite3 import Error as StateError
 from threading import RLock, Thread
@@ -13,6 +13,7 @@ from .completion_runtime import CompletionRuntime
 from .completion_work import LABEL as COMPLETION_LABEL, CompletionConversation, CompletionOperation, CompletionPreferences
 from .contracts import CallInput, VoiceError
 from .decisions import Decisions, read_settings, save_settings, validate_settings
+from .display_text import bounded_text
 from .harness import Harness, Job, Outcome
 from .llm import MAX_REPLY, parse_profiles
 from .monitor import Monitor
@@ -110,6 +111,7 @@ class Application:
         self.operation_session = None
         self.worker_voice_defaults = {}
         self.session_live = {}
+        self.catalog_revision = uuid4().hex
         self.completion_live = {}
         self.completion_recent = ()
         self.mic_levels = self.speaker_levels = (None, None)
@@ -140,8 +142,12 @@ class Application:
         self.routed_sst = load(settings.load_routed_sst, {})
         self.voice = load(settings.load_tts, SynthesisSettings())
         self.output = load(settings.load_output, OutputSettings())
+        unresolved = harness.state.unresolved_deliveries()
         self.sessions = SessionStore(settings.local, lambda: load(settings.load_llm, parse_profiles(None)),
-                                     unresolved=harness.state.unresolved_deliveries())
+                                     unresolved=unresolved)
+        if unresolved:
+            for turn in self.sessions.settled_deliveries(unresolved):
+                harness.state.clear_delivery(turn)
         self.startup_error = " ".join(dict.fromkeys(errors))
         self.decision_session = None
         try:
@@ -237,8 +243,7 @@ class Application:
 
     def phone_sessions(self):
         try:
-            sessions = self.sessions.list(limit=100)
-            return [{"id": row.id, "title": row.title} for row in sessions]
+            return self.sessions.summaries(limit=100)
         except StateError:
             raise VoiceError("Could not read sessions from the laptop.") from None
 
@@ -343,17 +348,56 @@ class Application:
 
     def _session_conversation(self, session):
         return SessionConversation(self.sessions, session, self.settings, self.placement, self.completion,
-                                   self.placement.routes["completion"], self.kindroid_cooldown)
+                                   self.placement.routes["completion"], self.kindroid_cooldown,
+                                   self._begin_session_turn)
+
+    def _begin_session_turn(self, session, ident, text, mode, *, submission=None):
+        with self._lock:
+            self.sessions.begin(session, ident, text, mode, submission=submission)
+            self.catalog_revision = uuid4().hex
 
     def _scope_decisions(self, ident):
         if self.decision_session != ident:
             self.decisions.clear_context()
             self.decision_session = ident
 
+    def operator_session(self):
+        with self._lock:
+            current = self.sessions.get()
+            return {"id": current.id, "title": current.title, "label": current.config.label,
+                    "provider": current.config.model.provider, "model_id": current.config.model_id,
+                    "prompt_id": current.config.prompt_id, "page": self.transcript_page(current.id),
+                    "operation": self.operation_status, "controls": asdict(self.controls()),
+                    "startup_error": self.startup_error, "mic": self.mic_levels, "speaker": self.speaker_levels}
+
+    def transcript_page(self, ident, before=None):
+        with self._lock:
+            return session_page(self, ident, before)[0]
+
+    def model_profiles(self):
+        return self.sessions.models()
+
+    def operator_catalog_page(self, kind, offset, revision):
+        if type(offset) is not int or not 0 <= offset < 2**31:
+            raise ValueError
+        limit = 32
+        with self._lock:
+            if revision != self.catalog_revision:
+                raise VoiceError("The session catalog changed. Reload its entries.")
+            if kind == "sessions":
+                items = self.sessions.summaries(limit=limit + 1, offset=offset)
+            elif kind in ("models", "prompts"):
+                read = self.sessions.models if kind == "models" else self.sessions.prompts
+                items = [(ident, asdict(profile)) for ident, profile in read(limit=limit + 1, offset=offset).items()]
+            else:
+                raise ValueError
+            return {"items": items[:limit], "next": offset + limit if len(items) > limit else None}
+
     def save_model_profile(self, profile, editing=None):
         with self._lock:
             self._require_session_idle()
             ident = self.sessions.save_model(profile, editing)
+            self.catalog_revision = uuid4().hex
             self._publish("profiles")
             return ident
 
@@ -361,6 +405,7 @@ class Application:
         with self._lock:
             self._require_session_idle()
             ident = self.sessions.save_prompt(profile, editing)
+            self.catalog_revision = uuid4().hex
             self._publish("profiles")
             return ident
 
@@ -373,8 +418,11 @@ class Application:
         with self._lock:
             self._require_session_idle()
             if ident is None:
-                return self.sessions.create(title, model_id=model_id, prompt_id=prompt_id)
+                result = self.sessions.create(title, model_id=model_id, prompt_id=prompt_id)
+                self.catalog_revision = uuid4().hex
+                return result
             result = self.sessions.switch(ident, model_id=model_id, prompt_id=prompt_id)
+            self.catalog_revision = uuid4().hex
             self.decisions.clear_context()
             return result
 
@@ -382,8 +430,26 @@ class Application:
         if not self._idle():
             raise VoiceError("Finish the current operation before changing session settings.")
 
-    def send_session_text(self, ident, text):
+    def phone_submission(self, login, ident, request_id):
         with self._lock:
+            row = self.sessions.phone_submission(login, ident, request_id)
+            return self._phone_receipt(row) if row is not None else None
+
+    def _phone_receipt(self, row):
+        run = self.active
+        job = run.job if run is not None and run.job.work.scope.turn_id == row["id"] else None
+        return {"turn": row["id"], "status": row["status"], "confirmed": bool(row["delivery_confirmed"]),
+                "job": job.id if job else None}
+
+    def send_session_text(self, ident, text, *, phone_submission=None):
+        with self._lock:
+            if phone_submission is not None:
+                login, request_id = phone_submission
+                existing = self.sessions.phone_submission(login, ident, request_id)
+                if existing is not None:
+                    if not isinstance(text, str) or existing["text"] != text.strip():
+                        raise VoiceError("This request already has a different saved message.")
+                    return self._phone_receipt(existing)
             self._require_session_idle()
             conversation = self._session_conversation(self.sessions.get(ident))
             model = conversation.session.config.model
@@ -397,11 +463,15 @@ class Application:
             operation = TypedTurn(conversation, text, turn)
             profile = None if conversation.cloud else self._completion_profile(conversation.target, model.local()[0])
             self._scope_decisions(ident)
-            conversation.begin(turn, text, "typed")
+            conversation.begin(turn, text, "typed", submission=phone_submission)
             if not self._start("Session reply", operation, "Preparing session reply", session_id=ident, turn_id=turn,
                                profile=profile):
                 conversation.settle(turn, "not_sent")
+                if phone_submission is not None:
+                    return self.phone_submission(login, ident, request_id)
                 raise VoiceError("Could not start the session reply.")
+            if phone_submission is not None:
+                return self.phone_submission(login, ident, request_id)
             return self.active.job.id
 
     def play_session_reply(self, ident):
@@ -460,6 +530,28 @@ class Application:
     def completion_routes(self):
         return self.placement.route_options("completion")
 
+    def completion_destination(self):
+        return self.placement.routes["completion"]
+
+    def completion_catalog(self):
+        target = self.completion_destination()
+        offers, notice = self.completion_models(target)
+        name = LOCAL if target == self.placement.identity.ident else target
+        return (target, dict(self.completion_routes()).get(name, "Saved destination unavailable"),
+                offers, self.completion_preferences.last.get(target), notice or self.completion_preferences.error)
+
+    def completion_generation(self, target, offer):
+        return self.completion_preferences.for_model(target, offer)
+
+    def completion_output(self):
+        def display(entry, limit):
+            return {key: bounded_text(value, limit) if key in ("text", "thinking", "prompt") else value
+                    for key, value in entry.items()}
+
+        with self._lock:
+            return (display(self.completion_live, 640 * 1024),
+                    tuple(display(entry, 64 * 1024) for entry in self.completion_recent))
+
     def completion_models(self, target):
         offers, status = self.placement.model_snapshot(target, "completion")
         if status is not None and status.completion_stale:
@@ -512,13 +604,16 @@ class Application:
         return ResourceProfile(resident_bytes=0, extra_bytes=ram, cpu_threads=1, advisory_memory=True,
                                basis="Estimated local completion RAM" if ram else "Routed completion dispatch")
 
-    def stop_completion(self):
+    def stop_completion(self, *, expected_job=None):
         with self._lock:
             if self.active is not None and self.active.job.label == COMPLETION_LABEL:
-                self.stop()
+                return self.stop(expected_job=expected_job)
+            return False
 
-    def clear_completion(self):
+    def clear_completion(self, *, expected_job=None):
         with self._lock:
+            if expected_job is not None and expected_job != self.completion_live.get("id", ""):
+                raise VoiceError("The completion changed. Review the current chat.")
             self.completion_conversation.clear()
             self.completion_live = {}
             self.completion_recent = ()
@@ -825,8 +920,8 @@ class Application:
                 try:
                     turn = self.harness.state.pending_delivery()
                     if turn:
-                        self.harness.state.clear_delivery(turn)
                         self.sessions.resolve_delivery(turn)
+                        self.harness.state.clear_delivery(turn)
                         self._publish("session_saved", self.sessions.get().id)
                         self._publish("status", "Delivery check recorded." if self.harness.state.pending_delivery()
                                       else "Delivery check recorded. A new call can be started.")

@@ -147,7 +147,8 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.state = State(Path(self.temp.name))
-        self.gateway = PhoneGateway(ORIGIN, None, self.run_fixture, lambda audio: audio.disconnect())
+        self.gateway = PhoneGateway(ORIGIN, None, self.run_fixture, lambda audio: audio.disconnect(),
+                                    verify_proxy=lambda *_: True)
         self.server = TestServer(self.gateway.app())
         await self.server.start_server()
         self.addAsyncCleanup(self.server.close)
@@ -241,6 +242,11 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(WSServerHandshakeError) as exc:
                 await self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN, headers=headers)
             self.assertEqual(exc.exception.status, 403)
+        self.gateway.verify_proxy = lambda *_: False
+        with self.assertRaises(WSServerHandshakeError) as exc:
+            await self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN, headers=IDENTITY)
+        self.assertEqual(exc.exception.status, 403)
+        self.gateway.verify_proxy = lambda *_: True
         socket = await self.connect("ptt")
         await self.until(socket, "ready")
 
@@ -282,7 +288,12 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             return {"page": {"id": session, "messages": [], "before": None},
                     "busy": bool(sent and not stopped), "job": job, "stage": "Waiting for fixture"}
 
-        def send(session, text):
+        def send(session, text, *, phone_submission=None):
+            if phone_submission is not None:
+                authenticated, _ = phone_submission
+                self.assertEqual(authenticated, IDENTITY["Tailscale-User-Login"])
+                self.assertEqual(text, "Protected fixture")
+                return {"turn": "fixture-turn", "job": job, "status": "pending", "confirmed": False}
             if sent and not stopped:
                 raise VoiceError("Laptop is busy.")
             sent.append((session, text))
@@ -292,10 +303,17 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             stopped.append(expected_job)
             return True
 
+        def submission(login, session, request_id):
+            self.assertEqual(session, ident)
+            self.assertEqual(request_id, "a" * 32)
+            if login == IDENTITY["Tailscale-User-Login"]:
+                return {"turn": "fixture-turn", "status": "complete", "confirmed": True, "job": None}
+            return None
+
         application = SimpleNamespace(phone_sessions=lambda: [row], phone_session_view=view,
-                                      send_session_text=send, stop=stop)
+                                      send_session_text=send, stop=stop, phone_submission=submission)
         gateway = PhoneGateway(TAILNET_ORIGIN, None, self.run_fixture, stop,
-                               sessions=application.phone_sessions, application=application)
+                               sessions=application.phone_sessions, application=application, verify_proxy=lambda *_: True)
         server = TestServer(gateway.app())
         await server.start_server()
         self.addAsyncCleanup(server.close)
@@ -341,6 +359,15 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         async with self.client.post(urls["stop"], headers=headers, json={"job": job}) as response:
             self.assertEqual(response.status, 202)
         self.assertEqual(stopped, [job])
+        receipt_url = server.make_url(f"/mobile/v1/session/{ident}/submissions/" + "a" * 32)
+        async with self.client.post(receipt_url, headers=headers, json={"text": "Protected fixture"}) as response:
+            self.assertEqual(response.status, 202)
+            self.assertEqual((await response.json())["receipt"]["turn"], "fixture-turn")
+        async with self.client.get(receipt_url, headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertTrue((await response.json())["receipt"]["confirmed"])
+        async with self.client.get(receipt_url, headers=other_login) as response:
+            self.assertIsNone((await response.json())["receipt"])
 
     async def test_native_call_and_replay_use_the_same_peak_limited_level(self):
         samples = np.resize(np.array([3000, -3000], dtype="<i2"), 480)

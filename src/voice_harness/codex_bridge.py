@@ -1,12 +1,14 @@
 """Relay authenticated Monitor requests to configured Codex service endpoints."""
 
+from hmac import compare_digest
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import os
 import re
+from secrets import token_hex
 from urllib.parse import urlsplit
 
-from .codex_service import FRAME_LIMIT, KEY, PORT, SESSION_ROUTE, read_key
+from .codex_service import FRAME_LIMIT, KEY, LOCAL_PROOF, NONCE, PORT, SESSION_ROUTE, local_proof, read_key
 from .codex_sessions import CATALOG_RPC_SECONDS, IDENT
 from .codex_startup import CodexStartup
 from .codex_worktrees import WORKTREE_SECONDS
@@ -26,13 +28,28 @@ class CodexBridge:
     def local_key(self):
         return read_key(self.directory / "codex-service.key")
 
+    def authenticate_local(self, http):
+        key, nonce = self.local_key(), token_hex(32)
+        http.request("GET", LOCAL_PROOF, headers={"X-Voice-Harness-Nonce": nonce})
+        with http.getresponse() as response:
+            if response.status != 200 or response.will_close:
+                raise ConnectionError("The local Codex listener did not authenticate.")
+            data = json.loads(response.read(256))
+            proof = data.get("proof") if isinstance(data, dict) else None
+            if not isinstance(proof, str) or not NONCE.fullmatch(proof) or not compare_digest(proof, local_proof(key, nonce)):
+                raise ConnectionError("The local Codex listener did not authenticate.")
+        if http.sock is None:
+            raise ConnectionError("The authenticated Codex connection closed.")
+        http.auto_open = False
+        return key
+
     def local_session_root(self, ident):
         if not isinstance(ident, str) or not IDENT.fullmatch(ident):
             raise VoiceError("Choose a local Codex session.")
         http = HTTPConnection("127.0.0.1", PORT, timeout=3)
         try:
-            http.request("GET", f"/v1/sessions/{ident}/location",
-                         headers={"Authorization": f"Bearer {self.local_key()}"})
+            key = self.authenticate_local(http)
+            http.request("GET", f"/v1/sessions/{ident}/location", headers={"Authorization": f"Bearer {key}"})
             with http.getresponse() as response:
                 if response.status == 200 and response.headers.get_content_type() == "application/json":
                     data = json.loads(response.read(FRAME_LIMIT + 1))
@@ -53,7 +70,8 @@ class CodexBridge:
                 http.connect()
             except ConnectionRefusedError:
                 return "absent"
-            http.request("GET", "/v1/sessions", headers={"Authorization": f"Bearer {self.local_key()}"})
+            key = self.authenticate_local(http)
+            http.request("GET", "/v1/sessions", headers={"Authorization": f"Bearer {key}"})
             with http.getresponse() as response:
                 if response.status == 200 and response.headers.get_content_type() == "application/json":
                     reply = json.loads(response.read(FRAME_LIMIT + 1))
@@ -120,8 +138,8 @@ class CodexBridge:
             timeout = CATALOG_RPC_SECONDS + WORKTREE_SECONDS + 24
         try:
             if ident == "local":
-                key = self.local_key()
                 http = HTTPConnection("127.0.0.1", PORT, timeout=timeout)
+                key = self.authenticate_local(http)
             else:
                 _, host, port, key = peers[ident]
                 http = HTTPSConnection(host, port, timeout=timeout)
