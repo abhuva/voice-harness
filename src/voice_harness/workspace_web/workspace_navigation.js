@@ -1,6 +1,6 @@
 import { element, reconcile, setText } from "./view.js";
 
-export const canAddShortcut = panel => panel && !panel.fixed && !panel.openFrom;
+export const canAddShortcut = panel => Boolean(panel && !panel.fixed && !panel.openFrom);
 export const shortcutLabel = (entry, panel) => entry.label ?? panel?.launcherTitle ?? panel?.title ?? entry.panel;
 
 export function launcherIcon(icon) {

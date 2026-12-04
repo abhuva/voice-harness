@@ -1265,13 +1265,12 @@ class WorkspaceTests(unittest.TestCase):
     def test_native_sidebar_reads_on_open_and_applies_only_explicit_navigation_saves(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
-        endpoint = "/api/navigation"
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "groups": [
-            {"id": "calls", "name": "Calls", "shortcuts": [
-                {"id": "sessions", "panel": "sessions"}, {"id": "dbMeters", "panel": "dbMeters"},
-            ]},
-            {"id": "watch", "name": "Watch", "shortcuts": [{"id": "nodes", "panel": "nodes"}]},
-        ]})[0], 200)
+        path = self.server.navigation.path
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"schema": 1, "revision": 1, "groups": [
+            {"id": "calls", "name": "Calls", "panels": ["sessions", "dbMeters"]},
+            {"id": "watch", "name": "Watch", "panels": ["nodes", "retired"]},
+        ]}), encoding="utf-8")
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
                   "root": {"kind": "panel", "id": "log-room", "views": ["log"], "selected": "log"},
                   "views": {"log": {"type": "log"}}}
@@ -1362,6 +1361,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(javascript("""{ const catalog = navEdit.querySelector('.navigation-catalog');
             catalog.scrollHeight > catalog.clientHeight; }"""))
 
+        self.assertTrue(javascript("navEntries('watch')[1].textContent.endsWith('retired (unavailable)')"))
+        self.assertEqual(javascript("document.querySelectorAll('[data-navigation-group=watch] button').length"), 1)
+        javascript("""navEntries('watch')[1].click();
+            navAction('Remove shortcut');""")
+        self.assertEqual(javascript("navEntries('watch').length"), 1)
+
         javascript("""navCatalog('sst').querySelector('button').click();
             navAction('Add shortcut');
             const search = navEdit.querySelector('input[type=search]');
@@ -1432,6 +1437,14 @@ class WorkspaceTests(unittest.TestCase):
             navAction('Remove shortcut');
             navClick('Discard changes');""")
         self.assertTrue(javascript("navEntries('calls')[1].textContent.endsWith('Mic levels')"))
+
+        javascript("""document.querySelector('[data-navigation-group=calls] [data-panel=dbMeters]').click()""")
+        wait_for("!!document.querySelector('[role=tab][data-type=dbMeters][data-focused]')")
+        javascript("""document.querySelector('[data-navigation-group=calls] [data-panel=sst]').click()""")
+        wait_for("!!document.querySelector('[role=tab][data-type=sst][data-focused]')")
+        javascript("""document.querySelector('[data-navigation-group=watch] [data-panel=dbMeters]').click()""")
+        wait_for("!!document.querySelector('[role=tab][data-type=dbMeters][data-focused]')")
+        self.assertEqual(javascript("document.querySelectorAll('[role=tab][data-type=dbMeters]').length"), 1)
 
         javascript("""document.querySelector('#workspace-name').click();
             [...document.querySelectorAll('#workspace-choices button')]
