@@ -3,7 +3,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from voice_harness.contracts import VoiceError
 from voice_harness.monitor_ipc import MonitorServer
 from voice_harness.workspace_app import WorkspaceServer
+from voice_harness.workspace_documents import DocumentChanged, WorkspaceDocuments
 from voice_harness.workspace_host import STARTUP_TIMEOUT, WorkspaceHost
 
 try:
@@ -187,6 +188,42 @@ class WorkspaceTests(unittest.TestCase):
         status, conflict = self.request("PUT", "/api/editor", {**save, "revision": saved["revision"], "text": "Draft"})
         self.assertEqual((status, conflict["code"]), (409, "file-changed"))
         self.assertEqual(note.read_bytes(), b"External edit\n")
+
+    def test_file_editor_serializes_writes_across_monitor_instances(self):
+        project = self.root / "project"
+        project.mkdir()
+        note = project / "note.md"
+        note.write_text("Original", encoding="utf-8")
+        explorer = self.server.explorer
+        explorer.select_root(project)
+        opening = {"action": "open", "entry": {"root": explorer.selection[0], "path": ["note.md"]}}
+        first = self.server.documents
+        second = WorkspaceDocuments(explorer)
+        one, two = first.change(opening), second.change(opening)
+        writing, release = Event(), Event()
+        replace = first._replace
+
+        def held_replace(*args):
+            writing.set()
+            self.assertTrue(release.wait(2))
+            return replace(*args)
+
+        def save(editor, opened, text):
+            return editor.change({"action": "save", "document": opened["document"],
+                                  "revision": opened["revision"], "text": text})
+
+        with patch.object(first, "_replace", side_effect=held_replace), ThreadPoolExecutor(1) as pool:
+            write = pool.submit(save, first, one, "First draft")
+            try:
+                self.assertTrue(writing.wait(2))
+                with self.assertRaisesRegex(VoiceError, "Another Monitor window"):
+                    save(second, two, "Second draft")
+            finally:
+                release.set()
+            write.result(2)
+        with self.assertRaises(DocumentChanged):
+            save(second, two, "Second draft")
+        self.assertEqual(note.read_text(encoding="utf-8"), "First draft")
 
     def test_file_editor_resolves_relative_links_and_returns_viewer_routes(self):
         project = self.root / "project"

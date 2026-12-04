@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from voice_harness.application import Application
-from voice_harness.contracts import DeliveryConfirmed, Message, ReplyCompleted, ReplyText
+from voice_harness.contracts import DeliveryConfirmed, Message, ReplyCompleted, ReplyText, VoiceError
+from voice_harness.completion_work import LABEL as COMPLETION_LABEL
 from voice_harness.harness import Harness
 from voice_harness.phone_audio import OUTPUT_BYTES, PhoneAudio, PushToTalk
 from voice_harness.presets import OutputSettings
@@ -65,6 +66,30 @@ class ApplicationTests(unittest.TestCase):
         latest_view = app.phone_session_view(session.id)
         self.assertEqual(latest_view["reply_id"], next_reply.id)
         self.assertEqual(latest_view["page"]["messages"][-1]["id"], next_reply.id)
+
+    def test_operator_catalog_pages_and_rejects_an_outdated_revision(self):
+        app = self.application
+        model = app.sessions.get().config.model_id
+        for index in range(35):
+            app.configure_session(title=f"Fixture session {index}", model_id=model)
+        revision = app.catalog_revision
+        first = app.operator_catalog_page("sessions", 0, revision)
+        second = app.operator_catalog_page("sessions", first["next"], revision)
+        self.assertEqual((len(first["items"]), len(second["items"]), second["next"]), (32, 4, None))
+        self.assertEqual(len({row["id"] for row in first["items"] + second["items"]}), 36)
+        app.configure_session(title="New fixture session", model_id=model)
+        with self.assertRaisesRegex(VoiceError, "catalog changed"):
+            app.operator_catalog_page("sessions", 32, revision)
+
+    def test_completion_stop_rejects_a_replaced_job(self):
+        app = self.application
+        job = SimpleNamespace(id="new", label=COMPLETION_LABEL, stop=Event())
+        with (patch.object(app, "active", SimpleNamespace(job=job)),
+              patch.object(app.harness, "cancel", side_effect=lambda run: run.stop.set())):
+            self.assertFalse(app.stop_completion(expected_job="old"))
+            self.assertFalse(job.stop.is_set())
+            self.assertTrue(app.stop_completion(expected_job="new"))
+            self.assertTrue(job.stop.is_set())
 
     def test_desktop_and_phone_run_headless_with_one_slot_and_matching_disconnect(self):
         app = self.application

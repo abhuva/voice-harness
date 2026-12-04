@@ -5,6 +5,7 @@ import json
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -12,9 +13,10 @@ import numpy as np
 from voice_harness.admission import Admission
 from voice_harness.call import run_call
 from voice_harness.contracts import (
-    CallInput, DeliveryConfirmed, PCM, ReplyCompleted, ReplyText, VoiceError,
+    CallInput, DeliveryConfirmed, PCM, ReplyCompleted, ReplyText, TurnRequest, VoiceError,
 )
 from voice_harness.events import Event as Notice
+from voice_harness.exchange import Exchange, receive_exchange
 from voice_harness.harness import Harness, WorkerSpec
 from voice_harness.profiler import Profiler, measurement_for
 from voice_harness.resources import ResourceSample
@@ -69,6 +71,37 @@ class HarnessContractTests(unittest.TestCase):
         restarted.clear_delivery("third")
         restarted.clear_delivery("first")
         self.assertEqual(restarted.delivery_record(), ("second", "Fixture"))
+
+    def test_completed_connector_keeps_its_outcome_if_playback_fails(self):
+        job = self.harness.submit("Call", profile=SMALL, workflow_id="fixture-call")
+        turn = Exchange(id="fixture-turn")
+
+        def replies(_request, _stop):
+            yield DeliveryConfirmed()
+            yield ReplyText("Synthetic reply.")
+            yield ReplyCompleted()
+
+        def play(take_segment, stop, _stage):
+            while take_segment(stop) is not None:
+                pass
+            raise VoiceError("Fixture output device failed.")
+
+        provider, speaker = SimpleNamespace(send=replies), SimpleNamespace(speak=play)
+        work = self.harness.call_work(job)
+        published = []
+
+        def operation(stop):
+            turn.claim(provider, self.state)
+            receive_exchange(provider, speaker, TurnRequest("Fixture", turn_id=turn.id), turn, self.state,
+                             stop, lambda _: None, published.append, work=work)
+
+        self.assertIn("Fixture output device failed", self.harness.execute(job, operation))
+        with self.state.connect() as db:
+            outcomes = dict(db.execute("SELECT json_extract(request, '$.capability'), status FROM work WHERE turn = ?",
+                                       (turn.id,)))
+        self.assertEqual(outcomes, {"reply.generate": "completed", "reply.playback": "failed"})
+        self.assertTrue(turn.confirmed)
+        self.assertIsNone(self.state.pending_delivery())
 
     def test_one_eligible_claim_and_cancel_are_durable(self):
         starting, finish = Event(), Event()

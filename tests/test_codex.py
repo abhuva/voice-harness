@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import QApplication
 from voice_harness.codex_activity import turn_snapshot, turn_view, update_delta, update_item
 from voice_harness.codex_bridge import CodexBridge
 from voice_harness.codex_rpc import CodexRpc, codex_executable
-from voice_harness.codex_service import CodexServer, key_file
+from voice_harness.codex_service import CodexServer, LOCAL_PROOF, key_file
 from voice_harness.codex_startup import CodexStartup
 from voice_harness import codex_worktrees
 from voice_harness.contracts import VoiceError
@@ -594,6 +594,20 @@ class CodexTests(unittest.TestCase):
             reserved.bind(("127.0.0.1", 0))
             with patch("voice_harness.codex_bridge.PORT", reserved.getsockname()[1]):
                 self.assertEqual(self.monitor.codex.local_state(), "absent")
+
+    def test_local_probe_withholds_credentials_until_the_listener_authenticates(self):
+        connection = Mock()
+        response = connection.getresponse.return_value
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.status = 200
+        response.will_close = False
+        response.read.return_value = b'{"proof":"0000000000000000000000000000000000000000000000000000000000000000"}'
+        with patch("voice_harness.codex_bridge.HTTPConnection", return_value=connection):
+            self.assertEqual(self.monitor.codex.local_state(), "occupied")
+        connection.request.assert_called_once()
+        self.assertEqual(connection.request.call_args.args, ("GET", LOCAL_PROOF))
+        self.assertNotIn("Authorization", connection.request.call_args.kwargs["headers"])
 
     def test_catalog_route_has_its_own_timeout(self):
         with patch("voice_harness.codex_bridge.HTTPConnection", wraps=http.client.HTTPConnection) as connection:

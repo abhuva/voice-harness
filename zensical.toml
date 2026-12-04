@@ -57,6 +57,8 @@ nav = [
         { "037 · Headless Codex sessions" = "adr/037-headless-codex-sessions.md" },
         { "046 · Android call service" = "adr/046-android-call-service.md" },
         { "047 · Android reply playback" = "adr/047-android-reply-playout.md" },
+        { "049 · Authenticated services and job owners" = "adr/049-authenticated-local-services.md" },
+        { "050 · Durable session receipts" = "adr/050-durable-session-receipts.md" },
     ] },
 ]
 

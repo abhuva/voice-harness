@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from voice_harness.application import Application
 from voice_harness.completion import CompletionResult, GenerationSettings
-from voice_harness.contracts import Message, ReplyFailed, VoiceError
+from voice_harness.contracts import DeliveryConfirmed, Message, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
 from voice_harness.harness import Harness
 from voice_harness.llm import ChatClient, LlmProfile
 from voice_harness.node_protocol import Offer
@@ -108,6 +108,52 @@ class SessionWorkflowTests(unittest.TestCase):
     def close_app(app):
         app.close()
         app.release_models()
+
+    def test_restart_recovers_provider_confirmation_before_claim_cleanup(self):
+        app = self.app
+        session = app.sessions.get()
+        app.sessions.begin(session, "confirmed-turn", "Fixture text", "typed")
+        app.sessions.delivery_destination("confirmed-turn", "kindroid:fixture-destination")
+        app.harness.state.claim_delivery("confirmed-turn", destination="Fixture")
+        app.sessions.confirm_delivery("confirmed-turn")
+        self.close_app(app)
+
+        reopened = self.open()
+        self.assertIsNone(reopened.harness.state.pending_delivery())
+        messages = reopened.transcript_page(session.id)["messages"]
+        self.assertIn("Sent · reply interrupted", messages[0]["status"])
+        with reopened.sessions.connect() as db:
+            self.assertEqual(db.execute("SELECT destination_ref FROM turn").fetchone()[0],
+                             "kindroid:fixture-destination")
+
+    def test_phone_submission_retry_and_receipt_survive_restart(self):
+        session = self.app.sessions.get()
+        ID = "f" * 32
+        login = "fixture@example.invalid"
+        sent = []
+
+        def replies(request, _stop):
+            sent.append(request.text)
+            yield DeliveryConfirmed()
+            yield ReplyText("Synthetic reply.")
+            yield ReplyCompleted()
+
+        provider = SimpleNamespace(send=replies)
+        with (patch.object(self.settings, "credentials", return_value=("fixture", "fixture")),
+              patch("voice_harness.session_runtime.KindroidClient", return_value=provider)):
+            accepted = self.app.send_session_text(session.id, "Fixture", phone_submission=(login, ID))
+            self.assertTrue(self.finished.wait(3))
+        self.close_app(self.app)
+
+        reopened = self.open()
+        receipt = reopened.send_session_text(session.id, "Fixture", phone_submission=(login, ID))
+        self.assertEqual((receipt["turn"], receipt["status"], receipt["confirmed"]),
+                         (accepted["turn"], "complete", True))
+        self.assertEqual(reopened.phone_submission(login, session.id, ID), receipt)
+        self.assertIsNone(reopened.phone_submission("other@example.invalid", session.id, ID))
+        with self.assertRaisesRegex(VoiceError, "different saved message"):
+            reopened.send_session_text(session.id, "Different", phone_submission=(login, ID))
+        self.assertEqual(sent, ["Fixture"])
 
     def test_local_typed_turn_resumes_by_phone_voice_using_same_history(self):
         offer = Offer("completion", "fixture-session-model", "cpu")
