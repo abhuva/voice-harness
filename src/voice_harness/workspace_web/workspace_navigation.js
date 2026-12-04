@@ -1,5 +1,14 @@
 import { element, reconcile, setText } from "./view.js";
 
+export const canAddShortcut = panel => Boolean(panel && !panel.fixed && !panel.openFrom);
+export const shortcutLabel = (entry, panel) => entry.label ?? panel?.launcherTitle ?? panel?.title ?? entry.panel;
+
+export function launcherIcon(icon) {
+  const node = element("span", "launcher-icon", icon ?? "");
+  node.setAttribute("aria-hidden", "true");
+  return node;
+}
+
 export function navigationClient(request) {
   const events = new EventTarget();
   let catalog;
@@ -50,17 +59,19 @@ export function bindSidebar(navigation, types, openPanel) {
     }, (section, group) => {
       section.dataset.navigationGroup = group.id;
       setText(section.firstChild, group.name);
-      const panels = group.panels.map(id => catalog.get(id)).filter(panel =>
-        panel && !panel.fixed && !panel.openFrom && Object.hasOwn(types, panel.id));
-      reconcile(section.lastChild, panels, shortcuts.get(section), panel => panel.id, panel => {
-        const launch = element("button", "launcher", panel.launcherTitle ?? panel.title);
+      const entries = group.shortcuts.filter(entry =>
+        canAddShortcut(catalog.get(entry.panel)) && Object.hasOwn(types, entry.panel));
+      reconcile(section.lastChild, entries, shortcuts.get(section), entry => entry.id, () => {
+        const launch = element("button", "launcher");
         launch.type = "button";
-        const icon = element("span", "launcher-icon", types[panel.id].icon);
-        icon.setAttribute("aria-hidden", "true");
-        launch.prepend(icon);
-        launch.addEventListener("click", () => openPanel(panel.id));
+        launch.append(launcherIcon(), element("span"));
+        launch.addEventListener("click", () => openPanel(launch.dataset.panel));
         return launch;
-      }, () => {});
+      }, (launch, entry) => {
+        launch.dataset.panel = entry.panel;
+        setText(launch.firstChild, types[entry.panel].icon);
+        setText(launch.lastChild, shortcutLabel(entry, catalog.get(entry.panel)));
+      });
     });
     feedback("");
   }

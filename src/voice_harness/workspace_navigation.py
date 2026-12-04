@@ -16,7 +16,7 @@ CATALOG = Path(__file__).with_name("workspace_web") / "panel_catalog"
 ID = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,47}")
 MAX_GROUPS = 32
 MAX_SHORTCUTS = 128
-FILE_LIMIT = 64 * 1024
+NAVIGATION_LIMIT = 128 * 1024
 
 
 def valid_id(value):
@@ -38,33 +38,54 @@ def describe_panel(panel_id):
     return panel
 
 
-def groups_from(groups):
+def shortcuts_from(entries, ids, legacy):
+    if not isinstance(entries, list) or len(entries) + len(ids) > MAX_SHORTCUTS:
+        raise ValueError
+    result = []
+    for entry in entries:
+        if legacy:
+            entry = {"id": entry, "panel": entry}
+        if not isinstance(entry, dict) or entry.keys() not in ({"id", "panel"}, {"id", "panel", "label"}):
+            raise ValueError
+        shortcut_id, panel = entry["id"], entry["panel"]
+        if not valid_id(shortcut_id) or not valid_id(panel):
+            raise ValueError
+        if shortcut_id in ids:
+            raise VoiceError("Each sidebar shortcut must have a unique ID.")
+        shortcut = {"id": shortcut_id, "panel": panel}
+        if "label" in entry:
+            label = entry["label"]
+            if not isinstance(label, str):
+                raise ValueError
+            label = label.strip()
+            if not 1 <= len(label) <= 80 or not label.isprintable():
+                raise VoiceError("Enter a shortcut label of up to 80 characters.")
+            shortcut["label"] = label
+        ids.add(shortcut_id)
+        result.append(shortcut)
+    return result
+
+
+def groups_from(groups, *, legacy=False):
     if not isinstance(groups, list) or len(groups) > MAX_GROUPS:
         raise ValueError
-    result, ids, names, shortcuts = [], set(), set(), set()
+    result, group_ids, names, shortcut_ids = [], set(), set(), set()
+    entries_key = "panels" if legacy else "shortcuts"
     for group in groups:
-        if not isinstance(group, dict) or group.keys() != {"id", "name", "panels"}:
+        if not isinstance(group, dict) or group.keys() != {"id", "name", entries_key}:
             raise ValueError
-        group_id, name, panels = (group[key] for key in ("id", "name", "panels"))
-        if not valid_id(group_id) or group_id in ids or not isinstance(name, str):
+        group_id, name = group["id"], group["name"]
+        if not valid_id(group_id) or group_id in group_ids or not isinstance(name, str):
             raise ValueError
         name = name.strip()
         if not 1 <= len(name) <= 40 or not name.isprintable():
             raise VoiceError("Enter a group name of up to 40 characters.")
         if name.casefold() in names:
             raise VoiceError("Use a different name for each sidebar group.")
-        if (not isinstance(panels, list) or len(panels) > MAX_SHORTCUTS
-                or not all(map(valid_id, panels))):
-            raise ValueError
-        for panel in panels:
-            if panel in shortcuts:
-                raise VoiceError("Use each panel shortcut only once.")
-            shortcuts.add(panel)
-        ids.add(group_id)
+        shortcuts = shortcuts_from(group[entries_key], shortcut_ids, legacy)
+        group_ids.add(group_id)
         names.add(name.casefold())
-        result.append({"id": group_id, "name": name, "panels": panels})
-    if len(shortcuts) > MAX_SHORTCUTS:
-        raise ValueError
+        result.append({"id": group_id, "name": name, "shortcuts": shortcuts})
     return result
 
 
@@ -104,18 +125,18 @@ class WorkspaceNavigation:
     def _read(self):
         try:
             with self.path.open("rb") as source:
-                data = source.read(FILE_LIMIT + 1)
-            if len(data) > FILE_LIMIT:
+                data = source.read(NAVIGATION_LIMIT + 1)
+            if len(data) > NAVIGATION_LIMIT:
                 raise ValueError
             saved = json.loads(data)
             if (not isinstance(saved, dict) or saved.keys() != {"schema", "revision", "groups"}
-                    or type(saved["schema"]) is not int or saved["schema"] != 1
+                    or type(saved["schema"]) is not int or saved["schema"] not in (1, 2)
                     or type(saved["revision"]) is not int or saved["revision"] < 1):
                 raise ValueError
-            return {"revision": saved["revision"], "groups": groups_from(saved["groups"])}
+            return {"revision": saved["revision"], "groups": groups_from(saved["groups"], legacy=saved["schema"] == 1)}
         except FileNotFoundError:
             if self._default is None:
-                self._default = groups_from(catalog_json("default"))
+                self._default = groups_from(catalog_json("default"), legacy=True)
             return {"revision": 0, "groups": self._default}
         except (ValueError, RecursionError, VoiceError):
             raise VoiceError("Could not read the saved sidebar navigation.") from None
@@ -136,13 +157,14 @@ class WorkspaceNavigation:
                 return current
             if request["revision"] != current["revision"]:
                 raise NavigationChanged("Navigation changed in another Monitor window.")
-            previous = {panel for group in current["groups"] for panel in group["panels"]}
-            if any(panel not in available and panel not in previous for group in groups for panel in group["panels"]):
+            previous = {(entry["id"], entry["panel"]) for group in current["groups"] for entry in group["shortcuts"]}
+            if any(entry["panel"] not in available and (entry["id"], entry["panel"]) not in previous
+                   for group in groups for entry in group["shortcuts"]):
                 raise VoiceError("Choose shortcuts from the Modules catalog.")
             saved = {"revision": current["revision"] + 1, "groups": groups}
             temporary = self.path.with_name(f".monitor-navigation-{uuid4().hex}.tmp")
             try:
-                temporary.write_text(json.dumps({"schema": 1, **saved}, ensure_ascii=False), encoding="utf-8")
+                temporary.write_text(json.dumps({"schema": 2, **saved}, ensure_ascii=False), encoding="utf-8")
                 temporary.replace(self.path)
             finally:
                 temporary.unlink(missing_ok=True)

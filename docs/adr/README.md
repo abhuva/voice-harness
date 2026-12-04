@@ -54,3 +54,4 @@ reviewed: 2026-12-02
 | [ADR-045 Continue hands-free phone dictation after audio loss](045-phone-audio-gap-recovery.md) | Accepted |
 | [ADR-046 Keep Hannah calls in an Android foreground service](046-android-call-service.md) | Accepted |
 | [ADR-047 Share Android reply playback between calls and replay](047-android-reply-playout.md) | Accepted |
+| [ADR-048 Give sidebar shortcuts independent identities](048-sidebar-shortcut-identity.md) | Accepted |

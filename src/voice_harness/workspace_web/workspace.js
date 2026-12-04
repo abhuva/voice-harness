@@ -250,7 +250,7 @@ async function start() {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
-    ...navigationPanels(navigation, id => store.openPanel(id)),
+    ...navigationPanels(navigation, id => store.openPanel(id), id => types[id]?.icon),
     codex: codexPanel(request, codexStream, editors.openCodexLink),
     fileExplorer: fileExplorer(request, editors.open),
   };
