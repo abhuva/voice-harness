@@ -199,7 +199,7 @@ export function workspaceGroups(types, initial, theme) {
       for (const group of groups()) {
         for (const [id, record] of Object.entries(layoutOf(group.id).views)) {
           windows.push({
-            id, type: record.type, title: record.title ?? types[record.type]?.title ?? id,
+            id, type: record.type, params: record.params ?? {}, title: record.title ?? types[record.type]?.title ?? id,
             group: group.title, focus(frame = false) {
               focus(group, false);
               const inner = mounted.get(group.id)?.workspace;

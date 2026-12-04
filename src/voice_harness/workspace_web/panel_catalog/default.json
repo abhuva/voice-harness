@@ -10,7 +10,8 @@
       "routing",
       "settings",
       "jevos",
-      "fileExplorer"
+      "fileExplorer",
+      "supernote"
     ]
   },
   {
@@ -46,7 +47,8 @@
     "id": "codex",
     "name": "Codex",
     "panels": [
-      "codex"
+      "codex",
+      "codexManager"
     ]
   },
   {

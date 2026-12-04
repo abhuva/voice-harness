@@ -15,6 +15,7 @@ from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn
 from .codex_media import MAX_IMAGE_BYTES, MAX_IMAGES, image_inputs
 from .codex_rpc import CodexRpc, NO_WINDOW
 from . import codex_worktrees
+from .codex_management import CodexManagement
 from .contracts import VoiceError
 
 
@@ -52,6 +53,7 @@ class CodexSessions:
         self.roots = (remote_config or {}).get("roots", {})
         self.remote_full = (remote_config or {}).get("allow_full") is True
         self.lock = Lock()
+        self.checkout_lock = Lock()
         self.catalog_lock = Lock()
         self.catalog_cache = None
         self.usage_lock = Lock()
@@ -63,6 +65,7 @@ class CodexSessions:
             if IDENT.fullmatch(path.stem):
                 record = json.loads(path.read_text(encoding="utf-8"))
                 self.sessions[path.stem] = CodexSession(self, path.stem, record)
+        self.management = CodexManagement(self)
 
     def root_for(self, scope, value):
         raw = self.roots.get(value) if scope == "remote" else value
@@ -107,7 +110,8 @@ class CodexSessions:
     def list(self, scope):
         with self.lock:
             sessions = reversed(list(self.sessions.values()))
-        return [session.info() for session in sessions if session.record["scope"] == scope]
+        return [session.info() for session in sessions
+                if session.record["scope"] == scope and not session.record.get("deleted")]
 
     def usage(self):
         deadline = monotonic() + USAGE_SECONDS
@@ -149,9 +153,14 @@ class CodexSessions:
             raise VoiceError("This Codex session is unavailable on the selected machine.")
         return session
 
-    def get(self, scope, ident, *, for_stop=False):
+    def get(self, scope, ident, *, for_stop=False, for_events=False):
         session = self.lookup(scope, ident)
-        session.check_root(for_stop=for_stop)
+        if for_events and session.read_only():
+            return session
+        if session.record.get("deleted"):
+            raise VoiceError("This Codex conversation was deleted.")
+        if not (for_stop and session.record.get("backgroundTask")):
+            session.check_root(for_stop=for_stop)
         return session
 
     def check_settings(self, scope, model, effort, access, catalog=None):
@@ -216,11 +225,14 @@ class CodexSessions:
         if background_task:
             record.update(backgroundTask=True, taskResult=None)
         session = CodexSession(self, ident, record)
-        with self.lock:
-            if self.closed:
-                raise VoiceError("The Codex service is stopping.")
-            session.save()
-            self.sessions[ident] = session
+        with self.checkout_lock:
+            if self.root_for(scope, place) != source:
+                raise VoiceError("The project directory changed during session creation.")
+            with self.lock:
+                if self.closed:
+                    raise VoiceError("The Codex service is stopping.")
+                session.save()
+                self.sessions[ident] = session
         return session
 
     def close(self):
@@ -254,7 +266,8 @@ class CodexSession:
         self.hydrated = not record["thread"]
         self.loading = False
         self.closed = False
-        self.pending_task_terminal = None
+        self.pending_task_result = None
+        self.maintaining = False
         if record["pending"]:
             record["notice"] = "The service stopped during a turn. Check the conversation before sending again."
             record["pending"] = None
@@ -270,6 +283,8 @@ class CodexSession:
         temporary.replace(path)
 
     def check_root(self, *, for_stop=False):
+        if self.read_only():
+            raise VoiceError("This Codex conversation is read-only.")
         scope, place, root = (self.record[key] for key in ("scope", "place", "root"))
         worktree = self.record.get("worktree")
         if self.owner.root_for(scope, place) != (worktree["source"] if worktree else root):
@@ -286,6 +301,17 @@ class CodexSession:
     def worktree_pending(self):
         worktree = self.record.get("worktree")
         return worktree is not None and "gitDir" not in worktree
+
+    def read_only(self):
+        worktree = self.record.get("worktree", {})
+        return bool(self.record.get("archived") or self.record.get("deletionPending")
+                    or self.record.get("deleted") or worktree.get("removed") or worktree.get("removalPending"))
+
+    def replace_record(self, **changes):
+        record = {**self.record, **changes}
+        self.save(record)
+        self.record = record
+        self.signal()
 
     def prepare_worktree(self):
         scope, place, root, worktree = (self.record[key] for key in ("scope", "place", "root", "worktree"))
@@ -309,9 +335,16 @@ class CodexSession:
                     "access": self.allowed_access(), "active": self.active is not None}
             if self.record.get("backgroundTask"):
                 info["backgroundTask"] = True
+            info.update(updated=self.record.get("updated", info["created"]), favorite=bool(self.record.get("favorite")),
+                        done=bool(self.record.get("done")), archived=bool(self.record.get("archived")),
+                        deleted=bool(self.record.get("deleted")), deletionPending=bool(self.record.get("deletionPending")),
+                        waiting=bool(self.approvals), readOnly=self.read_only(), maintaining=self.maintaining)
             if worktree := self.record.get("worktree"):
                 info["worktree"] = {"base": worktree["base"], "source": worktree["source"],
                                     "pending": self.worktree_pending()}
+                for key in ("removed", "removalPending"):
+                    if worktree.get(key):
+                        info["worktree"][key] = worktree[key]
             return info
 
     def signal(self):
@@ -325,11 +358,11 @@ class CodexSession:
         deadline = monotonic() + 30
         while monotonic() < deadline:
             with self.changed:
-                if self.closed:
+                if self.closed or self.record.get("deleted"):
                     return
                 if last == self.revision:
                     self.changed.wait_for(lambda: last != self.revision or self.closed, timeout=1.5)
-                if self.closed:
+                if self.closed or self.record.get("deleted"):
                     return
                 if last == self.revision:
                     frame = None
@@ -358,7 +391,7 @@ class CodexSession:
 
     def load(self):
         with self.changed:
-            if self.hydrated or self.loading or self.active or self.closed:
+            if self.hydrated or self.loading or self.active or self.closed or self.maintaining:
                 return
             self.loading = True
             self.signal()
@@ -366,7 +399,15 @@ class CodexSession:
 
     def _load(self):
         try:
-            self.connect(create=False)
+            if self.read_only():
+                with self.io:
+                    thread = self.record["thread"]
+                    history = self.owner.management.history(thread, self.record["has_history"])
+                    with self.changed:
+                        self.turns = history
+                        self.hydrated = True
+            else:
+                self.connect(create=False)
         except (VoiceError, OSError) as exc:
             with self.changed:
                 self.record["notice"] = bounded(str(exc))
@@ -515,7 +556,8 @@ class CodexSession:
                 return
             receipt = {"id": None, "rpc": None, "stopping": False, "interrupting": False}
             old = self.record.copy()
-            self.record.update(pending=ident, receipts=[*old["receipts"], ident], notice="")
+            self.record.update(pending=ident, receipts=[*old["receipts"], ident], notice="", done=False,
+                               updated=datetime.now(timezone.utc).isoformat())
             if settings is not None:
                 self.record.update(model=model, effort=effort, access=access)
             self.record["access"] = self.allowed_access()
@@ -533,6 +575,8 @@ class CodexSession:
         background(self._send, receipt, prompt, images)
 
     def check_send(self, ident):
+        if self.maintaining or self.read_only():
+            raise VoiceError("This Codex conversation is read-only or undergoing maintenance.")
         if ident in self.record["receipts"]:
             return False
         if self.closed or self.active or self.loading:
@@ -599,7 +643,8 @@ class CodexSession:
             self.turns[-1]["id"] = self.record["pending"]
         self.active = None
         self.approvals.clear()
-        terminal = {**self.record, "pending": None, "notice": bounded(notice)}
+        terminal = {**self.record, "pending": None, "notice": bounded(notice),
+                    "updated": datetime.now(timezone.utc).isoformat()}
         is_task = terminal.get("backgroundTask")
         if is_task:
             output = "\n\n".join(item["text"] for item in self.turns[-1]["items"].values()
@@ -610,9 +655,10 @@ class CodexSession:
         except OSError:
             LOG.exception("Could not save terminal Codex session metadata.")
             if is_task:
-                self.pending_task_terminal = terminal
+                self.pending_task_result = terminal["taskResult"]
                 self.turns[-1]["status"] = "failed"
-                self.record.update(pending=None, notice="Codex could not save the background task's terminal result.")
+                self.record.update(pending=None, updated=terminal["updated"],
+                                   notice="Codex could not save the background task's terminal result.")
             else:
                 self.record = terminal
         else:
@@ -625,13 +671,15 @@ class CodexSession:
                 raise VoiceError("This session does not belong to a background task.")
             if self.active:
                 return {"status": "running"}
-            if self.pending_task_terminal is not None:
+            if self.pending_task_result is not None:
+                terminal = {**self.record, "taskResult": self.pending_task_result,
+                            "notice": self.pending_task_result["notice"]}
                 try:
-                    self.save(self.pending_task_terminal)
+                    self.save(terminal)
                 except OSError:
                     return {"status": "persistence_failed", "notice": self.record["notice"]}
-                self.record = self.pending_task_terminal
-                self.pending_task_terminal = None
+                self.record = terminal
+                self.pending_task_result = None
                 if self.turns:
                     self.turns[-1]["status"] = self.record["taskResult"]["status"]
                 self.signal()

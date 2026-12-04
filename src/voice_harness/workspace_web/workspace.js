@@ -14,7 +14,9 @@ import { workspaceGroups } from "./workspace_groups.js";
 import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
+import { codexManager } from "./codex_manager.js";
 import { fileExplorer } from "./file_explorer.js";
+import { supernotePanel } from "./supernote.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { tasksPanel } from "./tasks.js";
 import { bindHostControl, showConnectionError } from "./host.js";
@@ -82,7 +84,7 @@ async function codexStream(path, signal, receive) {
     headers: { Authorization: `Bearer ${token ?? ""}` } });
   if (!response.ok) {
     const result = await response.json();
-    throw new Error(result.error);
+    throw Object.assign(new Error(result.error), { status: response.status });
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
@@ -120,6 +122,9 @@ class MonitorStore {
   revision = 0;
   timer = 0;
   operatorFailures = 0;
+  catalog = { sessions: [], models: {}, prompts: {} };
+  catalogRevision = null;
+  catalogReading = null;
 
   subscribe(fn) {
     this.listeners.add(fn);
@@ -156,7 +161,8 @@ class MonitorStore {
       if (!this.state.hostPending) change.host = host;
       if (operator.status === "fulfilled") {
         this.operatorFailures = 0;
-        change.operator = operator.value.snapshot;
+        const operatorSnapshot = operator.value.snapshot;
+        change.operator = operatorSnapshot?.catalog_revision ? { ...operatorSnapshot, ...this.catalog } : operatorSnapshot;
       } else if (++this.operatorFailures >= 2 || ["stopped", "failed"].includes(host?.state)) {
         change.operator = null;
       }
@@ -170,10 +176,38 @@ class MonitorStore {
         change.connectionMessage = error instanceof TypeError ? "Workspace connection lost." : error.message;
       }
       this.update(change);
+      const catalogRevision = this.state.operator?.catalog_revision;
+      if (catalogRevision && catalogRevision !== this.catalogRevision && !this.catalogReading)
+        void this.refreshCatalog(catalogRevision);
     } finally {
       this.reading = false;
       const live = this.state.operator?.session?.controls.busy || this.state.operator?.hermes?.run_id;
       this.timer = setTimeout(() => this.refresh(), document.hidden ? 15000 : live ? 400 : 1000);
+    }
+  }
+
+  async refreshCatalog(revision) {
+    this.catalogReading = revision;
+    try {
+      const kinds = ["sessions", "models", "prompts"];
+      const collections = await Promise.all(kinds.map(async kind => {
+        const items = [];
+        let offset = 0;
+        while (offset !== null && this.catalogReading === revision && this.state.operator?.catalog_revision === revision) {
+          const { snapshot } = await request("/api/operator/operator_catalog", { kind, offset, revision });
+          items.push(...snapshot.items);
+          offset = snapshot.next;
+        }
+        return kind === "sessions" ? items : Object.fromEntries(items);
+      }));
+      if (this.state.operator?.catalog_revision !== revision) return;
+      this.catalog = Object.fromEntries(kinds.map((kind, index) => [kind, collections[index]]));
+      this.catalogRevision = revision;
+      this.update({ operator: { ...this.state.operator, ...this.catalog } });
+    } catch (error) {
+      if (error.status !== 409) console.error("Could not read the Monitor session catalog.", error);
+    } finally {
+      this.catalogReading = null;
     }
   }
 
@@ -252,10 +286,12 @@ async function start() {
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
     ...navigationPanels(navigation, id => store.openPanel(id), id => types[id]?.icon),
-    codex: codexPanel(request, codexStream, editors.openCodexLink),
+    codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
+    codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
     taskInbox: editors.inboxType,
     tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox")),
+    supernote: supernotePanel(request),
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };
   const view = id => L.view(id, { id });

@@ -10,7 +10,6 @@ from .contracts import Message, MicrophoneDropout, TurnRequest, VoiceError
 from .dictation import capture_turn
 from .exchange import Exchange, receive_exchange
 from .telemetry import TurnTiming, online
-from .work_types import Lineage
 
 
 @dataclass
@@ -28,7 +27,7 @@ def run_call(microphone, open_recognizer, speaker, provider, state, settings, st
     """Own devices and turn order and obtain a recognizer for each utterance."""
     if not stop.is_set():
         stage("Opening microphone")
-        telemetry = work.harness.telemetry if work else None
+        telemetry = work.telemetry if work else None
         with microphone.open(), online(telemetry, "Call orchestrator", "Microphone / speech detection"):
             ready()
             _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
@@ -65,8 +64,7 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
         def speech_started():
             turn.started.set()
             if work:
-                scope = work.job.work.scope
-                telemetry.add_turn(Lineage(scope.workflow_id, scope.job_id, turn.id), turn.timing)
+                work.observe_turn(turn.id, turn.timing)
 
         def draft(text):
             turn.draft = text
@@ -128,36 +126,26 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                 incoming = microphone_worker.submit(collect, pending)
                 interrupt = pending.started if settings.interrupt else None
                 try:
-                    attempted = False
-                    try:
-                        with (work.reply(previous.id) if work else nullcontext()) as context:
-                            timing = previous.timing
-                            request = TurnRequest(
-                                text, context.refs if context else (), context.read if context else None,
-                                on_submit=(lambda at: timing.mark("send", at)) if timing else None,
-                                on_first_text=(lambda: timing.mark("first_text")) if timing else None,
-                                turn_id=previous.id,
-                            )
-                            attempted = True
-                            receive_exchange(provider, speaker, request, previous, state,
-                                             cancel, stage, publish, interrupt=interrupt, work=work,
-                                             completed=completed, telemetry=telemetry, record_reply=record_reply,
-                                             continuing=continue_after_failure, session=session)
-                            if work and getattr(provider, "delivery_claim", True) and not previous.confirmed:
-                                raise VoiceError("Delivery was interrupted. Review the conversation.")
-                    except Exception as exc:
-                        if not attempted:
-                            previous.abandon(state, session, provider)
-                            publish(Message(previous.id, "Marc", text, "Not sent"))
-                        if not cancel.is_set():
-                            if not (continue_after_failure and attempted and isinstance(exc, VoiceError)):
-                                raise
-                            if previous.confirmed:
-                                issue("Reply interrupted", "Your message was sent. The reply or its audio ended early.")
-                            elif previous.delivery == "not_sent":
-                                issue("Not sent", str(exc))
-                            else:
-                                issue("Delivery unconfirmed", f"Check {reply_label} for this turn when convenient.")
+                    timing = previous.timing
+                    request = TurnRequest(
+                        text, on_submit=(lambda at: timing.mark("send", at)) if timing else None,
+                        on_first_text=(lambda: timing.mark("first_text")) if timing else None, turn_id=previous.id,
+                    )
+                    receive_exchange(provider, speaker, request, previous, state, cancel, stage, publish,
+                                     interrupt=interrupt, work=work, completed=completed, telemetry=telemetry,
+                                     record_reply=record_reply, continuing=continue_after_failure, session=session)
+                    if work and getattr(provider, "delivery_claim", True) and not previous.confirmed:
+                        raise VoiceError("Delivery was interrupted. Review the conversation.")
+                except Exception as exc:
+                    if not cancel.is_set():
+                        if not (continue_after_failure and previous.attempted and isinstance(exc, VoiceError)):
+                            raise
+                        if previous.confirmed:
+                            issue("Reply interrupted", "Your message was sent. The reply or its audio ended early.")
+                        elif previous.delivery == "not_sent":
+                            issue("Not sent", str(exc))
+                        else:
+                            issue("Delivery unconfirmed", f"Check {reply_label} for this turn when convenient.")
                 finally:
                     pending.reply_done.set()
                 if not cancel.is_set() and not pending.started.is_set():

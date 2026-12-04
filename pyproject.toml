@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-monitor = ["PyQt6-WebEngine>=6.8,<7"]
+monitor = ["PyQt6-WebEngine>=6.8,<7", "supernotelib==0.7.3"]
 
 [project.scripts]
 voice-harness = "voice_harness.__main__:main"

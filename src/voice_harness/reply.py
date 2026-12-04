@@ -1,6 +1,7 @@
 """Join the remote reply stream with bounded sentence-ahead playback."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, closing, nullcontext
 from contextvars import copy_context
 from queue import Empty, Full, Queue
 from threading import Event
@@ -13,7 +14,8 @@ from .telemetry import online
 
 def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                   delivery=lambda _status: None, complete_text=lambda _text: None, timing=None,
-                  telemetry=None, reply_label="Kindroid", interrupt_before_confirmation=False):
+                  telemetry=None, reply_label="Kindroid", interrupt_before_confirmation=False,
+                  connect=None, playback_job=lambda _stop: nullcontext()):
     speech = Queue(maxsize=8)
     failed = Event()
     input_done = Event()
@@ -32,6 +34,11 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
 
     token = PlaybackStop()
 
+    @contextmanager
+    def default_connection(cancel):
+        with closing(open_stream(cancel)) as stream:
+            yield stream, lambda _outcome: None
+
     def reply_stage(message):
         if not token.is_set():
             stage(message)
@@ -46,9 +53,11 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
 
     def play():
         try:
-            with online(telemetry, "Speech synthesis", "Audio playback"):
+            with playback_job(token), online(telemetry, "Speech synthesis", "Audio playback"):
                 hooks = {"first_audio": lambda at: timing.mark("first_audio", at)} if timing else {}
                 speaker.speak(take_segment, token, reply_stage, **hooks)
+                if not input_done.is_set() and not token.is_set():
+                    raise VoiceError("Playback ended before the reply was complete.")
         except Exception:
             failed.set()
             raise
@@ -57,6 +66,7 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
     segments = SentenceSegments()
     last_update = 0.0
     playing = None
+    complete = False
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="reply-playback") as player:
         def enqueue(piece):
             nonlocal playing
@@ -66,9 +76,6 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                 reply_stage("Generating first reply audio" + prompt)
                 playing = player.submit(copy_context().run, play)
             while not token.is_set():
-                if playing.done():
-                    playing.result()
-                    raise VoiceError("Playback ended before the reply was complete.")
                 try:
                     speech.put(piece, timeout=0.075)
                     return
@@ -76,11 +83,10 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                     continue
 
         try:
-            stream = open_stream(ProviderStop())
-            try:
-                complete = False
+            provider_stop = ProviderStop()
+            with (connect or default_connection)(provider_stop) as (stream, settle):
                 for event in stream:
-                    if stop.is_set() or failed.is_set():
+                    if (stop.is_set() or failed.is_set()) and not isinstance(event, (DeliveryConfirmed, ReplyCompleted)):
                         break
                     if isinstance(event, DeliveryConfirmed):
                         if not confirmed.is_set():
@@ -92,9 +98,10 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                             delivery(event.delivery)
                         raise VoiceError(event.message)
                     if isinstance(event, ReplyCompleted):
+                        if not confirmed.is_set() or not reply.strip():
+                            raise VoiceError("The reply connector completed without reply text.")
+                        complete_text(reply)
                         complete = True
-                        if reply.strip():
-                            complete_text(reply)
                         break
                     if not isinstance(event, ReplyText) or not confirmed.is_set():
                         raise VoiceError("The reply connector violated its delivery protocol.")
@@ -119,10 +126,9 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                             if token.is_set():
                                 break
                             enqueue(segment)
-                if not complete and not ProviderStop().is_set():
+                if not complete and not provider_stop.is_set():
                     raise VoiceError("The connector ended without a terminal reply outcome.")
-            finally:
-                stream.close()
+                settle("completed" if complete else "cancelled")
             if speaker is not None:
                 enqueue(segments.finish())
             input_done.set()
@@ -135,7 +141,7 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
         except Exception:
             failed.set()
             if reply:
-                update(reply, "Incomplete reply")
+                update(reply, "Playback failed" if complete else "Incomplete reply")
             raise
         finally:
             input_done.set()

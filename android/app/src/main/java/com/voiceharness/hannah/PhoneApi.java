@@ -74,6 +74,20 @@ final class PhoneApi {
         return execute(request(url.build()).build(), callback);
     }
 
+    Call submission(PhoneSubmission.Pending pending, ResultHandler callback) {
+        return execute(request(submissionUrl(pending)).build(), callback);
+    }
+
+    void submit(PhoneSubmission.Pending pending, ResultHandler callback) {
+        Request post = request(submissionUrl(pending))
+                .post(RequestBody.create(payload("text", pending.text()).toString(), JSON)).build();
+        execute(post, callback);
+    }
+
+    private HttpUrl submissionUrl(PhoneSubmission.Pending pending) {
+        return session(pending.session()).addPathSegment("submissions").addPathSegment(pending.id()).build();
+    }
+
     void command(String id, String action, JSONObject data, ResultHandler callback) {
         Request post = request(session(id).addPathSegment(action).build())
                 .post(RequestBody.create(data.toString(), JSON)).build();

@@ -147,24 +147,43 @@ def launch_in_job(job, command, *, stdin, stdout, stderr, env=None, cwd=None):
         return WindowsProcess(_winapi, info, command)
 
 
-def windows_listener_pids(port):
+def _windows_tcp_rows(table_class):
     get_table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
                           wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
     get_table.restype = wintypes.DWORD
     length = wintypes.DWORD()
-    get_table(None, ctypes.byref(length), False, AF_INET, 3, 0)  # TCP_TABLE_OWNER_PID_LISTENER
+    get_table(None, ctypes.byref(length), False, AF_INET, table_class, 0)
     for _ in range(3):
         table = ctypes.create_string_buffer(length.value)
-        result = get_table(table, ctypes.byref(length), False, AF_INET, 3, 0)
+        result = get_table(table, ctypes.byref(length), False, AF_INET, table_class, 0)
         if not result:
             count = wintypes.DWORD.from_buffer(table).value
             rows = ((wintypes.DWORD * 6) * count).from_buffer(table, ctypes.sizeof(wintypes.DWORD))
-            local = int.from_bytes(inet_aton("127.0.0.1"), sys.byteorder)
-            return {row[5] for row in rows if row[1] in (0, local) and ntohs(row[2] & 0xffff) == port}
+            return tuple(tuple(row) for row in rows)
         if result != 122:  # ERROR_INSUFFICIENT_BUFFER
             break
     return None
+
+
+def windows_listener_pids(port):
+    rows = _windows_tcp_rows(3)  # TCP_TABLE_OWNER_PID_LISTENER
+    if rows is None:
+        return None
+    local = int.from_bytes(inet_aton("127.0.0.1"), sys.byteorder)
+    return {row[5] for row in rows if row[1] in (0, local) and ntohs(row[2] & 0xffff) == port}
+
+
+def windows_connection_owner(source, destination):
+    rows = _windows_tcp_rows(5)  # TCP_TABLE_OWNER_PID_ALL
+    if rows is None:
+        return None
+    source_ip = int.from_bytes(inet_aton(source[0]), sys.byteorder)
+    destination_ip = int.from_bytes(inet_aton(destination[0]), sys.byteorder)
+    owners = {pid for state, local, port, remote, remote_port, pid in rows
+              if state == 5 and (local, ntohs(port & 0xffff), remote, ntohs(remote_port & 0xffff))
+              == (source_ip, source[1], destination_ip, destination[1])}
+    return owners.pop() if len(owners) == 1 else None
 
 
 def windows_owns_listener(port, pids):

@@ -176,6 +176,18 @@ class NodeTests(unittest.TestCase):
         self.assertTrue(all(span["turn"] == self.scope.turn_id for span in data["activity"]))
         self.assertEqual(data["activity"][-1]["outcome"], "completed")
 
+    def test_job_operations_are_limited_to_the_reserving_caller(self):
+        owner, other = "100.64.10.2", "100.64.10.3"
+        receipt = self.worker.reserve({"offer": asdict(SST), "options": {"threads": 2},
+                                       "scope": asdict(self.scope)}, observer=owner)
+        ident = receipt["id"]
+        for operation, args in ((self.worker.input_limit, ()), (self.worker.inspect, ()),
+                                (self.worker.submit, ({"pcm": "AA=="},)), (self.worker.cancel, ())):
+            with self.assertRaises(KeyError):
+                operation(ident, *args, observer=other)
+        self.assertEqual(self.worker.inspect(ident, observer=owner)["state"], "reserved")
+        self.worker.cancel(ident, observer=owner)
+
     def test_deadline_and_cancellation_interrupt_a_blocked_response(self):
         from http.server import BaseHTTPRequestHandler
 

@@ -1,0 +1,7 @@
+{
+  "id": "codexManager",
+  "title": "Session Manager",
+  "category": "Codex",
+  "summary": "Find saved Codex sessions and review this machine’s isolated worktrees.",
+  "tags": ["coding", "sessions", "worktrees", "cleanup"]
+}

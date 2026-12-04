@@ -155,8 +155,9 @@ class CodexTaskWorker:
         http = HTTPConnection("127.0.0.1", PORT, timeout=timeout)
         try:
             encoded = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+            key = self.bridge.authenticate_local(http)
             http.request(method, path, encoded,
-                         {"Authorization": f"Bearer {self.bridge.local_key()}", "Content-Type": "application/json"})
+                         {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             with http.getresponse() as response:
                 payload = json.loads(response.read(FRAME_LIMIT + 1))
                 if response.status >= 400:

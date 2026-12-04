@@ -12,6 +12,8 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
+from PyQt6.QtCore import QLockFile
+
 from .contracts import VoiceError
 from .workspace_explorer import document_kind, local_file, path_parts
 
@@ -195,6 +197,19 @@ class WorkspaceDocuments:
         path = local_file(*entry)
         if self.readonly is not None and path.is_relative_to(self.readonly):
             raise VoiceError("Edit the brief or add a progress note in Tasks.")
+        # A sibling lock is shared across Monitor instances and installations.
+        key = sha256(os.path.normcase(path.name).encode("utf-8")).hexdigest()
+        lock = QLockFile(str(path.with_name(f".monitor-edit-{key}.lock")))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(500):
+            raise VoiceError("Another Monitor window is saving this file. Retry shortly.")
+        try:
+            return self._replace(entry, path, revision, text)
+        finally:
+            lock.unlock()
+
+    @staticmethod
+    def _replace(entry, path, revision, text):
         current = DocumentVersion.read(path)
         if current.text == text:
             return {"revision": current.revision}

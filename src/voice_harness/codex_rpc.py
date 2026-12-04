@@ -80,6 +80,12 @@ def codex_executable(override=None):
     raise VoiceError("Install Codex CLI or start the Codex service with an explicit Codex executable.")
 
 
+class CodexRpcError(VoiceError):
+    def __init__(self, error):
+        super().__init__(str(error.get("message", "Codex could not complete the request."))[:1200])
+        self.code = error.get("code")
+
+
 class CodexRpc:
     def __init__(self, command, cwd, event, disconnected):
         self.event, self.disconnected = event, disconnected
@@ -137,8 +143,7 @@ class CodexRpc:
             self.write({"id": ident, "method": method, "params": params}, deadline=deadline)
             reply = self._wait(pending, deadline)
             if "result" not in reply:
-                error = reply.get("error", {}).get("message", "Codex could not complete the request.")
-                raise VoiceError(str(error)[:1200])
+                raise CodexRpcError(reply.get("error", {}))
             return reply["result"]
         finally:
             with self.lock:

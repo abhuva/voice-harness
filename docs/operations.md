@@ -80,9 +80,9 @@ ship and can be added to your sidebar from there.
 | Chat | Kindroid Hannah, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
-| Codex | New Codex panel |
+| Codex | New Codex panel, Session Manager |
 | Planning | Inbox, Tasks |
-| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer |
+| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -146,12 +146,61 @@ pause in typing, and **Ctrl+S** saves immediately.
 
 If another program changes a file before autosave, Monitor pauses saving
 and keeps your edits in the panel. You can copy them before using
-**Reload from disk**. Monitor also checks for pending edits when closing an
+**Reload from disk**. Monitor windows serialize saves to the same file.
+Coordinate concurrent edits in other applications, which can still race
+the final replacement. Monitor also checks for pending edits when closing an
 editor or exiting. File contents are saved to the original files, and
 editor panels are temporary within the Monitor session.
 
 The editor supports UTF-8 files up to 1 MiB, including common text and
 source file extensions and names such as README and LICENSE.
+
+## Import a Supernote notebook
+
+Run `scripts/setup-monitor.ps1` to install the notebook renderer, then restart
+Monitor. Put your Nomad and Windows PC on the same trusted Wi-Fi. On the tablet,
+return to Files after writing so the notebook is saved, then turn on **Browse &
+Access** in the top menu.
+
+1. Open **Monitor → Supernote**. If you use a custom sidebar, add **Supernote**
+   from the Files category in **Modules** while editing the sidebar.
+2. Enter the private Wi-Fi IPv4 address or full Browse & Access URL shown on the
+   tablet. Click **Browse**.
+3. Choose a folder such as **Note/** and click **Open folder**. Select a `.note`
+   file and click **Pull note**. Leave Browse & Access available until the
+   download finishes. **Cancel** stops an active operation.
+4. Read the page in Monitor and use the page buttons to move through the
+   notebook. Expand **Recognized text** to copy handwriting the tablet already
+   recognized. Real-Time Recognition notebooks store text after recognition
+   completes. Ordinary notebooks can still be viewed as page images.
+5. To pick up edits later, browse and pull the same file again. Monitor replaces
+   the local copy after the new version renders successfully. An identical
+   revision opens the existing import. Use **Imported notebooks** to reopen
+   saved copies when the tablet is offline.
+
+Monitor can import and view notebooks with the voice host stopped. The local
+copies, page images, and recognized text are stored in the checkout's ignored
+`var/supernote/inbox.sqlite3`. On Windows, Monitor restricts access to the
+filesystem owner, administrators, and the system before using the inbox.
+The current import limit is 64 MiB per notebook.
+Ratta documents the tablet controls in [Browse & Access](https://support.supernote.com/en_US/wi-fi-transfer)
+and [Handwriting Recognition](https://support.supernote.com/en_US/Tools-Features/handwriting-recognition).
+
+### Verify Supernote imports
+
+- **Offline fixtures.** After setup, run the two commands below from the
+  checkout. The tests use a synthetic tablet listing and notebook and exercise
+  authenticated requests and the Monitor panel.
+- **Physical Nomad.** On the same Wi-Fi, create a disposable two-page Real-Time
+  Recognition notebook. Let recognition finish, then save and pull it. Check
+  both page images and recognized text. Change the second page and pull again.
+  Close Browse & Access, restart Monitor, and reopen the saved copy. Compare
+  the result with what you see on the tablet.
+
+```powershell
+.\scripts\test.ps1 -Python .\var\monitor-runtime\Scripts\python.exe -Pattern test_supernote.py
+.\scripts\test.ps1 -Python .\var\monitor-runtime\Scripts\python.exe -Pattern test_workspace.py
+```
 
 ## Hermes chat
 
@@ -210,7 +259,9 @@ Opening a local Codex panel makes Monitor check the service and run
 `.\scripts\start-codex.ps1` if needed. The service stays running after
 Monitor closes and can run while the voice harness is stopped. If startup fails, use **Refresh hosts
 and models** to retry. Monitor writes launcher output to
-`var/codex-startup.log`. The launcher looks for the native CLI on PATH and in
+`var/codex-startup.log`. After updating, restart a local Codex service from an
+earlier release so it can authenticate to Monitor.
+The launcher looks for the native CLI on PATH and in
 the current account's standard npm and Scoop Node.js installations, including
 cached npx installations of Codex. The script accepts `-Python` and `-Codex`
 for explicit executable paths. Use the same Windows account and Codex profile
@@ -264,7 +315,8 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    Machine, working directory, and detected Git branch appear above the
    conversation.
 5. Close Monitor or switch layouts while a turn is running. To reconnect,
-   select the machine and a **Saved session**, then choose **Open session**.
+   open **Codex → Session Manager**, select the machine, then choose **Open**
+   on the session.
    **Save workspace** also remembers each Codex panel's session and detail mode.
    Monitor shows up to eight recent turns and limits oversized activity details.
    Codex keeps the full conversations in its CLI profile.
@@ -292,7 +344,7 @@ If the checkout changes branches during a turn, **Stop** can still interrupt
 it. Switch back to the task branch before reopening the session or sending
 another prompt.
 
-Closing Monitor retains the work. Choose the task under **Saved session** to
+Closing Monitor retains the work. Choose the task in **Session Manager** to
 reopen it and use the displayed worktree directory to inspect its status or
 review and commit its changes. If setup is interrupted, select the saved task
 and click **Complete worktree setup**. The service retries from the original
@@ -300,6 +352,43 @@ base and preserves any checkout that needs operator review.
 
 Git gives each task its own checked-out files and staging area. Worktrees
 share Git history and retain the session's configured Codex access mode.
+
+### Manage Codex sessions and worktrees
+
+Open **Codex → Session Manager**. It starts on **This machine**. Choose a
+configured Office PC to browse and reopen sessions on that host. Favorites,
+completion, archive, deletion, and worktree maintenance are available on
+**This machine** for sessions created through its local Voice Harness service.
+With a customized sidebar, open **Session Manager** from the new Codex panel
+or add its shortcut from **Modules**.
+
+- In **Sessions**, search the name, folder, or branch. Filter by project or
+  status and sort by last activity, creation date, or name. Favorites stay
+  above the other matching sessions. **Open** focuses a matching Codex panel
+  already in the workspace or opens a new one.
+- **Mark done** records that you have finished reviewing the task. Sending a
+  turn marks it open again. Use **Archive** to move a conversation into the
+  **Archived** filter in Voice Harness, where you can open its history or
+  **Restore** it.
+- **Delete conversation** asks for confirmation before permanently deleting
+  the Codex transcript and any spawned threads. It requires a Codex App Server
+  that supports `thread/delete`. You can still review the checkout from
+  **Worktrees**. If deletion is interrupted, **Resolve deletion** retries the
+  confirmed operation.
+- In **Worktrees**, review the checkout, branch, status, last activity, and
+  estimated file size. Use **Open folder** to inspect a checkout in Windows
+  Explorer. **Refresh** checks Git again. An unmatched entry is a path under
+  the managed worktree directory with no known session record.
+- Use **Remove worktree** for one eligible checkout or **Review cleanup** to
+  preview eligible checkouts in the current filtered list. The service
+  rechecks ownership, session activity, and Git state at removal time. A
+  checkout must be clean, including untracked and ignored files, and either be
+  at its original commit or have its tip in the source checkout's current
+  `HEAD`. Git index flags that hide local changes require operator review.
+  Worktree removal retains the task branch and exposes the conversation
+  as read-only history. **Cancel remaining** lets the current removal settle
+  and skips the rest of the batch. After an interrupted removal, refresh the
+  inventory and review the displayed state before confirming again.
 
 ### Run Codex on Office PC
 
@@ -1108,6 +1197,8 @@ an approved caller's Tailscale IPv4 address to grant worker defaults editing
 for that capability. The address must also be in
 `-Client`. Approved callers can read defaults and use the models they
 are configured to route.
+Job submission, progress, results, and cancellation stay with the approved
+caller address that reserved the job.
 
 Copy the worker's ID from its local `var/node-id`. In the call host's ignored
 `var/node-peers.json`, register the ID, display name, private URL, shared key,
@@ -1341,8 +1432,9 @@ during an approved disposable conversation.
 
 Restrict access to the Serve address to the users or devices that should be able
 to open saved sessions, send a typed message, start calls, and connect playback
-receivers. The gateway trusts the login supplied by private Tailscale Serve over
-the loopback proxy. Use a user-owned device for this connection. Funnel traffic
+receivers. The gateway checks that the loopback connection came from the
+installed Windows Tailscale service before accepting its login header. Use a
+user-owned device for this connection. Funnel traffic
 and tagged devices lack the required user login. [Tailscale Serve identity](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
 
 ### Use Kindroid Hannah on Android
@@ -1361,8 +1453,11 @@ and paste the **Phone link**. Choose a saved conversation. The phone shows the
 selected model and can page back through saved messages.
 
 - Use **Send** for a typed turn and **Stop** to cancel a typed turn started from
-  the phone. A lost send response leaves the draft visible. Check the shared
-  transcript before sending it again.
+  the phone. If the response is lost, Hannah keeps the draft and checks the
+  laptop's receipt. **Send** retries the same draft with the same submission
+  ID. Use **Resolve pending send** after checking the shared conversation if
+  you need to release that draft. Receipt-based sending requires an updated
+  host alongside the updated Android app.
 - Tap **Call** from the visible app and grant microphone access. Allow
   notifications to use **End call** from the notification. Speak at least three
   recognized words to begin a hands-free turn, then pause to send. Call audio
@@ -1601,7 +1696,10 @@ call’s login and replay key.
 Run `.\scripts\test.ps1 -Pattern test_application.py` to exercise desktop
 and phone calls through the shared controller without creating a window. The
 fixture checks the shared slot, the selected receiver's disconnect, delivery
-recovery, and explicit scoring inputs.
+recovery, paged operator queries, and explicit scoring inputs.
+Session fixtures cover handset receipt retries across restarts and recovery
+between provider confirmation and delivery-claim cleanup. The harness contract
+fixture checks that reply playback can fail after the connector completes.
 
 Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
@@ -1612,7 +1710,7 @@ layouts while the host stays active. Explorer fixtures check the local root
 boundary, folder navigation, background discovery, paging, pane arrangement,
 exact-name file creation, and the file-open handoff. Editor fixtures check
 Markdown and plain-text editing, autosave, conflicts with external changes,
-and saving on close.
+concurrent Monitor saves, and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
 Sidebar fixtures cover older saved layouts, repeated shortcuts, catalog search,

@@ -22,6 +22,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Find the workspace panels and their controls](operations.md#desktop-window).
 - [Browse folders and files in Monitor](operations.md#file-explorer).
 - [Capture ideas and manage tasks in Monitor](operations.md#task-planning).
+- [Pull and read Supernote notebooks in Monitor](operations.md#import-a-supernote-notebook).
 - [Save workspaces, navigate the map, and customize themes](operations.md#named-workspaces).
 - [Connect and monitor Hermes chat](operations.md#hermes-chat).
 - [Run Codex sessions on this machine or Office PC](operations.md#codex-sessions).

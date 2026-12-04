@@ -55,4 +55,8 @@ reviewed: 2026-12-02
 | [ADR-046 Keep Hannah calls in an Android foreground service](046-android-call-service.md) | Accepted |
 | [ADR-047 Share Android reply playback between calls and replay](047-android-reply-playout.md) | Accepted |
 | [ADR-048 Give sidebar shortcuts independent identities](048-sidebar-shortcut-identity.md) | Accepted |
-| [ADR-049 Capture work in Markdown and track execution in the harness](049-markdown-inbox-and-task-orchestration.md) | Accepted |
+| [ADR-049 Verify local services and worker job owners](049-authenticated-local-services.md) | Accepted |
+| [ADR-050 Preserve provider confirmation and phone submission receipts](050-durable-session-receipts.md) | Accepted |
+| [ADR-051 Manage local Codex worktree retirement explicitly](051-codex-worktree-retirement.md) | Accepted |
+| [ADR-052 Import Supernote notebooks into Monitor](052-supernote-import.md) | Accepted |
+| [ADR-053 Capture work in Markdown and track execution in the harness](053-markdown-inbox-and-task-orchestration.md) | Accepted |

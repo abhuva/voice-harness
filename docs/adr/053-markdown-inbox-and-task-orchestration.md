@@ -5,7 +5,7 @@ status: accepted
 reviewed: 2026-12-04
 ---
 
-# ADR-049 Capture work in Markdown and track execution in the harness
+# ADR-053 Capture work in Markdown and track execution in the harness
 
 ## Context
 
@@ -53,5 +53,6 @@ deadline, the next start can reconcile the durable receipt. A saved task
 document can be regenerated from SQLite if a publication was interrupted.
 
 Related [ADR-004](004-scoped-work.md), [ADR-019](019-office-pi-review.md),
-[ADR-040](040-workspace-text-editors.md), and [ADR-042](042-codex-task-worktrees.md).
+[ADR-040](040-workspace-text-editors.md), [ADR-042](042-codex-task-worktrees.md),
+and [ADR-049](049-authenticated-local-services.md).
 See [Task planning](../operations.md#task-planning) for setup and verification.

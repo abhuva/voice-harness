@@ -20,6 +20,7 @@ VOICE_COMMANDS = frozenset({
     "read_worker_sst", "save_worker_sst", "read_worker_tts", "save_worker_tts",
 })
 OPERATOR_COMMANDS = frozenset({
+    "operator_catalog",
     "session_page", "session_select", "session_configure", "session_send", "session_play", "session_call",
     "session_stop", "acknowledge_delivery", "save_model_profile", "save_prompt_profile",
     "tune_playback", "save_playback", "completion_settings", "completion_start", "completion_stop", "completion_clear",

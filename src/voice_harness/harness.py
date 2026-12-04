@@ -410,11 +410,29 @@ class Harness:
     def call_work(self, job, *, use_context=False, cloud=True):
         return CallWork(self, job, use_context, cloud)
 
+    def call_activity(self, job, phase, active):
+        with self._lock:
+            profiler = self._profilers.get(job.id)
+            if self._active is job:
+                if active:
+                    self._call_phases.add(phase)
+                    self._yield_background(accelerator_only=True)
+                else:
+                    self._call_phases.discard(phase)
+        if profiler is not None:
+            profiler.set_activity(phase, active)
 
-@dataclass(frozen=True)
+    def require_active_call(self, job):
+        with self._lock:
+            if job is not self._active or not self._admitted or job.stop.is_set():
+                raise VoiceError("Call stopped before reply submission.")
+
+
+@dataclass
 class ReplyContext:
     refs: tuple[ArtifactRef, ...]
     read: Callable[[ArtifactRef], bytes]
+    outcome: str | None = None
 
 
 class CallWork:
@@ -425,43 +443,52 @@ class CallWork:
         self.cloud = cloud
 
     def activity(self, phase, active):
-        harness = self.harness
-        with harness._lock:
-            profiler = harness._profilers.get(self.job.id)
-            if harness._active is self.job:
-                if active:
-                    harness._call_phases.add(phase)
-                    harness._yield_background(accelerator_only=True)
-                else:
-                    harness._call_phases.discard(phase)
-        if profiler is not None:
-            profiler.set_activity(phase, active)
+        self.harness.call_activity(self.job, phase, active)
+
+    @property
+    def telemetry(self):
+        return self.harness.telemetry
+
+    def observe_turn(self, turn_id, timing):
+        scope = self.job.work.scope
+        self.telemetry.add_turn(Lineage(scope.workflow_id, scope.job_id, turn_id), timing)
 
     @contextmanager
     def reply(self, turn_id):
-        owner = "reply-connector"
         harness = self.harness
-        with harness._lock:
-            if self.job is not harness._active or not harness._admitted or self.job.stop.is_set():
-                raise VoiceError("Call stopped before reply submission.")
+        harness.require_active_call(self.job)
         workflow_id = self.job.work.scope.workflow_id
         harness.events.publish(Event("turn.ready", Lineage(workflow_id, self.job.id, turn_id)))
         refs = harness.queue.context(workflow_id, turn_id) if self.use_context and not self.cloud else ()
         request = WorkRequest("reply.generate", grants=tuple(DataGrant(ref) for ref in refs), cloud=self.cloud)
+        with self._turn_job(request, turn_id, "reply", "reply-connector", refs=refs) as context:
+            yield context
+
+    @contextmanager
+    def playback(self, turn_id, stop):
+        request = WorkRequest("reply.playback")
+        with self._turn_job(request, turn_id, "playback", "reply-playback", stop=stop):
+            yield
+
+    @contextmanager
+    def _turn_job(self, request, turn_id, phase, owner, *, stop=None, refs=()):
+        harness = self.harness
+        workflow_id = self.job.work.scope.workflow_id
         job = harness.queue.enqueue(request, workflow_id=workflow_id, turn_id=turn_id, foreground=True)
         harness.events.publish(Event("job.queued", job.scope))
         if not harness.queue.claim(job, owner, ResourceProfile(
                 resident_bytes=0, extra_bytes=0, basis="Covered by the parent call reservation")):
-            raise VoiceError("Could not claim the reply job.")
+            raise VoiceError("Could not claim the turn job.")
         harness.events.publish(Event("job.claimed", job.scope))
         terminal = "failed"
-        self.activity("reply", True)
+        result = ReplyContext(refs, harness.catalog.access(job).read)
+        self.activity(phase, True)
         try:
             with harness.telemetry.observe(job.scope):
-                yield ReplyContext(refs, harness.catalog.access(job).read)
-            terminal = "cancelled" if self.job.stop.is_set() else "completed"
+                yield result
+            terminal = result.outcome or ("cancelled" if (stop or self.job.stop).is_set() else "completed")
         finally:
-            self.activity("reply", False)
+            self.activity(phase, False)
             harness.queue.finish(job, owner, terminal)
             harness.events.publish(Event("job." + terminal, job.scope))
 

@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from secrets import token_urlsafe
-from sqlite3 import Error as StateError
+import sqlite3
 import sys
 from threading import Lock, Thread
 from time import monotonic
@@ -17,6 +17,7 @@ from .codex_bridge import CodexBridge
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
+from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
 from .workspace_documents import DocumentChanged, DocumentVersion, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
@@ -35,12 +36,15 @@ ASSETS = {
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/codex_panel.js": ("codex_panel.js", "text/javascript"),
     "/codex.css": ("codex.css", "text/css"),
+    "/codex_manager.js": ("codex_manager.js", "text/javascript"),
     "/file_explorer.js": ("file_explorer.js", "text/javascript"),
     "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
     "/tasks.js": ("tasks.js", "text/javascript"),
     "/tasks.css": ("tasks.css", "text/css"),
+    "/supernote.js": ("supernote.js", "text/javascript"),
+    "/supernote.css": ("supernote.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_navigation.js": ("workspace_navigation.js", "text/javascript"),
     "/navigation_panels.js": ("navigation_panels.js", "text/javascript"),
@@ -120,11 +124,13 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
+        self.supernote = SupernoteImport(root / "var" / "supernote" / "inbox.sqlite3")
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
 
     def server_close(self):
+        self.supernote.close()
         self.explorer.close()
         super().server_close()
 
@@ -208,6 +214,20 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
             return self.server.codex.relay(self)
+        if self.path == "/api/supernote" or self.path.startswith("/api/supernote/page/"):
+            if not self.authorized():
+                return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+            try:
+                if self.path == "/api/supernote":
+                    return self.json(200, self.server.supernote.current())
+                note, revision, index = self.path.removeprefix("/api/supernote/page/").split("/")
+                return self.json(200, self.server.supernote.page(note, revision, int(index)))
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except ValueError:
+                return self.json(400, {"error": "Invalid Supernote page request."})
+            except (OSError, sqlite3.Error):
+                return self.json(500, {"error": "Could not read the local Supernote inbox."})
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
                              "/api/module-catalog", "/api/tasks"):
@@ -218,7 +238,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             try:
                 self.server.tasks.prepare()
                 return self.json(200, self.server.tasks.snapshot(summary=True))
-            except (OSError, StateError, VoiceError):
+            except (OSError, sqlite3.Error, VoiceError):
                 return self.json(503, {"error": "The task store is unavailable. Try again shortly."})
         if self.path == "/api/module-catalog":
             try:
@@ -272,7 +292,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/tasks")
+                                      "/api/tasks", "/api/supernote")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -303,6 +323,11 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.explorer.change(data))
             if self.path == "/api/tasks":
                 return self.task_command(data)
+            if self.path == "/api/supernote":
+                try:
+                    return self.json(200, self.server.supernote.change(data))
+                except (OSError, sqlite3.Error):
+                    return self.json(500, {"error": "Could not update the local Supernote inbox."})
             if self.path == "/api/editor":
                 if isinstance(data, dict) and data.get("action") == "follow-codex":
                     root = self.server.codex.local_session_root(data.get("session"))
@@ -329,7 +354,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(409, {"error": str(exc)})
         except (ValueError, RecursionError):
             return self.json(400, {"error": "Invalid workspace request."})
-        except (OSError, StateError):
+        except (OSError, sqlite3.Error):
             return self.json(500, {"error": "Could not read or save workspace settings."})
 
     def task_command(self, data):
@@ -352,7 +377,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             result = store.change(data)
         try:
             publish_documents(store)
-        except (OSError, StateError, VoiceError):
+        except (OSError, sqlite3.Error, VoiceError):
             result["warning"] = "Work was saved. Markdown documents will refresh when opened."
         return self.json(200, result)
 
@@ -392,7 +417,8 @@ def main():
     app.setApplicationDisplayName("Voice Harness Monitor")
     with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
-                                 choose_prompt=server.select_prompt_file, explorer=server.explorer)
+                                 choose_prompt=server.select_prompt_file, explorer=server.explorer,
+                                 codex_directory=server.codex.local_worktree_root)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:
