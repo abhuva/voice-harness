@@ -40,11 +40,12 @@ class OperatorService:
         if results.rows is not None:
             self.scores = [asdict(row) for row in results.rows]
             self.decision_tick = results.tick
+        page, _ = session_page(app, current.id)
         return {
             "sessions": [{"id": row.id, "title": row.title} for row in app.sessions.list(limit=-1)],
             "session": {"id": current.id, "title": current.title, "label": current.config.label,
                         "provider": current.config.model.provider, "model_id": current.config.model_id,
-                        "prompt_id": current.config.prompt_id, "page": session_page(app, current.id),
+                        "prompt_id": current.config.prompt_id, "page": page,
                         "operation": app.operation_status, "controls": asdict(controls),
                         "startup_error": app.startup_error,
                         "mic": app.mic_levels, "speaker": app.speaker_levels},
@@ -75,7 +76,8 @@ class OperatorService:
             return self.hermes.page(argument)
         match command:
             case "session_page":
-                return {"page": session_page(app, argument["id"], argument.get("before"))}
+                page, _ = session_page(app, argument["id"], argument.get("before"))
+                return {"page": page}
             case "session_select":
                 app.select_session(argument)
             case "session_configure":

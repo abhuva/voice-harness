@@ -363,25 +363,29 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
     async def test_mobile_replays_scoped_original_audio_over_receive_only_webrtc(self):
         self.gateway.origin = TAILNET_ORIGIN
         ident = uuid4().hex
-        reply_id = uuid4().hex
+        reply_ids = {ident: uuid4().hex, None: uuid4().hex}
+        reply_id = reply_ids[None]
         self.gateway.sessions = lambda: [{"id": ident, "title": "Fixture"}]
         clip = (tone(OUTPUT_RATE, 35) * 32767).astype("<i2").tobytes()
         application = SimpleNamespace(sessions=SimpleNamespace(
             latest_reply_id=lambda selected: reply_id if selected == ident else None))
         self.gateway.chat = PhoneChat(application, self.gateway.authorize, self.gateway.saved_replies)
 
-        def capture_fixture(phone, *, session_id):
-            self.assertEqual(session_id, ident)
-            phone.save_replay(reply_id, clip)
+        def capture_fixture(phone, *, session_id=None):
+            phone.bind_call(Event(), session_id=ident)
+            phone.save_replay(reply_ids[session_id], clip)
             phone.finish("Fixture call ended.")
 
         self.gateway.start_call = capture_fixture
-        call = await self.connect("ptt", session=ident)
-        async with asyncio.timeout(4):
-            while (await call.receive_json())["type"] != "ended":
-                pass
-        await call.close()
-        self.assertEqual(self.gateway.saved_replies.get((IDENTITY["Tailscale-User-Login"], ident, reply_id)), clip)
+        for selected, saved_reply in reply_ids.items():
+            with self.subTest(session=selected):
+                call = await self.connect("ptt", session=selected)
+                async with asyncio.timeout(4):
+                    while (await call.receive_json())["type"] != "ended":
+                        pass
+                await call.close()
+                key = (IDENTITY["Tailscale-User-Login"], ident, saved_reply)
+                self.assertEqual(self.gateway.saved_replies.get(key), clip)
 
         client = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.addAsyncCleanup(client.close)

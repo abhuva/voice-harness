@@ -69,6 +69,7 @@ class PhoneAudio:
         self.finished = Event()
         self.listening = Event()
         self.call_stop = None
+        self.session_id = None
         self.replay_key = token_urlsafe(32)
         self.reply_id = None
         self.replays = {}
@@ -95,14 +96,15 @@ class PhoneAudio:
             self.replays[ident] = clip
             self.replay_bytes += len(clip)
             self.event("replay_available", id=ident)
-        if self.retain_reply is not None:
-            self.retain_reply(ident, clip)
+        if self.retain_reply is not None and self.session_id is not None:
+            self.retain_reply(self.session_id, ident, clip)
 
     def replay(self, ident):
         with self.replay_lock:
             return self.replays.get(ident)
 
-    def bind_call(self, stop):
+    def bind_call(self, stop, *, session_id=None):
+        self.session_id = session_id
         self.call_stop = stop
         if self.closed.is_set():
             stop.set()

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from voice_harness.application import Application
 from voice_harness.contracts import DeliveryConfirmed, Message, ReplyCompleted, ReplyText
 from voice_harness.harness import Harness
-from voice_harness.phone_audio import PhoneAudio, PushToTalk
+from voice_harness.phone_audio import OUTPUT_BYTES, PhoneAudio, PushToTalk
 from voice_harness.presets import OutputSettings
 from voice_harness.receiver import PlaybackReceiver
 from voice_harness.settings import Settings
@@ -50,7 +50,21 @@ class ApplicationTests(unittest.TestCase):
         self.assertIsNone(app.phone_session_view(session.id)["reply_id"])
         app.sessions.begin(session, "fixture-turn", "Fixture prompt", "typed")
         app.sessions.settle("fixture-turn", "complete", Message("fixture-reply", "Hannah", "Fixture reply"))
-        self.assertEqual(app.phone_session_view(session.id)["reply_id"], "fixture-reply")
+        app.sessions.begin(session, "next-turn", "Next fixture prompt", "typed")
+        next_reply = Message("next-reply", "Hannah", "Next fixture reply")
+        latest = app.sessions._latest_reply
+
+        def finish_between_reads(*args):
+            app.sessions.settle("next-turn", "complete", next_reply)
+            return latest(*args)
+
+        with patch.object(app.sessions, "_latest_reply", side_effect=finish_between_reads):
+            view = app.phone_session_view(session.id)
+        self.assertEqual(view["reply_id"], "fixture-reply")
+        self.assertNotIn(next_reply.id, [row["id"] for row in view["page"]["messages"]])
+        latest_view = app.phone_session_view(session.id)
+        self.assertEqual(latest_view["reply_id"], next_reply.id)
+        self.assertEqual(latest_view["page"]["messages"][-1]["id"], next_reply.id)
 
     def test_desktop_and_phone_run_headless_with_one_slot_and_matching_disconnect(self):
         app = self.application
@@ -94,7 +108,8 @@ class ApplicationTests(unittest.TestCase):
 
         app.decisions.configure(replace(app.decisions.settings, enabled=True))
         provider = SimpleNamespace(label="Fixture", send=reply)
-        phone = PhoneAudio("ptt")
+        retain_reply = Mock()
+        phone = PhoneAudio("ptt", retain_reply=retain_reply)
         with (patch("voice_harness.call.capture_turn", side_effect=capture),
               patch("voice_harness.call_runtime.SpeechInput", return_value=desktop),
               patch("voice_harness.session_runtime.KindroidClient", return_value=provider),
@@ -117,6 +132,9 @@ class ApplicationTests(unittest.TestCase):
             ready.clear()
             self.assertTrue(app.start_call(phone))
             self.assertTrue(ready.wait(2), self.events)
+            clip = bytes(OUTPUT_BYTES)
+            phone.save_replay("fixture-reply", clip)
+            retain_reply.assert_called_once_with(app.sessions.get().id, "fixture-reply", clip)
             self.assertFalse(app.start_call())
             app.stop(refused)
             self.assertTrue(app.controls().can_stop)

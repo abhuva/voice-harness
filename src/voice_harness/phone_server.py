@@ -173,9 +173,9 @@ class PhoneGateway:
                 if volume is None:
                     volume = 100
             retain = None
-            if session_id is not None and not playing:
-                def retain(ident, data):
-                    self.saved_replies.save((login, session_id, ident), data)
+            if not playing:
+                def retain(call_session, ident, data):
+                    self.saved_replies.save((login, call_session, ident), data)
             audio = PhoneAudio(mode, client_address(request), retain_reply=retain)
             self.active, self.active_login = audio, login
             if mode == "rtc":

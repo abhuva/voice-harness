@@ -247,8 +247,9 @@ class Application:
             session = self.sessions.get(ident)
             controls = self.controls(phone=True)
             operation = self.operation_status if self.operation_session == session.id else {}
+            page, reply_id = session_page(self, session.id, before)
             return {
-                "page": session_page(self, session.id, before),
+                "page": page,
                 "label": session.config.label,
                 "busy": controls.busy,
                 "can_call": controls.can_call,
@@ -257,7 +258,7 @@ class Application:
                 "delivery_review": controls.delivery_review,
                 "error": controls.error,
                 "job": operation.get("id"),
-                "reply_id": self.sessions.latest_reply_id(session.id),
+                "reply_id": reply_id,
                 "stage": operation.get("stage", ""),
             }
 
@@ -545,7 +546,7 @@ class Application:
         if receiver is not None:
             receiver.bind_call(job.stop)
         if phone is not None:
-            phone.bind_call(job.stop)
+            phone.bind_call(job.stop, session_id=session_id)
             phone.say(stage)
         self._publish("started", job, stage)
         try:

@@ -9,7 +9,7 @@ def session_page(app, ident=None, before=None):
     current = app.sessions.get(ident)
     limit = 50
     while True:
-        rows, previous = app.sessions.transcript(current.id, limit=limit, before=before)
+        rows, previous, reply_id, has_reply = app.sessions.transcript_page(current.id, limit=limit, before=before)
         if sum(len(row.body.encode()) for row in rows) <= 1024 * 1024 or limit == 1:
             break
         limit = max(1, limit // 2)
@@ -29,4 +29,4 @@ def session_page(app, ident=None, before=None):
                     messages.append(row)
                 else:
                     messages[index] = row
-    return {"id": current.id, "messages": messages, "before": previous, "has_reply": bool(app.sessions.latest_reply(current.id))}
+    return {"id": current.id, "messages": messages, "before": previous, "has_reply": has_reply}, reply_id

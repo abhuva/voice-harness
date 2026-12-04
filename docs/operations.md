@@ -1288,8 +1288,10 @@ selected model and can page back through saved messages.
   phone speaker** for loudspeaker playback, or let Android select the device.
   Hannah remembers both settings and applies changes during playback.
 - End the call to type or tap **Play last reply**. Android 1.2 and newer can
-  replay the original audio from a recent handset reply using the same output
-  as the call. The host keeps recent clips in memory by login and conversation.
+  replay original audio sent to a handset during a recent call, including a
+  browser call using **Laptop’s selected session**, when both clients use the
+  same Tailscale login. The host keeps recent clips in memory by login and
+  conversation. Android uses the same output for calls and replay.
   The button is available when the last reply has a saved clip. A host restart
   clears the audio cache.
 - If the network drops or Android takes audio focus away, open the saved
