@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 
 from voice_harness.call import run_call
-from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText
+from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
 from voice_harness.dictation import capture_turn
 from voice_harness.echo import FRAME_SAMPLES, FRAME_SECONDS
 from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
@@ -30,6 +30,7 @@ if PHONE_MODULES:
     from aiortc.sdp import SessionDescription
 
     from voice_harness.phone_rtc import ReplyTrack, local_ipv4
+    from voice_harness.phone_chat import PhoneChat
     from voice_harness.phone_server import PhoneGateway, authenticated_login
 
 
@@ -267,6 +268,106 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             while (await call.receive_json())["type"] != "ended":
                 pass
         self.assertEqual(selected, [ident])
+
+    async def test_mobile_chat_scopes_paging_send_and_stop_to_the_private_gateway(self):
+        ident, other = uuid4().hex, uuid4().hex
+        job = uuid4().hex
+        sent = []
+        stopped = []
+        pages = []
+        row = {"id": ident, "title": "Synthetic conversation"}
+
+        def view(session, before):
+            pages.append((session, before))
+            return {"page": {"id": session, "messages": [], "before": None},
+                    "busy": bool(sent and not stopped), "job": job, "stage": "Waiting for fixture"}
+
+        def send(session, text):
+            if sent and not stopped:
+                raise VoiceError("Laptop is busy.")
+            sent.append((session, text))
+            return job
+
+        def stop(*, expected_job):
+            stopped.append(expected_job)
+            return True
+
+        application = SimpleNamespace(phone_sessions=lambda: [row], phone_session_view=view,
+                                      send_session_text=send, stop=stop)
+        gateway = PhoneGateway(TAILNET_ORIGIN, None, self.run_fixture, stop,
+                               sessions=application.phone_sessions, application=application)
+        server = TestServer(gateway.app())
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        headers = {"Origin": TAILNET_ORIGIN, **IDENTITY}
+        urls = {key: server.make_url(path) for key, path in {
+            "sessions": "/mobile/v1/sessions", "view": f"/mobile/v1/session/{ident}",
+            "send": f"/mobile/v1/session/{ident}/send", "stop": f"/mobile/v1/session/{ident}/stop",
+            "wrong_stop": f"/mobile/v1/session/{other}/stop",
+        }.items()}
+
+        async with self.client.get(urls["sessions"], headers=headers) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(await response.json(), {"items": [row]})
+        for denied in (IDENTITY, {"Origin": TAILNET_ORIGIN}, {**headers, "Origin": "https://other.invalid"}):
+            async with self.client.post(urls["send"], headers=denied, json={"text": "No authority"}) as response:
+                self.assertEqual(response.status, 403)
+        for cursor in ("-1", "abc", str(2**63)):
+            async with self.client.get(urls["view"], headers=headers, params={"before": cursor}) as response:
+                self.assertEqual(response.status, 400)
+        async with self.client.get(urls["view"], headers=headers, params={"before": "5"}) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIsNone((await response.json())["stop_job"])
+        self.assertEqual(pages, [(ident, 5)])
+        async with self.client.post(urls["send"], headers=headers, json={"text": "\udc00"}) as response:
+            self.assertEqual(response.status, 400)
+        async with self.client.post(urls["send"], headers=headers, json={"text": "Fixture <b>text</b>"}) as response:
+            self.assertEqual(response.status, 202)
+            self.assertEqual(await response.json(), {"job": job})
+        async with self.client.post(urls["send"], headers=headers, json={"text": "Duplicate"}) as response:
+            self.assertEqual(response.status, 409)
+        self.assertEqual(sent, [(ident, "Fixture <b>text</b>")])
+
+        other_login = {**headers, "Tailscale-User-Login": "other@example.invalid"}
+        async with self.client.get(urls["view"], headers=other_login) as response:
+            self.assertIsNone((await response.json())["stop_job"])
+        async with self.client.get(urls["view"], headers=headers) as response:
+            self.assertEqual((await response.json())["stop_job"], job)
+        for url, scope, token in ((urls["wrong_stop"], headers, job), (urls["stop"], other_login, job),
+                                  (urls["stop"], headers, uuid4().hex)):
+            async with self.client.post(url, headers=scope, json={"job": token}) as response:
+                self.assertEqual(response.status, 404)
+        self.assertEqual(stopped, [])
+        async with self.client.post(urls["stop"], headers=headers, json={"job": job}) as response:
+            self.assertEqual(response.status, 202)
+        self.assertEqual(stopped, [job])
+
+    async def test_mobile_last_reply_streams_pcm_without_opening_a_call(self):
+        self.gateway.origin = TAILNET_ORIGIN
+        ident = uuid4().hex
+        self.gateway.sessions = lambda: [{"id": ident, "title": "Fixture"}]
+        frame = bytes([1, 2]) * 480
+        started = []
+
+        def play(session, *, phone):
+            started.append((session, phone))
+            phone.say("Playing fixture reply")
+            phone.output.put_nowait(frame)
+
+        self.gateway.chat = PhoneChat(SimpleNamespace(play_session_reply=play), self.gateway.authorize)
+        async with self.client.ws_connect(self.server.make_url("/session"), origin=TAILNET_ORIGIN,
+                                          headers=IDENTITY) as socket:
+            await socket.send_json({"type": "play_reply", "session": ident})
+            state = await self.until(socket, "status")
+            self.assertEqual(state["text"], "Playing fixture reply")
+            packet = await socket.receive(timeout=3)
+            self.assertEqual((packet.type, packet.data), (WSMsgType.BINARY, frame))
+            self.assertEqual(started[0][0], ident)
+            self.assertIsNone(self.gateway.active)
+            self.assertEqual(self.calls, [])
+            await socket.send_json({"type": "hangup"})
+            await socket.receive(timeout=3)
+            self.assertTrue(started[0][1].closed.is_set())
 
     async def test_push_to_talk_sends_on_release_and_streams_reply(self):
         self.gateway.origin = TAILNET_ORIGIN

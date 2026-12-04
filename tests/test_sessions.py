@@ -125,8 +125,13 @@ class SessionWorkflowTests(unittest.TestCase):
         with (patch.object(self.app.placement, "choose", return_value=local),
               patch.object(self.app.completion, "resources", return_value=(0, 0)),
               patch.object(self.app.completion, "generate", side_effect=generate)):
-            self.app.send_session_text(session.id, "Typed first")
+            job = self.app.send_session_text(session.id, "Typed first")
             self.assertTrue(self.finished.wait(3), self.events)
+        view = self.app.phone_session_view(session.id)
+        self.assertEqual(view["job"], job)
+        self.assertFalse(view["busy"])
+        self.assertTrue(view["page"]["has_reply"])
+        self.assertEqual([row["body"] for row in view["page"]["messages"]], ["Typed first", "Synthetic answer 1"])
         self.assertEqual(self.app.sessions.history(session.id), (("Typed first", "Synthetic answer 1"),))
         self.close_app(self.app)
         self.finished.clear()
@@ -189,6 +194,10 @@ class SessionWorkflowTests(unittest.TestCase):
             self.assertEqual(factory.call_args.args, ("synthetic-key", "synthetic-id"))
         self.assertIsNotNone(self.app.harness.state.pending_delivery())
         self.assertIn("Delivery unconfirmed", self.app.sessions.transcript(session.id)[0][0].status)
+        view = self.app.phone_session_view(session.id)
+        self.assertTrue(view["can_call"])
+        self.assertFalse(view["can_send"])
+        self.assertIn("unresolved", view["delivery_review"])
         with self.assertRaisesRegex(VoiceError, "unresolved delivery"):
             self.app.send_session_text(session.id, "Second send")
         self.app.acknowledge_delivery()

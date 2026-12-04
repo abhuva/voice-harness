@@ -11,6 +11,7 @@ from .node_protocol import ModelChoice, Offer
 from .presets import OutputSettings
 from .session_profiles import ModelProfile
 from .session_store import PromptProfile
+from .session_paging import session_page
 
 
 HERMES_COMMANDS = {
@@ -18,35 +19,6 @@ HERMES_COMMANDS = {
     "hermes_check": ("check", False), "hermes_ack": ("acknowledge_run", False),
     "hermes_save": ("save", True), "hermes_test": ("test", False),
 }
-
-
-def session_page(app, ident=None, before=None):
-    if before is not None and (type(before) is not int or before < 1):
-        raise ValueError
-    current = app.sessions.get(ident)
-    limit = 50
-    while True:
-        rows, previous = app.sessions.transcript(current.id, limit=limit, before=before)
-        if sum(len(row.body.encode()) for row in rows) <= 1024 * 1024 or limit == 1:
-            break
-        limit = max(1, limit // 2)
-    messages = [asdict(row) for row in rows]
-    if limit == 1:
-        for row in messages:
-            if len(row["body"]) > 250_000:
-                row["body"] = row["body"][-250_000:]
-                row["status"] = (row["status"] + " · Showing the last 250,000 characters").strip(" ·")
-    if before is None and app.controls().busy:
-        indices = {row["id"]: index for index, row in enumerate(messages)}
-        for ident, message in app.session_live.copy().values():
-            if ident == current.id:
-                row = asdict(message)
-                index = indices.get(message.id)
-                if index is None:
-                    messages.append(row)
-                else:
-                    messages[index] = row
-    return {"id": current.id, "messages": messages, "before": previous, "has_reply": bool(app.sessions.latest_reply(current.id))}
 
 
 class OperatorService:

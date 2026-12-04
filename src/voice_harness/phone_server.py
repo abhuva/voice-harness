@@ -7,7 +7,7 @@ from ipaddress import ip_address
 import json
 from pathlib import Path
 from queue import Empty
-import re
+from sqlite3 import Error as StateError
 import struct
 from threading import Lock, Thread
 
@@ -15,6 +15,7 @@ from aiohttp import WSMsgType, web
 
 from .contracts import VoiceError
 from .phone_audio import OUTPUT_RATE, PhoneAudio
+from .phone_chat import PhoneChat, session_id as valid_session_id
 from .phone_rtc import PhonePeer
 from .receiver import PlaybackReceiver, receiver_id
 
@@ -61,11 +62,12 @@ def authenticated_login(request, origin):
 
 
 class PhoneGateway:
-    def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None):
+    def __init__(self, origin, ice_address, start_call, stop_call, *, sessions=None, application=None):
         self.origin = origin
         self.ice_address = ice_address
         self.start_call, self.stop_call = start_call, stop_call
         self.sessions = sessions
+        self.chat = PhoneChat(application, self.authorize) if application is not None else None
         self.active = None
         self.active_login = None
         self.sockets = set()
@@ -86,6 +88,8 @@ class PhoneGateway:
             app.router.add_get(path, self.asset)
         app.router.add_get("/session", self.handle)
         app.router.add_get("/replay/{id}", self.replay)
+        if self.chat is not None:
+            self.chat.register(app.router)
         app.on_shutdown.append(self.shutdown)
         return app
 
@@ -118,10 +122,13 @@ class PhoneGateway:
                              16, 1, 1, OUTPUT_RATE, OUTPUT_RATE * 2, 2, 16, b"data", len(clip))
         return web.Response(body=header + clip, content_type="audio/wav", headers={"Cache-Control": "no-store"})
 
-    async def handle(self, request):
+    def authorize(self, request):
         if request.headers.get("Origin") != self.origin:
             raise web.HTTPForbidden()
-        login = authenticated_login(request, self.origin)
+        return authenticated_login(request, self.origin)
+
+    async def handle(self, request):
+        login = self.authorize(request)
         if len(self.sockets) >= MAX_SOCKETS:
             raise web.HTTPServiceUnavailable()
         socket = web.WebSocketResponse(heartbeat=12, max_msg_size=64 * 1024, compress=False)
@@ -137,19 +144,20 @@ class PhoneGateway:
             if connect.get("type") == "sessions" and self.sessions is not None:
                 await socket.send_json({"type": "sessions", "items": self.sessions()})
                 return socket
-            if connect.get("type") != "call":
+            playing = connect.get("type") == "play_reply" and self.chat is not None
+            if not playing and connect.get("type") != "call":
                 return socket
             session_id = connect.get("session")
-            if session_id is not None and (self.sessions is None or not isinstance(session_id, str)
-                                           or not re.fullmatch("[a-f0-9]{32}", session_id)):
+            if (session_id is not None or playing) and (self.sessions is None or not valid_session_id(session_id)):
                 raise VoiceError("Choose one of the laptop’s saved sessions.")
-            mode = connect.get("mode")
-            if mode not in ("ptt", "rtc"):
+            mode = "playback" if playing else connect.get("mode")
+            if not playing and mode not in ("ptt", "rtc"):
                 raise VoiceError("Choose push-to-talk or WebRTC.")
-            if self.active is not None:
-                raise VoiceError("Another phone call is already active.")
-            self.active = audio = PhoneAudio(mode, client_address(request))
-            self.active_login = login
+            audio = PhoneAudio(mode, client_address(request))
+            if not playing:
+                if self.active is not None:
+                    raise VoiceError("Another phone call is already active.")
+                self.active, self.active_login = audio, login
             if mode == "rtc":
                 offer = connect.get("offer")
                 if not isinstance(offer, str):
@@ -160,8 +168,10 @@ class PhoneGateway:
                 await asyncio.wait_for(peer.connected.wait(), timeout=12)
                 if audio.closed.is_set() or socket.closed:
                     raise VoiceError("The WebRTC audio connection closed.")
-            updates = asyncio.create_task(self.send_updates(socket, audio, stream_pcm=mode == "ptt"))
-            if session_id is None:
+            updates = asyncio.create_task(self.send_updates(socket, audio, stream_pcm=mode != "rtc"))
+            if playing:
+                self.chat.application.play_session_reply(session_id, phone=audio)
+            elif session_id is None:
                 self.start_call(audio)
             else:
                 self.start_call(audio, session_id=session_id)
@@ -187,6 +197,9 @@ class PhoneGateway:
         except VoiceError as exc:
             if not socket.closed:
                 await socket.send_json({"type": "ended", "text": str(exc)})
+        except StateError:
+            if not socket.closed:
+                await socket.send_json({"type": "ended", "text": "Could not read the laptop’s conversation."})
         except (ConnectionError, asyncio.CancelledError):
             pass
         finally:
@@ -260,8 +273,9 @@ class PhoneGateway:
 
 
 class PhoneServer:
-    def __init__(self, port, origin, ice_address, start_call, stop_call, *, sessions=None):
-        self.gateway = PhoneGateway(origin, ice_address, start_call, stop_call, sessions=sessions)
+    def __init__(self, port, origin, ice_address, start_call, stop_call, *, sessions=None, application=None):
+        self.gateway = PhoneGateway(origin, ice_address, start_call, stop_call, sessions=sessions,
+                                    application=application)
         self.port = port
         self.ready = Future()
         self.thread = Thread(target=self._run, name="phone-server", daemon=True)

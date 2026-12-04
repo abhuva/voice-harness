@@ -46,7 +46,8 @@ def build_preset(library, recipe, context, stop):
     return Outcome("Voice cloning stopped.")
 
 
-def preview_voice(factory, settings, text, context, stop, *, placement=None, target="local", preference=None):
+def preview_voice(factory, settings, text, context, stop, *, placement=None, target="local", preference=None,
+                  playback_factory=AudioPlayback):
     segments = paragraph_segments(text)
     if not segments:
         raise VoiceError("Enter text to preview.")
@@ -78,7 +79,8 @@ def preview_voice(factory, settings, text, context, stop, *, placement=None, tar
                 return "Voice preview stopped."
             harness.watch_process(job, model.process_id, warm=True)
         harness.ready(job)
-        speaker = SynthesizedSpeech(model, AudioPlayback(settings, lambda *values: context.report("speaker_level", *values)))
+        speaker = SynthesizedSpeech(model, playback_factory(
+            settings, lambda *values: context.report("speaker_level", *values)))
         total = len(segments)
         context.report("progress", 0, total, "preview segments queued for playback")
         remaining = iter(segments)

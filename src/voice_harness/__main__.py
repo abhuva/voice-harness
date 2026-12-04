@@ -113,7 +113,7 @@ def main():
                 raise VoiceError("Install the optional phone runtime with scripts/setup-phone.ps1.") from None
             address = str(args.phone_ice_address) if args.phone_ice_address else None
             phone = PhoneServer(args.phone_port, origin, address, application.start_call, application.stop,
-                                sessions=application.phone_sessions)
+                                sessions=application.phone_sessions, application=application)
             application.attach_phone(phone.gateway)
             phone.start()
         monitor = MonitorServer(root, MonitorService(application, origin if phone else None, headless=True))

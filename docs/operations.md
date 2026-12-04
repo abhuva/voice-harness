@@ -1207,8 +1207,8 @@ releases its slot and model.
 
 The phone supplies the microphone and plays the reply. The laptop runs the
 call, uses the saved SST and TTS choices, and sends the turn through the saved
-reply profile. The phone page
-shows the current call and its messages. The laptop and phone share one call
+reply profile. The Android app and browser show the current call and its
+messages. The laptop and phone share one call
 slot, and either can end the phone call. Unmute playback in **Sound Control** on the host PC
 to hear replies. In Monitor's **Settings** tab, choose **Smartphone** or
 **Work PC default audio output** under **Play phone call replies on** and click
@@ -1249,24 +1249,58 @@ during an approved disposable conversation.
    [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 4. Restart Voice Harness from a regular PowerShell window with
    `.\scripts\start.ps1 -Phone -PhoneOrigin 'https://your-laptop.your-tailnet.ts.net'`.
-   Open the **Phone link** shown in Monitor's **Settings** on a device signed in to
-   Tailscale with access to that Serve address. The Tailscale login grants access
-   to the phone page’s call controls and saved-session picker without a PIN.
-5. Tap **Load saved sessions** to choose from the host’s 100 most recently
-   active sessions, or leave **Laptop’s selected session** selected. The phone
-   shows a bounded page of recent messages after the call starts. Choose a
-   mode, tap **Start call**, and grant microphone access. In
-   **Push to talk**, hold the talk button and release to submit. In
-   **Hands-free · WebRTC**, start each new turn with at least three recognized
-   words in one phrase, then pause to send. Speech that interrupts a reply
-   follows the interruption setting.
-   Use **End call** when finished.
+   Copy the **Phone link** shown in Monitor's **Settings**. Both phone clients
+   use the signed-in Tailscale user with access to that Serve address.
 
 Restrict access to the Serve address to the users or devices that should be able
-to open saved sessions, start calls, and connect playback receivers. The gateway
-trusts the login supplied by private Tailscale Serve over the loopback proxy.
-Use a user-owned device for this connection. Funnel traffic and tagged devices
-lack the user login required by the gateway. [Tailscale Serve identity](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
+to open saved sessions, send a typed message, start calls, and connect playback
+receivers. The gateway trusts the login supplied by private Tailscale Serve over
+the loopback proxy. Use a user-owned device for this connection. Funnel traffic
+and tagged devices lack the required user login. [Tailscale Serve identity](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
+
+### Use Kindroid Hannah on Android
+
+The app requires Android 12 or later. To build it locally, install JDK 17
+and Android SDK platform 36, set `JAVA_HOME` and `ANDROID_HOME`, and run this
+from the repository root.
+
+```powershell
+.\android\gradlew.bat -p android :app:assembleDebug :app:lintDebug
+```
+
+Install `android/app/build/outputs/apk/debug/app-debug.apk` on the phone.
+With the phone connected to Tailscale, open **Kindroid Hannah**, tap **Host**,
+and paste the **Phone link**. Choose a saved conversation. The phone shows the
+selected model and can page back through saved messages.
+
+- Use **Send** for a typed turn and **Stop** to cancel a typed turn started from
+  the phone. A lost send response leaves the draft visible. Check the shared
+  transcript before sending it again.
+- Tap **Call** from the visible app and grant microphone access. Allow
+  notifications to use **End call** from the notification. Speak at least three
+  recognized words to begin a hands-free turn, then pause to send. Call audio
+  can continue while the screen is locked or another app is open. Reopen
+  Hannah or tap the notification to see the same call. Notification visibility
+  on the lock screen follows Android settings.
+- End the call to type or tap **Play last reply**. Replay renders the latest
+  completed reply through the host's current synthesis route and plays it on
+  the handset.
+- If the network drops or Android takes audio focus away, open the saved
+  conversation and start a fresh call when available. Resolve an unconfirmed
+  delivery in Monitor after checking the provider.
+
+### Browser phone calls
+
+Open the **Phone link** in a browser connected to Tailscale.
+Tap **Load saved sessions** to choose from the host’s 100 most recently
+active sessions, or leave **Laptop’s selected session** selected. The phone
+shows a bounded page of recent messages after the call starts. Choose a
+mode, tap **Start call**, and grant microphone access. In
+**Push to talk**, hold the talk button and release to submit. In
+**Hands-free · WebRTC**, start each new turn with at least three recognized
+words in one phrase, then pause to send. Speech that interrupts a reply
+follows the interruption setting.
+Use **End call** when finished.
 
 During a call the fixed bar shows elapsed time, the current stage and any
 delivery issue. Tap the issue for details. The conversation panel scrolls
@@ -1550,7 +1584,21 @@ Jevos with **GPU (Vulkan)** and save, complete enough messages to generate a sam
 and check its model label in the heatmap. Turn Jevos off and save during the call.
 Check that the worker disappears from **Models** and the call can continue.
 
-For live phone acceptance, use an approved disposable conversation. Place one
+The offline phone fixture checks mobile gateway authorization, transcript
+paging, typed job ownership, replay PCM, and two-way WebRTC. Run
+`.\scripts\test.ps1 -Pattern test_phone.py` and
+`.\scripts\test.ps1 -Pattern test_sessions.py` with the phone runtime installed.
+Build and lint the Android client with the Gradle wrapper.
+
+For Android device acceptance, select a disposable local-model conversation.
+Start a hands-free call, lock the screen while listening, speak a turn, and
+listen for a reply while the screen stays off. Switch apps during a second
+reply, then return to Hannah and check the same call and transcript. End the
+call from its notification. Repeat on Wi-Fi and mobile data, and verify
+playback on the handset speaker and a headset. Try typed send, Stop, paging,
+and **Play last reply** after the call.
+
+For live Kindroid phone acceptance, use an approved disposable conversation. Place one
 call in each mode from the phone on Wi-Fi and mobile data. Check phone capture,
 streamed playback, stop, and disconnect behavior. Test speaking over a reply
 in WebRTC with the handset speaker and headphones. Check the laptop delivery

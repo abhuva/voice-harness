@@ -10,7 +10,8 @@ reviewed: 2026-11-27
 [ADR-025](025-phone-serve-identity.md) superseded the original per-launch pairing PIN.
 See the [operator guide](../operations.md#phone-calls) for the current gateway
 setup and playback controls, and [ADR-029](029-standalone-monitor.md) for the
-settings boundary.
+settings boundary. [ADR-046](046-android-call-service.md) adds an Android client
+for calls that continue with the screen locked or the app in the background.
 
 ## Context
 

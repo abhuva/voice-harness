@@ -55,6 +55,7 @@ nav = [
         { "035 · Workspace Map" = "adr/035-workspace-map.md" },
         { "036 · Explicit workspace saves" = "adr/036-explicit-workspace-saves.md" },
         { "037 · Headless Codex sessions" = "adr/037-headless-codex-sessions.md" },
+        { "046 · Android call service" = "adr/046-android-call-service.md" },
     ] },
 ]
 

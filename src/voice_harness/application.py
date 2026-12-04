@@ -23,6 +23,7 @@ from .presets import OutputSettings, SynthesisSettings, VoiceLibrary
 from .recognizer import recognition_key
 from .session_runtime import SessionConversation, TypedTurn
 from .session_store import SessionStore
+from .session_paging import session_page
 from .settings import WORKER_DEFAULT
 from .tailnet import TailnetPresence
 from .voice_jobs import build_preset, import_clips, preview_voice
@@ -106,6 +107,7 @@ class Application:
         self.active = None
         self.closing = False
         self.operation_status = {}
+        self.operation_session = None
         self.worker_voice_defaults = {}
         self.session_live = {}
         self.completion_live = {}
@@ -152,6 +154,7 @@ class Application:
         if kind == "started":
             job, stage = values
             self.operation_status = {"id": job.id, "label": job.label, "stage": stage, "busy": True}
+            self.operation_session = self.active.session_id
             self.session_live = {}
             self.mic_levels = self.speaker_levels = (None, None)
             if job.label == COMPLETION_LABEL:
@@ -200,6 +203,7 @@ class Application:
             self.operation_status = {**self.operation_status, "stage": values[0], "busy": False}
         elif kind == "status" and self.active is None:
             self.operation_status = {"stage": values[0], "busy": False}
+            self.operation_session = None
         try:
             self.notify(kind, *values)
         except Exception:
@@ -237,6 +241,24 @@ class Application:
             return [{"id": row.id, "title": row.title} for row in sessions]
         except StateError:
             raise VoiceError("Could not read sessions from the laptop.") from None
+
+    def phone_session_view(self, ident, before=None):
+        with self._lock:
+            session = self.sessions.get(ident)
+            controls = self.controls(phone=True)
+            operation = self.operation_status if self.operation_session == session.id else {}
+            return {
+                "page": session_page(self, session.id, before),
+                "label": session.config.label,
+                "busy": controls.busy,
+                "can_call": controls.can_call,
+                "can_send": self._idle() and not controls.error and
+                            (session.config.model.provider == "local" or not controls.delivery_review),
+                "delivery_review": controls.delivery_review,
+                "error": controls.error,
+                "job": operation.get("id"),
+                "stage": operation.get("stage", ""),
+            }
 
     def start_call(self, phone=None, *, session_id=None):
         with self._lock:
@@ -378,16 +400,18 @@ class Application:
                                profile=profile):
                 conversation.settle(turn, "not_sent")
                 raise VoiceError("Could not start the session reply.")
+            return self.active.job.id
 
-    def play_session_reply(self, ident):
+    def play_session_reply(self, ident, *, phone=None):
         with self._lock:
             text = self.sessions.latest_reply(self.sessions.get(ident).id)
             if not text:
-                return self._refuse("This session has no completed reply to play.")
+                return self._refuse("This session has no completed reply to play.", phone)
             target = self.placement.routes["tts"]
             preference = (self.settings.load_routed_tts(target)
                           if target not in (LOCAL, self.placement.identity.ident) else None)
-            return self.start_preview(preference or self.voice, text, limit=MAX_REPLY)
+            return self.start_preview(preference or self.voice, text, limit=MAX_REPLY, phone=phone,
+                                      session_id=ident if phone is not None else None)
 
     def start_import(self, paths):
         with self._lock:
@@ -408,26 +432,30 @@ class Application:
             return self._start("Voice cloning", partial(build_preset, self.library, recipe),
                                "Preparing reference clips")
 
-    def start_preview(self, voice, text, *, limit=4000):
+    def start_preview(self, voice, text, *, limit=4000, phone=None, session_id=None):
         with self._lock:
             if not self._idle():
-                return False
+                return False if phone is None else self._refuse("The laptop is busy.", phone)
             preference = voice if isinstance(voice, TtsChoice) or voice == WORKER_DEFAULT else None
             voice = voice.synthesis if isinstance(voice, TtsChoice) else self.voice if preference else voice
             playback = self.output.apply_to(voice)
             if not playback.speed:
-                return self._refuse("Expand Playback in Sessions and unmute to hear the reply.")
+                return self._refuse("Unmute playback on the laptop to hear the reply." if phone is not None
+                                    else "Expand Playback in Sessions and unmute to hear the reply.", phone)
             text = text.strip()
             if not 1 <= len(text) <= limit:
-                return self._refuse(f"Enter 1 to {limit:,} characters to play.")
+                return self._refuse(f"Enter 1 to {limit:,} characters to play.", phone)
             factory = self.settings.synthesis
             target = self.placement.routes["tts"]
             local = target in (LOCAL, self.placement.identity.ident)
             operation = (partial(preview_voice, factory, playback, text) if local else
                          partial(preview_voice, factory, playback, text, placement=self.placement,
                                  target=target, preference=preference))
+            if phone is not None:
+                operation = partial(operation, playback_factory=phone.playback)
             keys = (factory.key(playback),) if local or target == AUTO else ()
-            return self._start("Voice preview", operation, "Preparing voice preview", models=keys)
+            return self._start("Voice preview", operation, "Preparing voice preview", models=keys,
+                               phone=phone, session_id=session_id)
 
     def _idle(self):
         return self.active is None and not self.closing
