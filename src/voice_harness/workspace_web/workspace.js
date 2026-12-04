@@ -16,6 +16,7 @@ import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
 import { codexManager } from "./codex_manager.js";
 import { fileExplorer } from "./file_explorer.js";
+import { supernotePanel } from "./supernote.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
@@ -287,6 +288,7 @@ async function start() {
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
+    supernote: supernotePanel(request),
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };
   const view = id => L.view(id, { id });

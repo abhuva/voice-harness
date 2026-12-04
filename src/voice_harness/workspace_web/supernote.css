@@ -1,0 +1,48 @@
+.supernote-panel, .supernote-section, .supernote-reader {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+.supernote-browse, .supernote-progress, .supernote-actions {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.supernote-browse .field {
+  flex: 1 1 170px;
+}
+
+.supernote-section, .supernote-reader {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.supernote-section p, .supernote-progress p, .supernote-reader h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.supernote-progress {
+  align-items: center;
+}
+
+.supernote-panel [hidden] {
+  display: none;
+}
+
+.supernote-page {
+  width: min(100%, 900px);
+  height: auto;
+  justify-self: center;
+  background: white;
+  border-radius: 4px;
+}
+
+.supernote-recognition p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

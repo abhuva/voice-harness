@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from secrets import token_urlsafe
+import sqlite3
 import sys
 from threading import Lock, Thread
 from time import monotonic
@@ -16,6 +17,7 @@ from .codex_bridge import CodexBridge
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
+from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
 from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
@@ -37,6 +39,8 @@ ASSETS = {
     "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
+    "/supernote.js": ("supernote.js", "text/javascript"),
+    "/supernote.css": ("supernote.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_navigation.js": ("workspace_navigation.js", "text/javascript"),
     "/navigation_panels.js": ("navigation_panels.js", "text/javascript"),
@@ -115,11 +119,13 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
+        self.supernote = SupernoteImport(root / "var" / "supernote" / "inbox.sqlite3")
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
 
     def server_close(self):
+        self.supernote.close()
         self.explorer.close()
         super().server_close()
 
@@ -203,6 +209,20 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
             return self.server.codex.relay(self)
+        if self.path == "/api/supernote" or self.path.startswith("/api/supernote/page/"):
+            if not self.authorized():
+                return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+            try:
+                if self.path == "/api/supernote":
+                    return self.json(200, self.server.supernote.current())
+                note, revision, index = self.path.removeprefix("/api/supernote/page/").split("/")
+                return self.json(200, self.server.supernote.page(note, revision, int(index)))
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except ValueError:
+                return self.json(400, {"error": "Invalid Supernote page request."})
+            except (OSError, sqlite3.Error):
+                return self.json(500, {"error": "Could not read the local Supernote inbox."})
         if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
                              "/api/module-catalog"):
@@ -260,7 +280,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         layout_request = self.path == "/api/workspaces"
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
-                and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation")
+                and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
+                                      "/api/supernote")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -289,6 +310,11 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.navigation.save(data))
             if self.path == "/api/explorer":
                 return self.json(200, self.server.explorer.change(data))
+            if self.path == "/api/supernote":
+                try:
+                    return self.json(200, self.server.supernote.change(data))
+                except (OSError, sqlite3.Error):
+                    return self.json(500, {"error": "Could not update the local Supernote inbox."})
             if self.path == "/api/editor":
                 if isinstance(data, dict) and data.get("action") == "follow-codex":
                     root = self.server.codex.local_session_root(data.get("session"))

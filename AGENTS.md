@@ -54,6 +54,8 @@ simple, with separate responsibilities and small contracts. Treat the
   Windows child processes, redirected output and a hard timeout at most 60 seconds.
   Never use signal zero or send a console control event. Only terminate the exact
   test child by PID on timeout. Inspect the captured result before rerunning.
+- After fixing findings from a CodeRabbit review, run CodeRabbit again only if
+  the user explicitly requests another CodeRabbit review.
 - Update the operator guide and tests with behavior changes. Record consequential
   architecture changes in `docs/adr/` using stable IDs. Document fixture and live
   operator acceptance separately.

@@ -81,7 +81,7 @@ ship and can be added to your sidebar from there.
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel, Session Manager |
-| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer |
+| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -153,6 +153,53 @@ editor panels are temporary within the Monitor session.
 
 The editor supports UTF-8 files up to 1 MiB, including common text and
 source file extensions and names such as README and LICENSE.
+
+## Import a Supernote notebook
+
+Run `scripts/setup-monitor.ps1` to install the notebook renderer, then restart
+Monitor. Put your Nomad and Windows PC on the same trusted Wi-Fi. On the tablet,
+return to Files after writing so the notebook is saved, then turn on **Browse &
+Access** in the top menu.
+
+1. Open **Monitor → Supernote**. If you use a custom sidebar, add **Supernote**
+   from the Files category in **Modules** while editing the sidebar.
+2. Enter the private Wi-Fi IPv4 address or full Browse & Access URL shown on the
+   tablet. Click **Browse**.
+3. Choose a folder such as **Note/** and click **Open folder**. Select a `.note`
+   file and click **Pull note**. Leave Browse & Access available until the
+   download finishes. **Cancel** stops an active operation.
+4. Read the page in Monitor and use the page buttons to move through the
+   notebook. Expand **Recognized text** to copy handwriting the tablet already
+   recognized. Real-Time Recognition notebooks store text after recognition
+   completes. Ordinary notebooks can still be viewed as page images.
+5. To pick up edits later, browse and pull the same file again. Monitor replaces
+   the local copy after the new version renders successfully. An identical
+   revision opens the existing import. Use **Imported notebooks** to reopen
+   saved copies when the tablet is offline.
+
+Monitor can import and view notebooks with the voice host stopped. The local
+copies, page images, and recognized text are stored in the checkout's ignored
+`var/supernote/inbox.sqlite3`. On Windows, Monitor restricts access to the
+filesystem owner, administrators, and the system before using the inbox.
+The current import limit is 64 MiB per notebook.
+Ratta documents the tablet controls in [Browse & Access](https://support.supernote.com/en_US/wi-fi-transfer)
+and [Handwriting Recognition](https://support.supernote.com/en_US/Tools-Features/handwriting-recognition).
+
+### Verify Supernote imports
+
+- **Offline fixtures.** After setup, run the two commands below from the
+  checkout. The tests use a synthetic tablet listing and notebook and exercise
+  authenticated requests and the Monitor panel.
+- **Physical Nomad.** On the same Wi-Fi, create a disposable two-page Real-Time
+  Recognition notebook. Let recognition finish, then save and pull it. Check
+  both page images and recognized text. Change the second page and pull again.
+  Close Browse & Access, restart Monitor, and reopen the saved copy. Compare
+  the result with what you see on the tablet.
+
+```powershell
+.\scripts\test.ps1 -Python .\var\monitor-runtime\Scripts\python.exe -Pattern test_supernote.py
+.\scripts\test.ps1 -Python .\var\monitor-runtime\Scripts\python.exe -Pattern test_workspace.py
+```
 
 ## Hermes chat
 

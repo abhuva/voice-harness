@@ -1,0 +1,7 @@
+{
+  "id": "supernote",
+  "title": "Supernote",
+  "category": "Files",
+  "summary": "Pull a notebook over Wi-Fi and read its pages and recognized handwriting in Monitor.",
+  "tags": ["notes", "handwriting", "nomad", "wifi"]
+}

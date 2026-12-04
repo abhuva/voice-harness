@@ -1,3 +1,4 @@
+from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
@@ -15,6 +16,8 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from voice_harness.contracts import VoiceError
 from voice_harness.monitor_ipc import MonitorServer
+from voice_harness.supernote_device import DeviceEntry
+from voice_harness.supernote_render import RenderedPage
 from voice_harness.workspace_app import WorkspaceServer
 from voice_harness.workspace_documents import DocumentChanged, WorkspaceDocuments
 from voice_harness.workspace_host import STARTUP_TIMEOUT, WorkspaceHost
@@ -579,6 +582,90 @@ class WorkspaceTests(unittest.TestCase):
             self.assertLess(monotonic(), deadline, "Monitor did not finish saving before close")
             QTest.qWait(20)
         self.assertEqual(plain.read_text(encoding="utf-8"), "Last keystrokes\n")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Qt WebEngine is not installed")
+    def test_native_supernote_recovers_a_lost_pull_response_and_renders_pages_and_plain_text(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        device = Mock()
+        device.list_folder.side_effect = lambda _address, folder, _check, **_options: (
+            [DeviceEntry("Sample.note", ("Note", "Sample.note"), False)] if folder else
+            [DeviceEntry("Note", ("Note",), True)])
+        device.download.return_value = b"fixture"
+        self.server.supernote.device = device
+        finish_render = Event()
+        self.addCleanup(finish_render.set)
+
+        def render(_data, page, check):
+            finish_render.wait(7)
+            check()
+            return RenderedPage(2, png, f"<img> Synthetic page {page + 1}")
+
+        self.server.supernote.renderer = Mock(side_effect=render)
+        self.assertEqual(self.request("GET", "/api/supernote", auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", "/api/supernote", {"action": "browse", "address": "192.168.10.2"},
+                                      auth=False)[0], 403)
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "reader", "views": ["notes"], "selected": "notes"},
+                  "views": {"notes": {"type": "supernote"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("document.querySelector('.supernote-browse button')?.disabled === false")
+        device.list_folder.assert_not_called()
+        javascript("""{
+            const form = document.querySelector('.supernote-browse');
+            form.querySelector('input').value = '192.168.10.2';
+            form.requestSubmit();
+            const fetchPage = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchPage(...args);
+                if (args[0] === '/api/supernote' && JSON.parse(args[1]?.body ?? '{}').action === 'import') {
+                    window.fetch = fetchPage;
+                    throw new TypeError('Fixture lost the import response.');
+                }
+                return response;
+            };
+        }""")
+        selector = ".supernote-section select"
+        for label in ("Note/", "Sample.note"):
+            wait_for(f"document.querySelector('{selector}')?.options[1]?.text === {json.dumps(label)}"
+                     f" && !document.querySelector('{selector}').disabled")
+            javascript(f"""{{
+                const list = document.querySelector('{selector}');
+                list.selectedIndex = 1;
+                list.dispatchEvent(new Event('change'));
+                document.querySelector('.supernote-section .primary').click();
+            }}""")
+        try:
+            wait_for("document.querySelector('.supernote-progress button')?.hidden === false"
+                     " && document.querySelector('.supernote-progress p').textContent.includes('Rendering')")
+        finally:
+            finish_render.set()
+        wait_for("document.querySelector('.supernote-page')?.naturalWidth === 1"
+                 " && document.querySelector('.supernote-recognition p').textContent === '<img> Synthetic page 1'")
+        self.assertFalse(javascript("!!document.querySelector('.supernote-recognition img')"))
+        preview = self.request("GET", "/api/supernote")[1]["preview"]
+        endpoint = f"/api/supernote/page/{preview['id']}/{preview['revision']}/0"
+        self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("GET", endpoint)[1]["text"], "<img> Synthetic page 1")
+        javascript("document.querySelector('.supernote-reader button:last-child').click()")
+        wait_for("document.querySelector('.supernote-recognition p').textContent === '<img> Synthetic page 2'")
+        self.assertEqual(self.server.supernote.renderer.call_count, 2)
+        self.assertEqual(device.download.call_count, 1)
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_close_watchdog_prompts_without_a_renderer_result(self):
@@ -1157,7 +1244,7 @@ class WorkspaceTests(unittest.TestCase):
                  " && document.querySelector('#host-control-error').hidden")
         self.assertEqual(javascript("Array.from(document.querySelectorAll('[data-navigation-group=voice] button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
-        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
+        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer", "Supernote",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Monitor Settings", "Color Themes"]
