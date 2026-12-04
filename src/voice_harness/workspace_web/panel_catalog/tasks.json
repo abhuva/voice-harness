@@ -1,0 +1,7 @@
+{
+  "id": "tasks",
+  "title": "Tasks",
+  "category": "Planning",
+  "summary": "Manage tasks, subtasks, dependencies, progress notes, and results.",
+  "tags": ["backlog", "dependencies", "progress", "planning"]
+}

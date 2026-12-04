@@ -106,6 +106,102 @@ class WorkspaceTests(unittest.TestCase):
                 QTest.qWait(10)
             return future.result(timeout=.1)
 
+    def test_task_inbox_and_managed_documents_use_local_workspace_contract(self):
+        endpoint = "/api/tasks"
+        self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "open-inbox"}, auth=False)[0], 403)
+        code, inbox = self.request("PUT", endpoint, {"action": "open-inbox"})
+        self.assertEqual(code, 200, inbox)
+        self.assertEqual(inbox["name"], "inbox.md")
+        edit = {"action": "save", "document": inbox["document"], "revision": inbox["revision"],
+                "text": "Record a reconnect idea.\n\nPrepare a report."}
+        self.assertEqual(self.request("PUT", "/api/editor", edit)[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 2}))
+        self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 0}))
+        first, second = self.request("GET", endpoint)[1]["tasks"]
+        self.assertNotIn("source", first)
+        code, _ = self.request("PUT", endpoint, {"action": "dependency", "id": second["id"],
+                               "revision": second["revision"], "dependency": first["id"], "add": True})
+        self.assertEqual(code, 200)
+        code, document = self.request("PUT", endpoint, {"action": "open-task", "id": second["id"]})
+        self.assertEqual(code, 200, document)
+        self.assertTrue(document["readOnly"])
+        self.assertIn(f"{first['id']}.md", document["text"])
+        self.assertEqual(self.request("PUT", "/api/editor", {"action": "save", "document": document["document"],
+            "revision": document["revision"], "text": "An untracked edit"})[0], 409)
+        fresh = self.launch()
+        self.server = fresh
+        self.assertEqual(len(self.request("GET", endpoint)[1]["tasks"]), 2)
+
+    def test_process_inbox_reports_saved_count_when_markdown_publication_fails(self):
+        endpoint = "/api/tasks"
+        self.request("PUT", endpoint, {"action": "open-inbox"})
+        self.server.tasks.inbox.write_text("Capture this once", encoding="utf-8")
+        with patch("voice_harness.workspace_app.publish_documents", side_effect=OSError("Fixture output error")):
+            code, result = self.request("PUT", endpoint, {"action": "process-inbox"})
+        self.assertEqual((code, result["added"]), (200, 1))
+        self.assertIn("Markdown", result["warning"])
+        self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 0}))
+        self.assertEqual(len(self.request("GET", endpoint)[1]["tasks"]), 1)
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_planning_workspace_opens_inbox_tasks_subtasks_and_progress(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "planning", "views": ["inbox", "tasks"], "selected": "tasks"},
+                  "views": {"inbox": {"type": "taskInbox"}, "tasks": {"type": "tasks"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        def click(label, selector="button"):
+            return javascript(f"[...document.querySelectorAll({json.dumps(selector)})]"
+                              f".find(button => button.textContent.trim() === {json.dumps(label)})?.click()")
+
+        wait_for("!!document.querySelector('.task-panel')")
+        click("Open inbox")
+        inbox = '.file-editor-source[aria-label="Edit inbox.md"]'
+        wait_for(f"!!document.querySelector({json.dumps(inbox)})")
+        javascript(f"""(() => {{ const editor = document.querySelector({json.dumps(inbox)});
+            editor.value = 'Investigate reconnect'; editor.dispatchEvent(new Event('input')); }})()""")
+        wait_for("document.querySelector('.file-editor-status')?.textContent === 'Saved'")
+        self.assertEqual((self.root / "var" / "tasks" / "inbox.md").read_text("utf-8"), "Investigate reconnect")
+        click("Tasks")
+        click("Process inbox", ".task-toolbar button")
+        wait_for("document.querySelector('.task-title')?.textContent === 'Investigate reconnect'")
+        click("Investigate reconnect", ".task-title")
+        wait_for("document.querySelector('.task-detail-heading h3')?.textContent === 'Investigate reconnect'")
+        click("Add subtask", ".task-actions button")
+        javascript("document.querySelector('dialog[open] input').value = 'Measure startup';"
+                   "document.querySelector('dialog[open] form').requestSubmit()")
+        wait_for("document.querySelector('.task-links button')?.textContent === 'Measure startup'")
+        click("Measure startup", ".task-links button")
+        wait_for("document.querySelector('.task-detail-heading h3')?.textContent === 'Measure startup'")
+        click("Add note", ".task-actions button")
+        javascript("document.querySelector('dialog[open] textarea').value = 'Fixture progress';"
+                   "document.querySelector('dialog[open] form').requestSubmit()")
+        wait_for("document.querySelector('.task-details')?.textContent.includes('Fixture progress')")
+        with patch.object(self.server.tasks, "snapshot", side_effect=OSError("Fixture read error")):
+            click("Refresh", ".task-toolbar button")
+            wait_for("document.querySelector('.task-panel > [role=status]')?.textContent.includes('unavailable')")
+        click("Refresh", ".task-toolbar button")
+        wait_for("!document.querySelector('.task-panel > [role=status]')?.textContent.includes('unavailable')")
+        click("Open Markdown", ".task-actions button")
+        wait_for("[...document.querySelectorAll('.file-editor-preview')].some(item => "
+                 "item.textContent.includes('Fixture progress'))")
+
     def test_file_explorer_discovers_one_folder_under_the_selected_root(self):
         project = self.root / "project"
         project.mkdir()
@@ -1123,7 +1219,7 @@ class WorkspaceTests(unittest.TestCase):
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
-                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Monitor Settings", "Color Themes"]
+                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Inbox", "Tasks", "Monitor Settings", "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
         for name in expected:

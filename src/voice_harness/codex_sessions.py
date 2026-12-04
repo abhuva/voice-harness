@@ -26,6 +26,7 @@ APPROVALS = {
 }
 PERMISSIONS = "item/permissions/requestApproval"
 CATALOG_RPC_SECONDS = 48
+BACKGROUND_TASKS_PROTOCOL = 2
 USAGE_SECONDS = 8
 LOG = logging.getLogger(__name__)
 
@@ -99,7 +100,8 @@ class CodexSessions:
             return {**self.catalog_cache[1], "roots": sorted(self.roots) if scope == "remote" else [],
                     "defaultRoot": str(self.root) if scope == "local" else "",
                     "fullAccess": scope == "local" or self.remote_full, "turnSettings": True,
-                    "isolatedWorktrees": True,
+                    "isolatedWorktrees": True, "backgroundTasks": scope == "local",
+                    "backgroundTasksProtocol": BACKGROUND_TASKS_PROTOCOL if scope == "local" else None,
                     "imageAttachments": {"count": MAX_IMAGES, "bytes": MAX_IMAGE_BYTES}}
 
     def list(self, scope):
@@ -140,11 +142,15 @@ class CodexSessions:
         finally:
             self.usage_lock.release()
 
-    def get(self, scope, ident, *, for_stop=False):
+    def lookup(self, scope, ident):
         with self.lock:
             session = self.sessions.get(ident)
         if session is None or session.record["scope"] != scope:
             raise VoiceError("This Codex session is unavailable on the selected machine.")
+        return session
+
+    def get(self, scope, ident, *, for_stop=False):
+        session = self.lookup(scope, ident)
         session.check_root(for_stop=for_stop)
         return session
 
@@ -191,8 +197,10 @@ class CodexSessions:
         place, model, effort, access = (data.get(key) for key in ("root", "model", "effort", "access"))
         name = data.get("name", "")
         isolated = data.get("worktree", False)
+        background_task = data.get("backgroundTask", False)
         if (not all(isinstance(value, str) for value in (place, model, effort, access, name))
-                or len(name) > 80 or type(isolated) is not bool):
+                or len(name) > 80 or type(isolated) is not bool or type(background_task) is not bool
+                or background_task and (scope != "local" or not isolated or access != "restricted")):
             raise VoiceError("Invalid Codex session settings.")
         source = self.root_for(scope, place)
         catalog = self.catalog(scope)
@@ -205,6 +213,8 @@ class CodexSessions:
             record.update(root=self.worktree_path(ident), worktree=codex_worktrees.plan(source))
         else:
             record.update(root=source, branch=branch(source))
+        if background_task:
+            record.update(backgroundTask=True, taskResult=None)
         session = CodexSession(self, ident, record)
         with self.lock:
             if self.closed:
@@ -244,6 +254,7 @@ class CodexSession:
         self.hydrated = not record["thread"]
         self.loading = False
         self.closed = False
+        self.pending_task_terminal = None
         if record["pending"]:
             record["notice"] = "The service stopped during a turn. Check the conversation before sending again."
             record["pending"] = None
@@ -296,6 +307,8 @@ class CodexSession:
             info = {"id": self.id, **{key: self.record[key] for key in
                     ("root", "branch", "model", "effort", "name", "created")},
                     "access": self.allowed_access(), "active": self.active is not None}
+            if self.record.get("backgroundTask"):
+                info["backgroundTask"] = True
             if worktree := self.record.get("worktree"):
                 info["worktree"] = {"base": worktree["base"], "source": worktree["source"],
                                     "pending": self.worktree_pending()}
@@ -364,9 +377,50 @@ class CodexSession:
 
     def options(self, access):
         full = access == "full"
-        return {"cwd": self.record["root"], "model": self.record["model"], "approvalsReviewer": "user",
-                "sandbox": "danger-full-access" if full else "workspace-write",
-                "approvalPolicy": "never" if full else "on-request"}
+        options = {"cwd": self.record["root"], "model": self.record["model"], "approvalsReviewer": "user",
+                   "sandbox": "danger-full-access" if full else "workspace-write",
+                   "approvalPolicy": "never" if full else "on-request"}
+        if self.record.get("backgroundTask"):
+            options.update(approvalPolicy="never", config={"sandbox_workspace_write.network_access": False,
+                                                            "sandbox_workspace_write.writable_roots": [],
+                                                            "shell_environment_policy.inherit": "core",
+                                                            "web_search": "disabled", "features.apps": False,
+                                                            "features.plugins": False, "features.hooks": False,
+                                                            "features.plugin_hooks": False,
+                                                            "orchestrator.mcp.enabled": False})
+        return options
+
+    def disable_background_integrations(self, rpc, options):
+        # App Server merges tables recursively. Disable each effective entry by name.
+        response = rpc.call("config/read", {"cwd": self.record["root"], "includeLayers": False})
+        config = response.get("config") if isinstance(response, dict) else None
+        if not isinstance(config, dict):
+            raise VoiceError("Codex could not confirm the background task's integration configuration.")
+        for key in ("mcp_servers", "plugins"):
+            entries = config.get(key, {})
+            if not isinstance(entries, dict):
+                raise VoiceError("Codex returned an invalid background integration configuration.")
+            options["config"][key] = {name: {"enabled": False} for name in entries}
+        options["config"]["plugins"]["_default"] = {"enabled": False}
+
+    @staticmethod
+    def verify_background_integrations(rpc, thread):
+        params = {"threadId": thread, "detail": "toolsAndAuthOnly", "limit": 16}
+        deadline = monotonic() + 12
+        cursors = set()
+        while True:
+            status = rpc.call("mcpServerStatus/list", params, deadline=deadline)
+            data = status.get("data") if isinstance(status, dict) else None
+            if not isinstance(data, list) or any(not isinstance(server, dict) or
+                    server.get("runtimeStatus") != "disabled" or server.get("tools") != {} for server in data):
+                raise VoiceError("Codex reported an available MCP server. Background work requires disabled integrations.")
+            cursor = status.get("nextCursor")
+            if cursor is None:
+                return
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise VoiceError("Codex could not confirm the background task's MCP server list.")
+            cursors.add(cursor)
+            params["cursor"] = cursor
 
     def connect(self, create=True):
         with self.io:
@@ -385,16 +439,22 @@ class CodexSession:
             rpc = CodexRpc(self.owner.command, self.record["root"], self.event, self.disconnected)
             try:
                 rpc.initialize()
+                options = self.options(access)
+                is_task = self.record.get("backgroundTask")
+                if is_task:
+                    self.disable_background_integrations(rpc, options)
                 history = []
                 if thread:
                     try:
-                        rpc.call("thread/resume", {**self.options(access), "threadId": thread, "excludeTurns": True})
+                        rpc.call("thread/resume", {**options, "threadId": thread, "excludeTurns": True})
                     except VoiceError as exc:
                         # Codex assigns an ID before it writes the first-turn rollout.
                         if self.record["has_history"] or str(exc) != f"no rollout found for thread id {thread}":
                             raise
                         thread = None
                     if thread:
+                        if is_task:
+                            self.verify_background_integrations(rpc, thread)
                         page = rpc.call("thread/turns/list", {"threadId": thread, "limit": MAX_TURNS,
                                                               "itemsView": "full", "sortDirection": "desc"})
                         history = [turn_view(turn) for turn in reversed(page["data"])]
@@ -402,8 +462,10 @@ class CodexSession:
                             if turn["status"] == "inProgress":
                                 turn["status"] = "interrupted"
                 if not thread and create:
-                    result = rpc.call("thread/start", self.options(access))
+                    result = rpc.call("thread/start", options)
                     thread = result["thread"]["id"]
+                    if is_task:
+                        self.verify_background_integrations(rpc, thread)
                 with self.changed:
                     if self.closed or rpc.closed:
                         raise VoiceError("Codex disconnected before the session opened.")
@@ -434,6 +496,8 @@ class CodexSession:
         except UnicodeEncodeError as exc:
             raise VoiceError("The prompt contains invalid Unicode text.") from exc
         settings = data.get("settings")
+        if self.record.get("backgroundTask") and (ident != self.id or settings is not None or media):
+            raise VoiceError("This session belongs to an isolated background task.")
         with self.changed:
             if not self.check_send(ident):
                 return
@@ -492,9 +556,13 @@ class CodexSession:
                 thread = self.record["thread"]
             inputs = [{"type": "text", "text": prompt}] if prompt.strip() else []
             inputs.extend(images)
-            result = rpc.call("turn/start", {"threadId": thread, "input": inputs,
-                                            "model": self.record["model"], "effort": self.record["effort"],
-                                            "summary": "concise"})
+            params = {"threadId": thread, "input": inputs, "model": self.record["model"],
+                      "effort": self.record["effort"], "summary": "concise"}
+            if self.record.get("backgroundTask"):
+                params.update(approvalPolicy="never", sandboxPolicy={"type": "workspaceWrite", "writableRoots": [],
+                                                                    "networkAccess": False, "excludeTmpdirEnvVar": True,
+                                                                    "excludeSlashTmp": True})
+            result = rpc.call("turn/start", params)
             with self.changed:
                 if self.active is receipt:
                     self.bind_turn(result["turn"]["id"])
@@ -531,12 +599,45 @@ class CodexSession:
             self.turns[-1]["id"] = self.record["pending"]
         self.active = None
         self.approvals.clear()
-        self.record.update(pending=None, notice=bounded(notice))
+        terminal = {**self.record, "pending": None, "notice": bounded(notice)}
+        is_task = terminal.get("backgroundTask")
+        if is_task:
+            output = "\n\n".join(item["text"] for item in self.turns[-1]["items"].values()
+                                  if item["kind"] == "assistant")
+            terminal["taskResult"] = {"status": status, "summary": bounded(output), "notice": bounded(notice)}
         try:
-            self.save()
+            self.save(terminal)
         except OSError:
             LOG.exception("Could not save terminal Codex session metadata.")
+            if is_task:
+                self.pending_task_terminal = terminal
+                self.turns[-1]["status"] = "failed"
+                self.record.update(pending=None, notice="Codex could not save the background task's terminal result.")
+            else:
+                self.record = terminal
+        else:
+            self.record = terminal
         self.signal()
+
+    def task_result(self):
+        with self.changed:
+            if not self.record.get("backgroundTask"):
+                raise VoiceError("This session does not belong to a background task.")
+            if self.active:
+                return {"status": "running"}
+            if self.pending_task_terminal is not None:
+                try:
+                    self.save(self.pending_task_terminal)
+                except OSError:
+                    return {"status": "persistence_failed", "notice": self.record["notice"]}
+                self.record = self.pending_task_terminal
+                self.pending_task_terminal = None
+                if self.turns:
+                    self.turns[-1]["status"] = self.record["taskResult"]["status"]
+                self.signal()
+            if self.record["taskResult"]:
+                return self.record["taskResult"]
+            return {"status": "interrupted" if self.record["receipts"] else "ready"}
 
     def stop(self, data):
         with self.changed:
@@ -546,6 +647,17 @@ class CodexSession:
                 self.signal()
             elif self.active:
                 raise VoiceError("That turn is no longer active.")
+            elif self.record.get("backgroundTask") and not self.record["receipts"]:
+                if data.get("id") != self.id:
+                    raise VoiceError("Choose the request ID for this background task.")
+                # A cancel can arrive while a timed-out send is still being admitted.
+                # Persist the receipt before acknowledging the cancel so a late send is a no-op.
+                terminal = {**self.record, "receipts": [self.id],
+                            "taskResult": {"status": "interrupted", "summary": "",
+                                           "notice": "Cancelled before a Codex turn started."}}
+                self.save(terminal)
+                self.record = terminal
+                self.signal()
 
     def interrupt_if_ready(self):
         receipt = self.active
@@ -597,7 +709,10 @@ class CodexSession:
                 return
             display = self.turns[-1]
             if "id" in message:
-                if method in APPROVALS:
+                if method in APPROVALS and self.record.get("backgroundTask"):
+                    result = {"scope": "turn", "permissions": {}} if method == PERMISSIONS else {"decision": "decline"}
+                    rpc.write({"id": message["id"], "result": result}, wait=False)
+                elif method in APPROVALS:
                     self._approval(message["id"], method, params, display)
                 else:
                     reject_unsolicited(rpc, message)

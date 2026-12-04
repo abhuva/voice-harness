@@ -121,16 +121,23 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     doc.failure = null;
   }
 
-  function showDocument(target, origin) {
+  function register(target) {
     const id = `document-${target.document}`;
-    const existing = windows().find(view => view.id === id);
     let doc = documents.get(id);
     if (!doc) {
-      doc = { document: target.document, name: target.name, kind: target.kind, mode: "source",
+      doc = { document: target.document, name: target.name, kind: target.kind,
+        readOnly: !!target.readOnly, mode: target.readOnly ? "rendered" : "source",
         text: "", saved: "", listeners: new Set() };
       documents.set(id, doc);
     }
-    if (!existing && !changed(doc) && !doc.saving && !doc.loading) receive(doc, target);
+    if ((!doc.listeners.size || doc.readOnly) && !changed(doc) && !doc.saving && !doc.loading) receive(doc, target);
+    return doc;
+  }
+
+  function showDocument(target, origin) {
+    const id = `document-${target.document}`;
+    const doc = register(target);
+    const existing = windows().find(view => view.id === id);
     if (target.fragment && doc.kind === "markdown") {
       doc.mode = "rendered";
       doc.anchor = target.fragment;
@@ -144,8 +151,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     }
   }
 
-  function mount(root, view) {
-    const doc = documents.get(view.id);
+  function mountDocument(root, view, doc) {
     if (!doc) return;
     const panel = element("section", "view-body file-editor");
     const toolbar = element("div", "file-editor-toolbar");
@@ -198,11 +204,11 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       setHidden(modes, !markdown);
       setHidden(editor, showingPreview || !doc.loaded);
       setHidden(preview, !showingPreview);
-      setHidden(reload, !conflict || doc.loading);
+      setHidden(reload, doc.loading || doc.saving);
       setHidden(retry, !doc.failure || conflict || doc.loading || doc.saving);
       modeToggle.setAttribute("aria-pressed", String(showingPreview));
       modeToggle.title = showingPreview ? "Show source" : "Show rendered preview";
-      editor.readOnly = !!doc.loading;
+      editor.readOnly = !!doc.loading || doc.readOnly;
       if (editor.value !== doc.text) editor.value = doc.text;
       if (showingPreview && previewText !== doc.text) {
         previewText = doc.text;
@@ -222,7 +228,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       frontmatterToggle.title = showFrontmatter ? "Hide frontmatter" : "Show frontmatter in preview";
       setHidden(metadata, !showFrontmatter);
 
-      let label = "Saved", tone = "good";
+      let label = doc.readOnly ? "Read only" : "Saved", tone = "good";
       if (doc.failure) {
         label = doc.failure.message || "Could not reach Monitor.";
         tone = "warn";
@@ -310,8 +316,48 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     return closeState;
   };
 
+  let inbox;
   return {
-    type: { title: "File editor", icon: "▤", minSize: { width: 290, height: 220 }, mount },
+    type: { title: "File editor", icon: "▤", minSize: { width: 290, height: 220 },
+      mount: (root, view) => mountDocument(root, view, documents.get(view.id)) },
+    inboxType: {
+      title: "Inbox", icon: "▤", singleton: true, minSize: { width: 290, height: 220 },
+      mount(root, view) {
+        const lifetime = new AbortController();
+        const panel = element("div", "view-body");
+        const feedback = status(panel, "Opening inbox.md…");
+        root.append(panel);
+        let unmount;
+        async function open() {
+          retry.hidden = true;
+          try {
+            const target = await request("/api/tasks", { action: "open-inbox" }, false, lifetime.signal);
+            if (lifetime.signal.aborted) return;
+            inbox = register(target);
+            panel.remove();
+            unmount = mountDocument(root, view, inbox);
+          } catch (error) {
+            if (!lifetime.signal.aborted) {
+              setText(feedback, error.message);
+              retry.hidden = false;
+            }
+          }
+        }
+        const retry = button(panel, "Retry", open);
+        void open();
+        return () => {
+          lifetime.abort();
+          unmount?.();
+        };
+      },
+    },
+    async flushInbox() {
+      if (inbox && !await save(inbox)) throw new Error("Save inbox.md before processing it.");
+    },
+    async openTask(id, origin, signal) {
+      const target = await request("/api/tasks", { action: "open-task", id }, false, signal);
+      if (!signal.aborted) showDocument(target, origin);
+    },
     async openCodexLink(session, destination, wiki, origin, signal) {
       const target = await send({ action: "follow-codex", session, destination, wiki });
       if (!signal.aborted) showDocument(target, origin);

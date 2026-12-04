@@ -630,9 +630,11 @@ export function codexPanel(request, stream, openCodexLink) {
       function chatControls() {
         const badge = !online || current.loading ? null : current.session.active ? workingBadge : readyBadge;
         if (view.badge !== badge) view.setBadge(badge);
-        setDisabled(send, !online || busy || readingImages || current.loading || current.session.active);
+        const backgroundTask = !!current?.session?.backgroundTask;
+        setDisabled(send, backgroundTask || !online || busy || readingImages || current.loading || current.session.active);
+        setDisabled(composer, backgroundTask);
         const imageLimit = attachedCatalog?.imageAttachments?.count;
-        setDisabled(addMedia, busy || readingImages || !imageLimit || attachments.length >= imageLimit);
+        setDisabled(addMedia, backgroundTask || busy || readingImages || !imageLimit || attachments.length >= imageLimit);
         for (const row of previewRows.values()) setDisabled(row.removeButton, busy || readingImages);
         for (const control of [turnModel, turnEffort, turnAccess])
           setDisabled(control, send.disabled || !attachedCatalog?.turnSettings || !attachedCatalog.models.length);

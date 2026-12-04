@@ -301,26 +301,28 @@ class Harness:
         self.events.publish(Event("job." + terminal, job.work.scope))
         return status
 
-    def submit_work(self, request, *, workflow_id=None, turn_id=None):
+    def submit_work(self, request, *, workflow_id=None, turn_id=None, job_id=None):
         for grant in request.grants:
             self.catalog.describe(grant.ref)
         if request.for_next_turn and (not workflow_id or not turn_id):
             raise ValueError("A result for a later turn requires call and turn IDs.")
-        work = self.queue.enqueue(request, workflow_id=workflow_id, turn_id=turn_id)
+        work = self.queue.enqueue(request, workflow_id=workflow_id, turn_id=turn_id, job_id=job_id)
         self.events.publish(Event("job.queued", work.scope))
         return work
 
     def cancel_work(self, work):
         ident = work.scope.job_id
         with self._lock:
-            changed = self.queue.cancel(ident)
-            if ident in self._background:
-                self._background[ident][1].set()
+            try:
+                changed = self.queue.cancel(ident)
+            finally:
+                if ident in self._background:
+                    self._background[ident][1].set()
         if changed:
             status = self.queue.status(ident)
             self.events.publish(Event("job." + status, work.scope))
 
-    def _claim_next(self, worker, accelerator_available):
+    def _claim_next(self, worker, accelerator_available, job_id):
         with self._lock:
             if self._active is not None and not self._admitted:
                 return None, "waiting for foreground startup"
@@ -334,7 +336,11 @@ class Harness:
             reason = "waiting for a queued job"
             active = tuple(self._reservations.values())
             for work in self.queue.queued():
+                if job_id is not None and work.scope.job_id != job_id:
+                    continue
                 request = work.request
+                if request.targeted and job_id is None:
+                    continue
                 if request.capability not in worker.capabilities or request.cloud != worker.cloud:
                     continue
                 profile = worker.estimate(work)
@@ -361,9 +367,9 @@ class Harness:
                     return (work, token), None
         return None, reason
 
-    def run_next(self, worker, *, accelerator_available=None, waiting=lambda _text: None):
-        """Claim and run one eligible job on the calling worker thread."""
-        claim, reason = self._claim_next(worker, accelerator_available)
+    def run_next(self, worker, *, accelerator_available=None, waiting=lambda _text: None, job_id=None):
+        """Claim and run one eligible job. Targeted requests require their exact job ID."""
+        claim, reason = self._claim_next(worker, accelerator_available, job_id)
         if claim is None:
             waiting(reason)
             return None
@@ -385,8 +391,9 @@ class Harness:
         finally:
             with self._lock:
                 try:
+                    retain = terminal == "completed" or (terminal == "cancelled" and work.request.retain_result_on_cancel)
                     terminal = self.queue.finish(work, worker.id, terminal,
-                                                 artifact if terminal == "completed" else None) or terminal
+                                                 artifact if retain else None) or terminal
                 except Exception:
                     terminal = "interrupted"
                     raise

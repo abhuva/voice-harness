@@ -108,7 +108,7 @@ class CodexBridge:
         route = SESSION_ROUTE.fullmatch(endpoint)
         watch = bool(route and route[2] == "events")
         allowed = (endpoint in ("/v1/catalog", "/v1/sessions", "/v1/usage") or watch) if handler.command == "GET" else (
-            endpoint == "/v1/sessions" or route and route[2] not in ("events", "location"))
+            endpoint == "/v1/sessions" or route and route[2] not in ("events", "location", "task-result"))
         if not separator or not allowed or ident != "local" and ident not in peers:
             return handler.json(404, {"error": "Unknown Codex host or route."})
         http = None

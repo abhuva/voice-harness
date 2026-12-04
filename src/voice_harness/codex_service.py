@@ -24,7 +24,7 @@ REMOTE_PORT = 18774
 BODY_LIMIT = 64 * 1024
 FRAME_LIMIT = 16 * 1024 * 1024
 KEY = re.compile(r"[A-Za-z0-9_-]{43,128}")
-SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|location|send|send-media|stop|approve)")
+SESSION_ROUTE = re.compile(r"/v1/sessions/([0-9a-f]{32})/(events|location|send|send-media|stop|approve|task-result)")
 LOG = logging.getLogger(__name__)
 POSIX = os.name == "posix"
 
@@ -178,6 +178,8 @@ class CodexHandler(BaseHTTPRequestHandler):
                 if match and match[2] == "location" and scope == "local":
                     session = sessions.get(scope, match[1])
                     return self.json(200, {"root": session.record["root"]})
+                if match and match[2] == "task-result" and scope == "local":
+                    return self.json(200, sessions.lookup(scope, match[1]).task_result())
                 if match and match[2] == "events":
                     session = sessions.get(scope, match[1])
                     self.send_response(200)
@@ -192,10 +194,12 @@ class CodexHandler(BaseHTTPRequestHandler):
                 return self.json(200, {"session": sessions.create(scope, self.read_body())})
             else:
                 match = SESSION_ROUTE.fullmatch(self.path)
-                if match and match[2] not in ("events", "location"):
+                if match and match[2] not in ("events", "location", "task-result"):
                     media = match[2] == "send-media"
                     data = self.read_body(MEDIA_BODY_LIMIT if media else BODY_LIMIT)
-                    session = sessions.get(scope, match[1], for_stop=match[2] == "stop")
+                    session = sessions.lookup(scope, match[1])
+                    if match[2] != "stop" or not session.record.get("backgroundTask"):
+                        session.check_root(for_stop=match[2] == "stop")
                     if media or match[2] == "send":
                         session.send(data, media=media)
                     elif match[2] == "stop":

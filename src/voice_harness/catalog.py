@@ -78,6 +78,19 @@ class Catalog:
     def access(self, work):
         return ArtifactAccess(self, work)
 
+    def read_result(self, ref, job_id):
+        name, digest, info = self._lookup(ref)
+        if name is None or info.producer is None or info.producer.job_id != job_id:
+            raise VoiceError("This artifact is not a result of the selected job.")
+        return self._read(name, digest)
+
+    def _read(self, name, digest):
+        with (self.root / name).open("rb") as source:
+            data = source.read(16 * 1024 * 1024 + 1)
+        if sha256(data).hexdigest() != digest:
+            raise VoiceError("The saved artifact no longer matches its version.")
+        return data
+
 
 class ArtifactAccess:
     """A worker receives a view bound to its claimed input versions."""
@@ -86,11 +99,12 @@ class ArtifactAccess:
         self._catalog = catalog
         self._work = work
 
-    def _require_claim(self):
+    def _require_claim(self, *, saving_result=False):
         with self._catalog.state.connect() as db:
             status = db.execute("SELECT status FROM work WHERE id = ?",
                                 (self._work.scope.job_id,)).fetchone()
-        if status != ("running",):
+        late_result = saving_result and self._work.request.retain_result_on_cancel and status == ("cancelling",)
+        if status != ("running",) and not late_result:
             raise VoiceError("The artifact grant expired with its job.")
 
     def _lookup(self, ref):
@@ -108,15 +122,10 @@ class ArtifactAccess:
         name, digest, _ = self._lookup(ref)
         if name is None:
             raise VoiceError("Use the artifact's external source and revision to resolve it.")
-        path = self._catalog.root / name
-        with path.open("rb") as source:
-            data = source.read(16 * 1024 * 1024 + 1)
-        if sha256(data).hexdigest() != digest:
-            raise VoiceError("The saved artifact no longer matches its version.")
-        return data
+        return self._catalog._read(name, digest)
 
     def save_result(self, data, *, media_type="text/plain"):
-        self._require_claim()
+        self._require_claim(saving_result=True)
         scope = self._work.scope
         return self._catalog.save(data, media_type=media_type, source="job",
                                   revision=scope.job_id, producer=scope)

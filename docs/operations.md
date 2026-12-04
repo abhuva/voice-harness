@@ -81,6 +81,7 @@ ship and can be added to your sidebar from there.
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel |
+| Planning | Inbox, Tasks |
 | Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
@@ -1142,6 +1143,86 @@ results after a score completes.
 An earlier **Office only** preference maps to an approved worker named
 **Office PC** if it is registered. Use **Routing** to review the migrated
 choice or assign a different worker.
+
+## Task planning
+
+Open **Planning → Inbox** to edit `var/tasks/inbox.md`. Separate prose notes
+with a blank line or use a top-level Markdown list. Indent extra lines and
+paragraphs beneath a list item to keep them with that item. The editor saves to the actual UTF-8
+file. Dock **Tasks** beside **Inbox** and use **Save workspace** to keep the
+arrangement. If you have customized the sidebar, add **Inbox** and **Tasks**
+through **Modules**.
+
+The headless host captures new entries after five seconds without a file
+change. **Process inbox** flushes the open editor and captures immediately,
+including while the host is stopped. Reprocessing an unchanged entry keeps its
+existing task. Substantive changes to an already captured note create a new
+entry. Use **Edit** or **Add note** in Tasks to update an existing task.
+
+Select a task to read its original note, description, acceptance criteria, and
+progress. Expand it in the list or follow the subtask links. Use **Prerequisite**
+to add an existing task as a dependency. **Dependencies** and **Blocks** link
+both ways. A task waits for its prerequisites to be accepted. Reopening a task
+blocks its direct dependents that are waiting to run. Previously accepted work
+retains its acceptance. A parent with
+subtasks can be accepted once its children and prerequisites are done. The
+**Needs you** filter includes results awaiting review and tasks that need an
+operator decision. Use **Open Markdown** to view the generated document for a
+task or subtask. Progress notes and results survive a restart and are available
+under `var/tasks/documents/`.
+
+### Enable planning and execution
+
+Open **Task rules** in Tasks. The planning model and automatic execution are
+opt-in. Capture and task editing work before they are configured.
+
+- **Local planning model** takes a model name advertised on this machine in
+  **Chat → Local Model**. Use `backend/model` if more than one offer shares a
+  model name. New inbox notes get a brief and, when needed, subtasks. Ideas that
+  need more detail stay in Draft. **Plan with local model** requests planning
+  again on an eligible inbox task.
+- **Project name** and **Approved repository folder** scope execution to a
+  project in Tasks and one absolute Git repository path. Match the task's
+  project to this name. Capture can retain other projects for manual tracking.
+- For reports, choose the absolute path to the [Office review configuration](#office-pi-review)
+  and list the exact approved committed files. A ready report uses those files
+  at a specific commit. Use **Run Office review** for an individual task or enable automatic
+  reports to run eligible tasks in priority order.
+- A fix or feature can be run in a managed worktree using local Codex. **Run in Codex**
+  authorizes submission of the brief and accepted prerequisite results for that
+  attempt through the signed-in Codex account. Enable **Send ready fixes to
+  Codex in isolated worktrees** to authorize eligible fixes under the same
+  project rule. Features have a manual Run action. The background session uses
+  restricted access, disables inherited integrations, and checks for available
+  MCP servers before submitting the turn. Restart an older local Codex service
+  if Tasks reports a protocol mismatch. Open the saved session to inspect
+  activity and the worktree before integrating changes.
+
+Each worker result is attached to the task. **Accept** confirms it and unlocks
+dependents. **Stop** on a Codex task waits for the saved session to confirm the
+turn has ended. A confirmed stop pauses the task. A result Codex had already
+completed stays attached for review. An unconfirmed stop appears
+under **Needs you** with a link to the session. If a host restart interrupts an
+attempt, check the last progress note and any saved session before requesting
+another run. Completed Codex results remain readable after worktree cleanup.
+Changing a rule applies to jobs selected after the change. The headless host
+keeps working while Monitor is closed.
+
+### Task verification
+
+Run `scripts/test.ps1 -Pattern test_tasks.py` for synthetic intake, dependency,
+result, cancellation, and recovery fixtures. `test_workspace.py` checks the
+local UI contract and includes an embedded Monitor fixture when WebEngine is
+installed. `test_codex.py` exercises restricted background sessions using a
+synthetic App Server. `test_review.py` exercises scoped report delivery with a
+synthetic Office worker.
+
+For live acceptance, use a disposable Git repository and synthetic inbox notes.
+Check that a chosen local model produces a task, that an enrolled Office worker
+reports on the approved committed files, and that a signed-in Codex run leaves
+its result in its isolated worktree. Check that accepting a prerequisite changes
+the dependent task to Ready. Each worker needs its own installed runtime and
+configuration.
 
 ## Office Pi review
 

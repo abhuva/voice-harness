@@ -9,7 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
-from time import monotonic, time
+from time import monotonic, sleep, time
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -23,9 +23,11 @@ from voice_harness.codex_activity import turn_snapshot, turn_view, update_delta,
 from voice_harness.codex_bridge import CodexBridge
 from voice_harness.codex_rpc import CodexRpc, codex_executable
 from voice_harness.codex_service import CodexServer, key_file
+from voice_harness.codex_sessions import CodexSession
 from voice_harness.codex_startup import CodexStartup
 from voice_harness import codex_worktrees
 from voice_harness.contracts import VoiceError
+from voice_harness.task_workers import CodexStopUnconfirmed, CodexTaskWorker, CodexTransportError
 from voice_harness.workspace_app import WorkspaceServer
 
 try:
@@ -352,6 +354,142 @@ class CodexTests(unittest.TestCase):
                 self.until(stream, lambda state: not state["session"]["active"])
         self.assertEqual((Path(first["root"]) / "shared.txt").read_text(encoding="utf-8"), "First task follow-up\n")
         self.assertEqual((Path(second["root"]) / "shared.txt").read_text(encoding="utf-8"), "Second task\n")
+
+    def test_background_task_persists_result_and_refuses_interactive_authority(self):
+        self.init_project_git()
+        key = self.service.key
+        settings = {**self.isolated_settings(), "backgroundTask": True}
+        endpoint = "/v1/sessions"
+        self.assertTrue(self.request("GET", "/v1/catalog", key=key, server=self.service)[1]["backgroundTasks"])
+        self.assertEqual(self.request("PUT", endpoint, {**settings, "access": "full"}, key, self.service)[0], 409)
+        code, result = self.request("PUT", endpoint, settings, key, self.service)
+        self.assertEqual(code, 200, result)
+        self.assertTrue(result["session"]["backgroundTask"])
+        worktree = Path(result["session"]["root"])
+        path = f"{endpoint}/{settings['id']}"
+        self.assertEqual(self.request("PUT", path + "/send", {"id": uuid4().hex, "text": "Other turn"},
+                                      key, self.service)[0], 409)
+        request = {"id": settings["id"], "text": "Edit shared fixture: Background result"}
+        self.assertEqual(self.request("PUT", path + "/send", request, key, self.service)[0], 202)
+        deadline = monotonic() + 4
+        while monotonic() < deadline:
+            code, result = self.request("GET", path + "/task-result", key=key, server=self.service)
+            if code == 200 and result["status"] == "completed":
+                break
+            sleep(.025)
+        self.assertEqual(result["status"], "completed")
+        self.assertIn("Fixture", result["summary"])
+        restarted = self.restart()
+        self.assertEqual(self.request("GET", path + "/task-result", key=key, server=restarted), (200, result))
+        with self.response("GET", path + "/events", key=key, server=restarted) as stream:
+            restored = self.until(stream, lambda frame: bool(frame["turns"]))
+        self.assertIn("Fixture", json.dumps(restored["turns"]))
+        self.git(worktree, "switch", "-c", "fixture-changed-branch")
+        self.assertEqual(self.request("GET", path + "/location", key=key, server=restarted)[0], 409)
+        self.assertEqual(self.request("GET", path + "/task-result", key=key, server=restarted), (200, result))
+        self.assertEqual((self.project / "shared.txt").read_text("utf-8"), "Base text\n")
+
+    def test_task_worker_uses_the_restricted_service_and_reports_its_isolated_changes(self):
+        revision = self.init_project_git()
+        worker = CodexTaskWorker(self.root)
+        key, stages = uuid4().hex, []
+        with (patch("voice_harness.task_workers.PORT", self.service.server_port),
+              patch.object(worker.bridge.startup, "ensure")):
+            result = worker.run(key, {"repository": str(self.project), "title": "Fixture task",
+                                     "brief": "Edit shared fixture: Worker output\n" + chr(0x1F680) * 5500,
+                                     "previousSessions": []},
+                                Event(), stages.append)
+        self.assertEqual((result["revision"], result["session"], result["hasChanges"]), (revision, key, True))
+        self.assertIn("shared.txt", result["summary"])
+        self.assertIn("Preparing an isolated Git worktree.", stages)
+        self.assertEqual((Path(result["worktree"]) / "shared.txt").read_text("utf-8"), "Worker output\n")
+        self.assertEqual((self.project / "shared.txt").read_text("utf-8"), "Base text\n")
+
+    def test_background_task_refuses_unexpected_mcp_server_before_turn_start(self):
+        self.init_project_git()
+        key, settings = self.service.key, {**self.isolated_settings(), "backgroundTask": True}
+        code, result = self.request("PUT", "/v1/sessions", settings, key, self.service)
+        self.assertEqual(code, 200, result)
+        root = Path(result["session"]["root"])
+        (root / "fixture-unexpected-mcp").touch()
+        path = f"/v1/sessions/{settings['id']}"
+        data = {"id": settings["id"], "text": "Edit shared fixture: Should never run"}
+        self.assertEqual(self.request("PUT", path + "/send", data, key, self.service)[0], 202)
+        with self.response("GET", path + "/events", key=key, server=self.service) as stream:
+            stopped = self.until(stream, lambda frame: bool(frame["turns"]) and not frame["session"]["active"])
+        self.assertIn("available MCP server", stopped["notice"])
+        self.assertEqual((root / "shared.txt").read_text("utf-8"), "Base text\n")
+
+    def test_background_stop_before_send_persists_a_receipt(self):
+        self.init_project_git()
+        key, settings = self.service.key, {**self.isolated_settings(), "backgroundTask": True}
+        self.assertEqual(self.request("PUT", "/v1/sessions", settings, key, self.service)[0], 200)
+        path = f"/v1/sessions/{settings['id']}"
+        self.assertEqual(self.request("PUT", path + "/stop", {"id": settings["id"]}, key, self.service)[0], 202)
+        self.assertEqual(self.request("PUT", path + "/send", {"id": settings["id"], "text": "Late send"},
+                                      key, self.service)[0], 202)
+        result = self.request("GET", path + "/task-result", key=key, server=self.service)[1]
+        self.assertEqual(result["status"], "interrupted")
+        restarted = self.restart()
+        self.assertEqual(self.request("GET", path + "/task-result", key=key, server=restarted), (200, result))
+
+    def test_background_completion_is_hidden_until_terminal_save_recovers(self):
+        self.init_project_git()
+        key, settings = self.service.key, {**self.isolated_settings(), "backgroundTask": True}
+        self.assertEqual(self.request("PUT", "/v1/sessions", settings, key, self.service)[0], 200)
+        saved = CodexSession.save
+
+        def fail_terminal(session, record=None):
+            if record and record.get("taskResult"):
+                raise OSError("Fixture terminal write failed")
+            saved(session, record)
+
+        path = f"/v1/sessions/{settings['id']}"
+        with patch.object(CodexSession, "save", fail_terminal), self.assertLogs("voice_harness.codex_sessions", "ERROR"):
+            self.assertEqual(self.request("PUT", path + "/send", {"id": settings["id"], "text": "Fixture"},
+                                          key, self.service)[0], 202)
+            with self.response("GET", path + "/events", key=key, server=self.service) as stream:
+                self.until(stream, lambda frame: bool(frame["turns"]) and not frame["session"]["active"])
+            result = self.request("GET", path + "/task-result", key=key, server=self.service)[1]
+        self.assertEqual(result["status"], "persistence_failed")
+        recovered = self.request("GET", path + "/task-result", key=key, server=self.service)[1]
+        self.assertEqual(recovered["status"], "completed")
+        restarted = self.restart()
+        self.assertEqual(self.request("GET", path + "/task-result", key=key, server=restarted), (200, recovered))
+
+    def test_task_worker_polls_until_stop_is_confirmed_and_bounds_an_unconfirmed_stop(self):
+        worker = CodexTaskWorker(self.root)
+        key = uuid4().hex
+        path = f"/v1/sessions/{key}"
+        with patch.object(worker, "request", side_effect=[CodexTransportError("Fixture lost stop"), {"status": "running"},
+                                                         {}, {"status": "interrupted"}]) as request:
+            self.assertEqual(worker.confirm_stop(path, key, lambda _: None), {"status": "interrupted"})
+        self.assertEqual([(call.args[0], call.args[1]) for call in request.call_args_list],
+                         [("PUT", path + "/stop"), ("GET", path + "/task-result"),
+                          ("PUT", path + "/stop"), ("GET", path + "/task-result")])
+        with (patch.object(worker, "request", return_value={"status": "running"}),
+              patch("voice_harness.task_workers.CODEX_STOP_SECONDS", .05),
+              self.assertRaisesRegex(CodexStopUnconfirmed, "did not confirm")):
+            worker.confirm_stop(path, key, lambda _: None)
+
+    def test_transient_codex_status_failure_preserves_a_completed_result(self):
+        worker = CodexTaskWorker(self.root)
+        result = {"status": "completed", "summary": "Saved patch"}
+        stages = []
+        stop = Event()
+        with (patch.object(stop, "wait"),
+              patch.object(worker, "request", side_effect=[CodexTransportError("Fixture lost status"),
+                                                           {"status": "persistence_failed"}, result])):
+            self.assertEqual(worker.wait_for_result("/fixture", stop, stages.append), result)
+        self.assertEqual(stages, ["Reconnecting to Codex for the task result.", "Waiting for Codex to save the task result."])
+
+    def test_task_worker_refuses_old_background_service_before_sending(self):
+        worker = CodexTaskWorker(self.root)
+        with (patch.object(worker.bridge.startup, "ensure"),
+              patch.object(worker, "request", return_value={"backgroundTasks": True}) as request,
+              self.assertRaisesRegex(VoiceError, "Restart the local Codex service")):
+            worker.run(uuid4().hex, {"previousSessions": []}, Event(), lambda _: None)
+        self.assertEqual(request.call_args.args, ("GET", "/v1/catalog"))
 
     def test_isolated_task_branch_survives_failed_observation_and_legacy_records(self):
         self.init_project_git()

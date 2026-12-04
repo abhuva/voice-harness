@@ -21,6 +21,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Install and make a call](operations.md#windows-bundle) with the Windows speech bundle.
 - [Find the workspace panels and their controls](operations.md#desktop-window).
 - [Browse folders and files in Monitor](operations.md#file-explorer).
+- [Capture ideas and manage tasks in Monitor](operations.md#task-planning).
 - [Save workspaces, navigate the map, and customize themes](operations.md#named-workspaces).
 - [Connect and monitor Hermes chat](operations.md#hermes-chat).
 - [Run Codex sessions on this machine or Office PC](operations.md#codex-sessions).

@@ -16,6 +16,7 @@ import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
 import { fileExplorer } from "./file_explorer.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
+import { tasksPanel } from "./tasks.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
 import { sessions } from "./sessions.js";
@@ -253,6 +254,8 @@ async function start() {
     ...navigationPanels(navigation, id => store.openPanel(id), id => types[id]?.icon),
     codex: codexPanel(request, codexStream, editors.openCodexLink),
     fileExplorer: fileExplorer(request, editors.open),
+    taskInbox: editors.inboxType,
+    tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox")),
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };
   const view = id => L.view(id, { id });
