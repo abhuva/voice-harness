@@ -102,8 +102,9 @@ class ApplicationTests(unittest.TestCase):
         empty = Event()
 
         def capture(microphone, _recognize, _settings, stop, _stage, draft, *,
-                    capture_started, speech_started, minimum_words, **_):
+                    capture_started, speech_started, minimum_words, finish_words, **_):
             self.assertEqual(minimum_words, 0 if isinstance(microphone, PushToTalk) else 3)
+            self.assertEqual(finish_words, 3 if microphone is desktop else 0)
             if microphone not in seen_inputs:
                 seen_inputs.add(microphone)
                 capture_started()

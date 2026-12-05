@@ -1,6 +1,7 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from threading import Event
+from time import sleep
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -14,6 +15,13 @@ from voice_harness.echo import EchoProcessor, FRAME_SAMPLES, PlaybackReference
 from voice_harness.microphone import WindowsMicrophone
 from voice_harness.render_device import ReferencedOutput
 from voice_harness.speech_input import SpeechInput
+
+
+class ImmediateDecoder(ThreadPoolExecutor):
+    def submit(self, operation, *args):
+        result = Future()
+        result.set_result(operation(*args))
+        return result
 
 
 class BargeAudioTests(unittest.TestCase):
@@ -216,6 +224,115 @@ class BargeAudioTests(unittest.TestCase):
         self.assertEqual(device.read.call_count, len(pattern))
         self.assertIn(6000, np.concatenate([call.args[0] for call in accepted.call_args_list]))
         self.assertAlmostEqual(microphone.last_speech_at, 0.22)
+
+    def test_recognized_words_finish_desktop_dictation_under_constant_noise(self):
+        for finish, extra, expected, endpoint in (
+            (4.0, False, "Starting our call and also", 45),
+            (4.0, True, "Starting our call and also this", 70),
+            (3.0, False, "Starting our call and also", 35),
+        ):
+            with self.subTest(finish=finish, extra=extra):
+                levels = ([4000] * 5 + [0] * 24 + [4500] + [0] * 6 +
+                          [5000 if extra else 0] + [0] * 3 + [300] * 70)
+                # The shorter finish uses continuous noise immediately after the two-word tail.
+                if finish == 3.0:
+                    levels[33:] = [300] * 70
+                mic, device = self.finish_input(levels)
+                recognized = {
+                    4000: "Starting our call", 4500: "and also", 5000: "this", 300: "", 0: "",
+                }
+                recognizer = Mock()
+                recognizer.transcribe.side_effect = lambda samples: recognized[int(samples.max())]
+                with patch("voice_harness.dictation.ThreadPoolExecutor", ImmediateDecoder):
+                    result = capture_turn(mic, lambda *_: nullcontext(recognizer),
+                                          CallInput(chunk=0.3, paragraph=10.0, finish=finish), Event(), Mock(),
+                                          Mock(), capture_started=Mock(), speech_started=Mock(),
+                                          reply_pending=lambda: False, minimum_words=3, finish_words=3)
+                self.assertEqual(result, expected)
+                self.assertGreaterEqual(device.read.call_count, endpoint * 10)
+                self.assertLessEqual(device.read.call_count, (endpoint + 2) * 10)
+
+    def test_speech_buffered_after_the_deadline_can_extend_the_desktop_turn(self):
+        deadline_result = Future()
+        deadline_decode = None
+
+        class DelayedDecoder(ImmediateDecoder):
+            def submit(self, operation, *args):
+                nonlocal deadline_decode
+                if operation.__name__ == "decode" and args[-2] == 45:
+                    deadline_decode = (operation, args)
+                    return deadline_result
+                return super().submit(operation, *args)
+
+        def finish_old_decode(index):
+            if index == 500:
+                operation, args = deadline_decode
+                deadline_result.set_result(operation(*args))
+
+        levels = [4000] * 5 + [0] * 40 + [5000] * 4 + [0] * 60
+        mic, device = self.finish_input(levels, finish_old_decode)
+        recognizer = Mock()
+        phrases = {4000: "Starting our call", 5000: "I am still speaking"}
+        recognizer.transcribe.side_effect = lambda samples: phrases.get(int(samples.max()), "")
+        with patch("voice_harness.dictation.ThreadPoolExecutor", DelayedDecoder):
+            result = capture_turn(mic, lambda *_: nullcontext(recognizer),
+                                  CallInput(chunk=0.3, paragraph=10.0), Event(), Mock(), Mock(),
+                                  capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
+                                  minimum_words=3, finish_words=3)
+        self.assertEqual(result, "Starting our call I am still speaking")
+        self.assertGreaterEqual(device.read.call_count, 890)
+        self.assertLessEqual(device.read.call_count, 910)
+
+    def test_pending_recognition_can_extend_the_desktop_turn(self):
+        checking, release, recorded_past_deadline = Event(), Event(), Event()
+        levels = [4000] * 5 + [0] * 24 + [5000] + [0] * 3 + [300] * 70
+
+        def pace_frame(index):
+            if index % 10 == 0:
+                sleep(0.001)
+            if index == 490:
+                recorded_past_deadline.set()
+                self.assertTrue(release.wait(2))
+
+        def transcribe(samples):
+            peak = samples.max()
+            if peak == 5000:
+                checking.set()
+                self.assertTrue(release.wait(2))
+                return "please keep listening"
+            return "Starting our call" if peak == 4000 else ""
+
+        mic, device = self.finish_input(levels, pace_frame)
+        recognizer = Mock()
+        recognizer.transcribe.side_effect = transcribe
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(capture_turn, mic, lambda *_: nullcontext(recognizer),
+                                 CallInput(chunk=0.3, paragraph=10.0), Event(), Mock(), Mock(),
+                                 capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
+                                 minimum_words=3, finish_words=3)
+            try:
+                self.assertTrue(checking.wait(2))
+                self.assertTrue(recorded_past_deadline.wait(2))
+                self.assertFalse(result.done())
+            finally:
+                release.set()
+            self.assertEqual(result.result(3), "Starting our call please keep listening")
+        self.assertGreaterEqual(device.read.call_count, 700)
+        self.assertLess(device.read.call_count, len(levels) * 10)
+
+    def finish_input(self, levels, before_read=lambda _: None):
+        frames = iter(enumerate(level for level in levels for _ in range(10)))
+        device, processor = Mock(), Mock()
+
+        def read(_):
+            for index, level in frames:
+                before_read(index)
+                return np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), index / 100, 0
+            return None
+
+        device.read.side_effect = read
+        processor.clean.side_effect = lambda pcm, at: (pcm, 1.0, False)
+        return SpeechInput(device, processor, Mock()), device
 
     def test_playback_fades_last_sample_and_discards_queued_audio(self):
         token = Event()

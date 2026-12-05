@@ -9,15 +9,20 @@ class PauseChunks:
     # 100 ms microphone blocks. Bound the work of one decode even without pauses.
     max_blocks = 80
 
-    def __init__(self, pause_seconds, paragraph_seconds, submit):
+    def __init__(self, pause_seconds, paragraph_seconds, submit, *, decode_interval=None):
         self.pause_blocks = round(pause_seconds * 10)
         self.paragraph_blocks = round(paragraph_seconds * 10)
         self.paragraph = 0
         self.phrase = 0
         self.submit = submit
+        self.decode_interval = decode_interval
         self.preroll = deque(maxlen=PRE_ROLL_SECONDS * 10)
         self.frames = []
         self.quiet = 0
+        self.position = 0
+        self.onset = None
+        self.chunk_start = 0
+        self.last_active = 0
 
     def accept(self, block, active):
         if active:
@@ -25,18 +30,30 @@ class PauseChunks:
                 self.flush()
                 self.paragraph += 1
             if self.quiet >= self.pause_blocks:
+                if self.decode_interval is not None:
+                    self.flush()
                 self.phrase += 1
             self.quiet = 0
         else:
             self.quiet += 1
+        self.position += 1
+        if active:
+            if self.onset is None:
+                self.onset = self.position - 1
+            self.last_active = self.position
         if not self.frames:
-            if not active:
+            if not active and (self.decode_interval is None or self.onset is None):
                 self.preroll.append(block)
                 return
+            self.chunk_start = self.position - 1
             self.frames.extend(self.preroll)
             self.preroll = deque(maxlen=3)
         self.frames.append(block)
-        if self.quiet >= self.pause_blocks or len(self.frames) >= self.max_blocks:
+        pause = self.quiet >= self.pause_blocks
+        if self.decode_interval is not None:
+            # Keep sending audio during a long pause, without decoding every quiet block.
+            pause = self.quiet == self.pause_blocks or self.position - self.chunk_start >= self.decode_interval
+        if pause or len(self.frames) >= self.max_blocks:
             self.flush()
 
     def break_phrase(self):
@@ -50,7 +67,9 @@ class PauseChunks:
 
         if self.frames:
             # Keep the ends of words, but spare the decoder a long silence.
-            end = len(self.frames) - max(0, self.quiet - 2)
-            self.submit(np.concatenate(self.frames[:end]), self.paragraph, self.phrase)
+            trim = max(0, self.quiet - 2) if self.decode_interval is None else 0
+            end = len(self.frames) - trim
+            speech_at = self.last_active if self.last_active > self.chunk_start else self.position
+            self.submit(np.concatenate(self.frames[:end]), self.paragraph, self.phrase, self.position, speech_at)
             self.preroll.extend(self.frames[end:])
             self.frames.clear()

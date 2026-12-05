@@ -469,15 +469,20 @@ the handset's recovery and replay behavior.
 - **Call** opens the microphone after preparing the saved TTS voice when
   unmuted and the recognizer when warm mode is selected. Speak after **Listening**.
   In dynamic mode, capture keeps up to two seconds of cleaned mic lead-in and
-  continues recording while speech recognition loads. The
-  default finish pause is four seconds. Chunk pauses can add words before the
-  turn is sent. The microphone stays open until the call ends.
+  continues recording while speech recognition loads. The microphone stays open
+  until the call ends.
 - While a desktop call is listening for a new turn, the recognizer must find
   at least three words in one phrase. The SST chunk pause separates phrases
   and defaults to one second. A brief “yeah” or “mhm” alone stays out of the
   transcript. The mic keeps buffering during the check. Once a phrase qualifies,
-  its opening words and the audio captured after it are available to dictation,
-  including short follow-ups before the finish pause.
+  its opening words and the audio captured after it are available to dictation.
+- **SST → Pause to finish (s)** sets the desktop speech window, four seconds by
+  default. The turn finishes when recognition has processed a window with fewer
+  than three words. Words can add up across chunks. A short follow-up stays in
+  the transcript, and steady noise only keeps the turn open if it produces
+  enough recognized words. Speech recorded while recognition catches up can
+  still extend the turn. Hands-free phone calls use an audio pause, and
+  push-to-talk finishes on release.
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
@@ -489,8 +494,8 @@ the handset's recovery and replay behavior.
   is confirmed. If the earlier delivery fails or stays uncertain, the app keeps
   the draft in the window and stops. Review the request with the provider used
   for that turn before starting a new call.
-- Brief microphone gaps during dictation are filled with silence, up to 100 ms
-  per utterance. The finish-pause timer uses captured audio. If the loss exceeds
+- Brief microphone gaps during desktop dictation are filled with silence, up to
+  100 ms per utterance. The finish window uses captured audio time. If the loss exceeds
   that limit, the app marks the draft **Not sent · microphone dropout** and
   keeps the call open. Pause for the configured finish interval, then speak
   again when the status returns to **Listening**. If the capture device stops,
@@ -1651,6 +1656,10 @@ Audio fixtures also exercise two seconds of pre-roll, capture during a cold load
 short overlaps, and sustained speech with brief microphone loss during a reply.
 The desktop call fixture discards short idle phrases across chunk pauses and
 keeps the audio buffered while the recognizer confirms a longer phrase.
+Desktop dictation fixtures also exercise the editable speech window under
+steady noise, retain short follow-ups, count across chunks, and wait for a
+delayed decode. They check that speech already buffered when that decode
+settles can extend the turn.
 Recognition fixtures check expiry and reuse across calls in both residency modes.
 Settings fixtures check module-specific saves, failed writes, migration from
 version 1, and the saved model choices after a restart.
@@ -1758,6 +1767,9 @@ with that Kin configured. While the call is listening, make incidental sounds or
 say “yeah” and wait through a finish pause. Check that the call stays open without
 a new transcript or send. Speak a phrase of at least three words, then add a
 short follow-up before the finish pause and check that both arrive in one message.
+Repeat with steady background noise after speaking and check that the call
+submits one message after the speech window. Try a different **Pause to finish**
+value on the next call and compare how long you can pause mid-thought.
 Use two planned utterances
 to test interruption of an in-flight reply. Check that the second starts with
 its first words, playback fades promptly, and both utterances are delivered at

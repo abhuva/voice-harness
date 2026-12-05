@@ -14,8 +14,24 @@ WORDS = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 AUDIO_GAP = "[...]"
 
 
+class SpeechFinish:
+    def __init__(self, seconds, minimum_words):
+        self.window = round(seconds * 10)
+        self.recent_words = deque(maxlen=minimum_words)
+        self.through = 0
+
+    def decoded(self, through, speech_at, words):
+        self.through = through
+        # Recognizers return plain text, so words share the chunk's audio position.
+        self.recent_words.extend([speech_at] * min(words, self.recent_words.maxlen))
+
+    def deadline(self, onset):
+        oldest = self.recent_words[0] if len(self.recent_words) == self.recent_words.maxlen else onset
+        return oldest + self.window
+
+
 def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, capture_started, speech_started,
-                 reply_pending, minimum_words=0, timing=None):
+                 reply_pending, minimum_words=0, finish_words=0, timing=None):
     parts = []
     previous = None
     phrase = None
@@ -26,6 +42,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
     captured = Event()
     opening = None
     chars = 0
+    finish = SpeechFinish(settings.finish, finish_words) if finish_words else None
 
     class DecodeCancellation:
         def is_set(self):
@@ -45,7 +62,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
             append_text(" ", AUDIO_GAP)
             draft("".join(parts))
 
-    def decode(samples, paragraph, phrase_id):
+    def decode(samples, paragraph, phrase_id, through, speech_at):
         nonlocal previous, chars, phrase, words, confirmed
         if stop.is_set() or abandoned.is_set():
             return
@@ -53,22 +70,24 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
         if recognizer is None or stop.is_set() or abandoned.is_set():
             return
         text = recognizer.transcribe(samples).strip()
+        count = len(WORDS.findall(text)) if finish is not None or not confirmed else 0
         if text and not stop.is_set() and not abandoned.is_set():
             if not confirmed:
                 if phrase != phrase_id:
                     parts.clear()
                     previous, chars, words, phrase = None, 0, 0, phrase_id
-                words += len(WORDS.findall(text))
+                words += count
             separator = ("\n\n" if previous != paragraph else " ") if parts else ""
             append_text(separator, text)
             previous = paragraph
             if not confirmed:
                 if words < minimum_words:
-                    return
+                    return through, speech_at, count
                 speech_started()
                 confirmed = True
                 stage("Finishing your transcript" if captured.is_set() else "Recording · pause to finish")
             draft("".join(parts))
+        return through, speech_at, count
 
     lease = ExitStack()
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="dictation") as decoder:
@@ -97,21 +116,43 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
                 raise VoiceError("Dictation fell behind. This turn was not sent.")
             pending.append(decoder.submit(operation, *args))
 
-        def submit(samples, paragraph, phrase_id):
-            enqueue(decode, samples, paragraph, phrase_id)
+        def submit(samples, paragraph, phrase_id, through, speech_at):
+            enqueue(decode, samples, paragraph, phrase_id, through, speech_at)
 
-        chunks = PauseChunks(settings.chunk, settings.paragraph, submit)
+        # Limit the wait for evidence under sustained input while giving the recognizer usable chunks.
+        interval = min(20, max(10, finish.window)) if finish is not None else None
+        chunks = PauseChunks(settings.chunk, settings.paragraph, submit, decode_interval=interval)
+
+        def settle_decode():
+            result = pending.popleft().result()
+            if finish is not None and result is not None:
+                finish.decoded(*result)
 
         def accept(block, active):
             if opening is not None and opening.done():
                 opening.result()
             while pending and pending[0].done():
-                pending.popleft().result()
+                settle_decode()
             if block is None:
                 chunks.break_phrase()
                 enqueue(mark_gap)
             else:
                 chunks.accept(block, active)
+            if finish is None:
+                return None
+            if chunks.onset is None:
+                return False
+            deadline = finish.deadline(chunks.onset)
+            # With a very short pause setting, allow a usable first decode.
+            if chunks.position == deadline and (finish.through or finish.window >= 10):
+                chunks.flush()
+            if pending or finish.through < deadline:
+                return False
+            # Check the final buffered chunk while the device queues incoming frames.
+            chunks.flush()
+            if pending:
+                settle_decode()
+            return finish.through >= finish.deadline(chunks.onset)
 
         try:
             ended = microphone.capture(settings, stop, stage, accept,
@@ -128,7 +169,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
             chunks.flush()
             opening.result()
             while pending:
-                pending.popleft().result()
+                settle_decode()
         finally:
             abandoned.set()
             if opening is not None:

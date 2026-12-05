@@ -77,10 +77,15 @@ through model preparation. A new desktop turn that begins while listening stays
 provisional until STT finds three words in one phrase. The same decoded chunks
 carry the qualifying phrase and its continuation into the draft.
 [Desktop turn confirmation](adr/044-desktop-turn-confirmation.md)
+Desktop dictation decides when to finish using the three latest recognized words
+and audio time covered by completed decoding. Capture keeps supplying bounded
+chunks while recognition runs, even through sustained noise or a pause. The
+recognizer returns text per chunk, so word positions are estimated from that
+chunk's captured audio. [Desktop turn finish](adr/054-desktop-turn-finish.md)
 Capture buffers overlap audio until the speaking span
 has enough sustained speech to interrupt, or the reply ends with speech still active.
-Brief capture losses use a bounded silence fill while timing waits for a clean
-finish pause. Larger losses discard the current turn and keep the capture stream
+Brief desktop capture losses use a bounded silence fill. Larger losses discard
+the current turn and keep the capture stream
 open. The next attempt waits for a full pause and gets a fresh turn ID. Any prior
 delivery retains its original claim and confirmation path.
 Live replies are limited to 512 KiB at the provider boundary and eight queued
