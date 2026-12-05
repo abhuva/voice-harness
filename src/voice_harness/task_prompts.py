@@ -5,8 +5,7 @@ from pathlib import Path
 import re
 
 from .contracts import VoiceError
-from .workspace_documents import DocumentVersion
-from .workspace_explorer import local_file, path_parts
+from .local_files import DocumentVersion, local_file, path_parts
 
 
 DEFAULT_PROMPT = Path(__file__).with_name("prompts") / "task-planning.md"

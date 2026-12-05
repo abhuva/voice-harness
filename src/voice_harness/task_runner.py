@@ -11,9 +11,9 @@ from uuid import uuid4
 
 from .contracts import VoiceError
 from .hardware import available_nvidia_vram
+from .local_files import DocumentVersion
 from .task_documents import publish_documents
 from .task_store import PLAN_SOURCE_LIMIT, PLAN_TOO_LONG, execution_problem, fields, new_task, task_graph
-from .workspace_documents import DocumentVersion
 
 
 SCAN_INTERVAL = 1

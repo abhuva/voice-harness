@@ -1,7 +1,5 @@
 """Read and update explicitly opened local text files."""
 
-from codecs import BOM_UTF8
-from dataclasses import dataclass
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -15,54 +13,16 @@ from urllib.parse import unquote, urlsplit
 from PyQt6.QtCore import QLockFile
 
 from .contracts import VoiceError
-from .workspace_explorer import document_kind, local_file, path_parts
+from .local_files import DocumentVersion, TEXT_LIMIT, local_file, path_parts
+from .workspace_explorer import document_kind
 
 
-TEXT_LIMIT = 1024 * 1024
 EDITOR_REQUEST_LIMIT = 6 * TEXT_LIMIT + 1024
-LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 
 class DocumentChanged(VoiceError):
     def __init__(self):
         super().__init__("The file changed on disk. Your edits are still in the editor.")
-
-
-@dataclass(frozen=True)
-class DocumentVersion:
-    text: str
-    revision: str
-    encoding: str
-    newline: str
-
-    @classmethod
-    def read(cls, path):
-        try:
-            with path.open("rb") as file:
-                data = file.read(TEXT_LIMIT + 1)
-        except OSError:
-            raise VoiceError("Could not read the file.") from None
-        if len(data) > TEXT_LIMIT:
-            raise VoiceError("The editor supports files up to 1 MiB.")
-        encoding = "utf-8-sig" if data.startswith(BOM_UTF8) else "utf-8"
-        try:
-            text = data.decode(encoding)
-            if "\x00" in text:
-                raise ValueError
-        except ValueError:
-            raise VoiceError("The editor supports UTF-8 text files.") from None
-        newline = LINE_ENDING.search(text)
-        return cls(LINE_ENDING.sub("\n", text), sha256(data).hexdigest(),
-                   encoding, newline[0] if newline else "\n")
-
-    def encode(self, text):
-        try:
-            data = text.replace("\n", self.newline).encode(self.encoding)
-        except UnicodeError:
-            raise VoiceError("The edits contain invalid Unicode.") from None
-        if len(data) > TEXT_LIMIT:
-            raise VoiceError("The editor supports files up to 1 MiB.")
-        return data
 
 
 class WorkspaceDocuments:

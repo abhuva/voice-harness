@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from .contracts import VoiceError
 from .explorer_cache import ExplorerCache
+from .local_files import local_file, local_path, path_parts
 
 
 MARKDOWN_SUFFIXES = {".md", ".markdown", ".mdown", ".mkd"}
@@ -34,32 +35,6 @@ def document_kind(name):
     if suffix in TEXT_SUFFIXES or name.lower() in TEXT_NAMES:
         return "text"
     return None
-
-
-def path_parts(parts):
-    if not isinstance(parts, list) or any(
-            not isinstance(part, str) or part in ("", ".", "..")
-            or any(char in part for char in "/\\:\x00") for part in parts):
-        raise VoiceError("Choose an entry under the explorer root.")
-    return tuple(parts)
-
-
-def local_path(root, parts):
-    candidate = root.joinpath(*parts)
-    try:
-        path = candidate.resolve(strict=True)
-        if str(root).startswith(("\\\\", "//")) or path != candidate or not path.is_relative_to(root):
-            raise OSError
-        return path
-    except (OSError, ValueError, RuntimeError):
-        raise VoiceError("The selected entry is unavailable under the explorer root.") from None
-
-
-def local_file(root, parts):
-    path = local_path(root, parts)
-    if not path.is_file():
-        raise VoiceError("Choose a file to open.")
-    return path
 
 
 def scan_directory(path, *, probe, cancelled):
