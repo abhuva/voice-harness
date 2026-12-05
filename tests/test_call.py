@@ -113,6 +113,7 @@ class CallTests(unittest.TestCase):
         processor.clean.side_effect = lambda samples, at: (samples, 1.0, False)
         microphone = SpeechInput(device, processor, Mock())
         draft_ready = Event()
+        input_drained = Event()
         pattern = ([(4000, 0)] * 20 + [(0, 0)] * 10 +
                    [(6200, 65)] + [(6200, 0)] * 29 + [(0, 0)] * 90)
         frames = iter(enumerate(pattern))
@@ -122,7 +123,10 @@ class CallTests(unittest.TestCase):
                 return None
             item = next(frames, None)
             if item is None:
-                self.fail("The recovered turn did not finish")
+                # The next capture can drain the quiet tail while the reply is pending.
+                input_drained.set()
+                self.assertTrue(self.stop.wait(2), "The recovered turn did not finish")
+                return None
             index, (amplitude, missing) = item
             if index == 30:
                 self.assertTrue(draft_ready.wait(2))
@@ -138,9 +142,13 @@ class CallTests(unittest.TestCase):
             if message.body == "Reply to recovered turn." and message.status == "":
                 self.stop.set()
 
+        def respond(*_):
+            self.assertTrue(input_drained.wait(2), "The microphone did not drain the quiet tail")
+            yield "Reply to recovered turn."
+
         device.read.side_effect = read
         self.recognizer.transcribe.side_effect = transcribe
-        self.provider.send.return_value = (text for text in ["Reply to recovered turn."])
+        self.provider.send.side_effect = respond
         provider = SimpleNamespace(send=lambda req, stop: reply_events(self.provider.send(req.text, stop), stop))
         run_call(microphone, lambda *_: nullcontext(self.recognizer), None, provider, self.state,
                  CallInput(chunk=0.1, finish=0.4), self.stop, Mock(), update, Mock(),
