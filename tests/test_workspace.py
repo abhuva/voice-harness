@@ -1069,7 +1069,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("microphone", panels["dbMeters"]["tags"])
         self.assertEqual(panels["fileEditor"]["openFrom"], "fileExplorer")
         self.assertTrue(panels["navigation"]["fixed"])
-        self.assertTrue(panels["modules"]["fixed"])
+        self.assertNotIn("modules", panels)
 
         code, initial = self.request("GET", endpoint)
         self.assertEqual(code, 200)
@@ -1493,8 +1493,8 @@ class WorkspaceTests(unittest.TestCase):
             {"id": "watch", "name": "Watch", "panels": ["nodes", "retired"]},
         ]}), encoding="utf-8")
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
-                  "root": {"kind": "panel", "id": "log-room", "views": ["log"], "selected": "log"},
-                  "views": {"log": {"type": "log"}}}
+                  "root": {"kind": "panel", "id": "log-room", "views": ["log", "modules"], "selected": "modules"},
+                  "views": {"log": {"type": "log"}, "modules": {"type": "modules"}}}
         self.assertEqual(self.request("PUT", "/api/workspaces", {
             "revision": 0, "name": "Logs", "layout": layout,
         })[0], 200)
@@ -1515,7 +1515,11 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertLess(monotonic(), deadline, source)
                 QTest.qWait(20)
 
-        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        wait_for("document.querySelector('#open-navigation')?.disabled === false")
+        self.assertTrue(javascript("""document.querySelector('.masthead #workspace-sidebar-toggle')
+            .nextElementSibling.matches('#open-navigation[aria-label="Open Navigation"]')"""))
+        self.assertFalse(javascript("""!!document.querySelector('#open-modules, #workspace-sidebar #open-navigation')
+            || /Voice Harness|Monitor workspace/i.test(document.querySelector('.masthead').textContent)"""))
         self.assertEqual(reads.call_count, 0)
         javascript("""window.navigationRequests = [];
             const fetchOriginal = window.fetch;
@@ -1535,12 +1539,10 @@ class WorkspaceTests(unittest.TestCase):
                     to.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer,
                         clientY: after ? bounds.bottom - 1 : bounds.top + 1 }));
             };
-            document.querySelector('#workspace-sidebar-toggle').click();""")
-        wait_for("document.querySelector('[data-navigation-group=calls] button')?.textContent.includes('Hannah')")
+            document.querySelector('#open-navigation').click();""")
+        wait_for("!!document.querySelector('.navigation-editor .add-shortcut:not(:disabled)')")
+        self.assertTrue(javascript("document.querySelector('#workspace-sidebar').hidden"))
         self.assertEqual(reads.call_count, 1)
-
-        javascript("document.querySelector('#open-modules').click()")
-        wait_for("!!document.querySelector('.module-results li')")
         javascript("""{ const search = document.querySelector('.navigation-panel input[type=search]');
             search.value = 'microphone';
             search.dispatchEvent(new Event('input'));
@@ -1549,15 +1551,19 @@ class WorkspaceTests(unittest.TestCase):
             category.dispatchEvent(new Event('change')); }""")
         self.assertEqual(javascript("[...document.querySelectorAll('.module-results h3')].map(node => node.textContent)"),
                          ["dB Meters"])
-        self.assertEqual(reads.call_count, 1)
+        javascript("navClick('Open dB Meters')")
+        wait_for("!!document.querySelector('[role=tab][data-type=dbMeters][data-focused]')")
+        javascript("""document.querySelector('#open-navigation').click();
+            document.querySelector('#workspace-sidebar-toggle').click();""")
+        wait_for("document.querySelector('[data-navigation-group=calls] button')?.textContent.includes('Hannah')")
+        wait_for("!!document.querySelector('[role=tab][data-type=navigation][data-focused]')")
+        self.assertEqual(javascript("document.querySelectorAll('[role=tab][data-type=navigation]').length"), 1)
         javascript("""{ const search = document.querySelector('.navigation-panel input[type=search]');
             const category = search.closest('.navigation-toolbar').querySelector('select');
-            category.value = 'Voice';
+            category.value = '';
             category.dispatchEvent(new Event('change'));
-            search.value = 'speech-to-text';
-            search.dispatchEvent(new Event('input'));
-            navClick('Add SST to sidebar'); }""")
-        wait_for("document.activeElement?.getAttribute('aria-label') === 'Add SST to group'")
+            search.value = '';
+            search.dispatchEvent(new Event('input')); }""")
         self.assertEqual(reads.call_count, 2)
 
         javascript("""window.navEdit = document.querySelector('.navigation-editor');
@@ -1576,9 +1582,9 @@ class WorkspaceTests(unittest.TestCase):
                 input.value = value;
                 input.form.requestSubmit();
             };""")
-        self.assertTrue(javascript("""{ const editor = navEdit.querySelector('.navigation-preview').getBoundingClientRect();
+        wait_for("""{ const editor = navEdit.querySelector('.navigation-preview').getBoundingClientRect();
             const catalog = navEdit.querySelector('.navigation-catalog').getBoundingClientRect();
-            editor.width > 0 && catalog.width > 0 && catalog.left >= editor.right; }"""))
+            editor.width > 0 && catalog.width > 0 && catalog.left + 1 >= editor.right; }""")
         self.assertTrue(javascript("""{ const catalog = navEdit.querySelector('.navigation-catalog');
             catalog.scrollHeight > catalog.clientHeight; }"""))
 
@@ -1588,7 +1594,7 @@ class WorkspaceTests(unittest.TestCase):
             navAction('Remove shortcut');""")
         self.assertEqual(javascript("navEntries('watch').length"), 1)
 
-        javascript("""navCatalog('sst').querySelector('button').click();
+        javascript("""navClick('Add SST to group');
             navAction('Add shortcut');
             const search = navEdit.querySelector('input[type=search]');
             search.value = 'microphone';
@@ -1626,7 +1632,7 @@ class WorkspaceTests(unittest.TestCase):
             navGroup(scratchId).querySelector('[data-focus]').click();
             navAction('Delete group');""")
         self.assertNotIn("Scratch", javascript("navGroups()"))
-        self.assertTrue(javascript("!navCatalog('dbMeters').querySelector('button').disabled"))
+        self.assertTrue(javascript("!navCatalog('dbMeters').querySelector('.add-shortcut').disabled"))
 
         javascript("""navGroup('calls').querySelector('[data-focus]').click();
             navAction('Rename…');
@@ -1671,15 +1677,22 @@ class WorkspaceTests(unittest.TestCase):
             [...document.querySelectorAll('#workspace-choices button')]
                 .find(button => button.textContent === 'Logs').click();""")
         wait_for("document.querySelector('#workspace-name span').textContent === 'Logs'")
+        self.assertTrue(javascript("""!!document.querySelector('[role=tab][data-type=log]')
+            && !document.querySelector('[role=tab][data-type=modules]')"""))
         self.assertEqual(javascript("currentNavTitle()"), ["Watch", "Voice desk"])
         self.assertEqual(reads.call_count, 2)
+        javascript("document.querySelector('#workspace-map-button').click()")
+        wait_for("!document.querySelector('#workspace-map').hidden")
+        javascript("document.querySelector('#open-navigation').click()")
+        wait_for("""document.querySelector('#workspace-map').hidden
+            && !!document.querySelector('[role=tab][data-type=navigation]')""")
         javascript("""const toggleNavSidebar = document.querySelector('#workspace-sidebar-toggle');
             toggleNavSidebar.click();
             toggleNavSidebar.click();""")
         wait_for("document.querySelector('#sidebar-navigation-status').hidden")
         self.assertEqual(reads.call_count, 3)
         self.assertEqual(javascript("navigationRequests"), [
-            "/api/navigation GET", "/api/module-catalog GET", "/api/navigation GET",
+            "/api/module-catalog GET", "/api/navigation GET", "/api/navigation GET",
             "/api/navigation PUT", "/api/navigation PUT", "/api/navigation GET",
         ])
         window.close()

@@ -19,12 +19,15 @@
 <body>
   <header class="masthead">
     <div class="brand">
-      <button id="workspace-sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="workspace-sidebar"
+      <button id="workspace-sidebar-toggle" class="masthead-icon sidebar-toggle" type="button" aria-controls="workspace-sidebar"
         aria-expanded="false" aria-label="Workspace sidebar" title="Show workspace sidebar" disabled>
         <span aria-hidden="true"></span>
       </button>
+      <button id="open-navigation" class="masthead-icon" type="button" aria-label="Open Navigation"
+        title="Open Navigation" disabled>
+        <span aria-hidden="true">☷</span>
+      </button>
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-      <div><h1>Voice Harness</h1><p>Monitor workspace</p></div>
     </div>
     <div class="workspace-actions">
       <div class="host-control">
@@ -52,10 +55,6 @@
   </dialog>
   <div class="workspace-body">
     <nav id="workspace-sidebar" aria-label="Workspace sidebar" hidden>
-      <div class="action-list sidebar-catalog">
-        <button id="open-modules" type="button">Modules</button>
-        <button id="open-navigation" type="button">Navigation</button>
-      </div>
       <p id="sidebar-navigation-status" class="muted" role="status" hidden></p>
       <div id="navigation-groups"></div>
       <details open>

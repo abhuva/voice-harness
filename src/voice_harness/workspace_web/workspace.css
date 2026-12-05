@@ -45,8 +45,6 @@ p, h1, h2, h3 { margin: 0; }
   background: var(--masthead);
 }
 .brand { display: flex; align-items: center; gap: 13px; }
-.brand h1 { font-size: 1.17rem; font-weight: 660; letter-spacing: .015em; }
-.brand p { color: var(--muted); font-size: .8rem; }
 .brand-mark {
   display: grid;
   grid-template-columns: repeat(5, 3px);
@@ -106,7 +104,7 @@ p, h1, h2, h3 { margin: 0; }
   white-space: nowrap;
 }
 #theme::after { content: "↻"; color: var(--muted); }
-.sidebar-toggle {
+.masthead-icon {
   display: grid;
   place-items: center;
   width: 35px;
@@ -114,6 +112,8 @@ p, h1, h2, h3 { margin: 0; }
   flex: none;
   padding: 0;
   background: transparent;
+  font-size: 1.3rem;
+  line-height: 1;
 }
 .sidebar-toggle span {
   display: flex;
@@ -628,7 +628,6 @@ dialog::backdrop { background: #05090ac0; }
 
 @media (max-width: 620px) {
   .brand { gap: 8px; }
-  .brand h1 { font-size: 1rem; }
   .connection span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (max-width: 430px) {
