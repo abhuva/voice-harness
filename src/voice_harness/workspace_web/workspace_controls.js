@@ -8,7 +8,7 @@ function button(text, activate, className = "") {
   return control;
 }
 
-export function workspaceControls(workspace, specs, groups) {
+export function workspaceControls(workspace, specs, groups, reset) {
   const byId = id => document.getElementById(id);
   const jump = byId("group-jump");
   const editor = byId("group-editor");
@@ -30,10 +30,7 @@ export function workspaceControls(workspace, specs, groups) {
         info.panelId === "details-group" && info.placement !== "hidden");
     const view = workspace.open(id, { ...(multiple ? {} : { id }), params,
       placement: details ? { into: "details-group" } : "side" });
-    if (view) {
-      if (id === "desktopTile") workspace.navigation.overview();
-      else workspace.navigation.frame(view.panelId);
-    }
+    if (view) workspace.navigation.frame(view.panelId);
   }
   function refreshGroups() {
     const current = new Map(groups.groups().map(group => [group.id, group.title]));
@@ -121,6 +118,6 @@ export function workspaceControls(workspace, specs, groups) {
     renderOverview();
     overview.showModal();
   });
-  byId("reset").addEventListener("click", () => workspace.reset());
+  byId("reset").addEventListener("click", reset);
   return openPanel;
 }

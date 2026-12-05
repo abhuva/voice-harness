@@ -1260,16 +1260,21 @@ class WorkspaceTests(unittest.TestCase):
             "revision": 0, "name": "Desktop", "layout": {**layout, "monitorWallpaper": icon},
         })[0], 400)
         self.assertEqual(self.request("PUT", workspaces, {
+            "revision": 0, "name": "Desktop", "layout": {**layout, "monitorDesktop": 0},
+        })[0], 400)
+        self.assertEqual(self.request("PUT", workspaces, {
             "revision": 0, "name": "Desktop", "layout": layout,
         })[1]["layout"], layout)
         self.assertIsNone(self.request("PUT", workspaces, {"revision": 1, "select": "Default"})[1]["layout"])
         self.assertEqual(self.request("PUT", workspaces, {"revision": 2, "select": "Desktop"})[1]["layout"], layout)
 
         initial = self.request("GET", navigation)[1]
-        pin = {"panel": "desktopTile", "icon": icon}
+        pin = {"panel": "nodes", "icon": icon}
+        self.assertFalse(any(panel["id"] == "desktopTile" for panel in self.request("GET", "/api/module-catalog")[1]))
         self.assertEqual(self.request("GET", f"{navigation}/dock", auth=False)[0], 403)
         self.assertEqual(self.request("GET", f"{navigation}/dock"), (200, {"dock": []}))
         self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [pin, pin]})[0], 409)
+        self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [{"panel": "desktopTile"}]})[0], 409)
         self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [{"panel": "fileEditor"}]})[0], 409)
         self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [{**pin, "icon": wallpaper}]})[0], 400)
         saved = self.request("PUT", navigation, {**initial, "dock": [pin]})[1]
@@ -1277,6 +1282,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("PUT", navigation, {**initial, "dock": []})[1]["code"], "navigation-changed")
         # A sidebar-only client can still edit the groups without replacing the Dock.
         self.assertEqual(self.request("PUT", navigation, {"revision": 1, "groups": []})[1]["dock"], [pin])
+        self.server.navigation.path.write_text(json.dumps({
+            "schema": 3, "revision": 3, "dock": [{"panel": "desktopTile"}, pin],
+            "groups": [{"id": "ui", "name": "UI", "shortcuts": [
+                {"id": "desktop", "panel": "desktopTile"}, {"id": "theme", "panel": "colorThemes"},
+            ]}],
+        }), encoding="utf-8")
+        restored = self.request("GET", navigation)[1]
+        self.assertEqual(restored["dock"], [pin])
+        self.assertEqual(restored["groups"][0]["shortcuts"], [{"id": "theme", "panel": "colorThemes"}])
 
         for bad in ({"minimap": 1}, {"navigationSplit": True}, {"navigationSplit": 100}):
             self.assertEqual(self.request("PUT", preferences, bad)[0], 400)
@@ -1295,8 +1309,11 @@ class WorkspaceTests(unittest.TestCase):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
-                  "root": {"kind": "panel", "id": "nav", "views": ["navigation"], "selected": "navigation"},
-                  "views": {"navigation": {"type": "navigation"}}}
+                  "root": {"kind": "split", "id": "columns", "axis": "x", "weights": [3, 1], "children": [
+                      {"kind": "panel", "id": "nav", "views": ["navigation"], "selected": "navigation"},
+                      {"kind": "panel", "id": "legacy", "views": ["desktopTile"], "selected": "desktopTile"},
+                  ]},
+                  "views": {"navigation": {"type": "navigation"}, "desktopTile": {"type": "desktopTile"}}}
         self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
         window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
         self.addCleanup(sip.delete, window)
@@ -1389,13 +1406,13 @@ class WorkspaceTests(unittest.TestCase):
         wait_for("!!window.iconRetry")
         self.assertEqual(javascript("window.iconRetry"), {"usedFallback": True, "reads": 2, "recovered": True})
 
-        javascript("navButton('Open Desktop Tile').click()")
-        tab = "document.querySelector('[role=tab][data-type=desktopTile]')"
-        surface = "document.querySelector('[data-trellis-part=surface][data-type=desktopTile]')"
-        wait_for(f"{surface}?.getBoundingClientRect().width > 0")
-        self.assertEqual(javascript(f"getComputedStyle({surface}).backgroundColor"), "rgba(0, 0, 0, 0)")
-        self.assertEqual(javascript(f"getComputedStyle({tab}.closest('[data-trellis-part=panel]')).backgroundColor"),
-                         "rgba(0, 0, 0, 0)")
+        desktop = "document.querySelector('#workspace > .trellis[data-has-stage] > [data-trellis-part=backdrop]')"
+        desktop_toggle = "document.querySelector('#workspace-desktop-toggle')"
+        wait_for(f"{desktop}?.getBoundingClientRect().left > {divider}.getBoundingClientRect().left")
+        QTest.mouseMove(browser, point_for(desktop), 30)
+        self.assertTrue(javascript(f"{desktop_toggle}.getAttribute('aria-pressed') === 'true'"))
+        self.assertFalse(javascript("!!document.querySelector('[role=tab][data-type=desktopTile]') || "
+                                    "!!navButton('Open Desktop Tile')"))
         javascript("document.querySelector('#workspace-name').click()")
         wait_for("""{ const button = document.querySelector('#choose-workspace-wallpaper');
             const rect = button.getBoundingClientRect();
@@ -1422,12 +1439,17 @@ class WorkspaceTests(unittest.TestCase):
 
         javascript("document.querySelector('#workspace-minimap-toggle').click()")
         minimap = "document.querySelector('#workspace-minimap')"
-        wait_for(f"!{minimap}.hidden && !!{minimap}.querySelector('[data-view=desktopTile]')")
-        javascript(f"{minimap}.querySelector('[data-view=desktopTile]').click()")
+        miniature = f"{minimap}.querySelector('.minimap-desktop')"
+        wait_for(f"!{minimap}.hidden && !{miniature}.hidden && getComputedStyle({miniature}).backgroundImage !== 'none'")
+        self.assertTrue(javascript(f"getComputedStyle({miniature}).backgroundImage === "
+                                   f"getComputedStyle({desktop}).backgroundImage"))
+        javascript(f"{miniature}.click()")
         camera = f"parseFloat({minimap}.querySelector('.minimap-camera').style.width)"
         wait_for(f"{camera} < 85")
         javascript(f"{minimap}.querySelector('.minimap-fit').click()")
         wait_for(f"{camera} > 99")
+        javascript(f"{desktop_toggle}.click()")
+        wait_for(f"!{desktop} && {miniature}.hidden && {desktop_toggle}.getAttribute('aria-pressed') === 'false'")
         javascript("document.querySelector('#workspace-map-button').click()")
         wait_for(f"{minimap}.hidden && !document.querySelector('#workspace-map').hidden")
         javascript("document.querySelector('#workspace-dock [data-panel=nodes]').click()")
@@ -1435,6 +1457,10 @@ class WorkspaceTests(unittest.TestCase):
                  "!!document.querySelector('[role=tab][data-type=nodes][data-focused]')")
         javascript("document.querySelector('#workspace-dock [data-panel=nodes]').click()")
         self.assertEqual(javascript("document.querySelectorAll('[role=tab][data-type=nodes]').length"), 1)
+        wait_for(f"""{{
+            const tiles = [...{minimap}.querySelectorAll('.minimap-tile')];
+            tiles.length >= 2 && new Set(tiles.map(tile => getComputedStyle(tile).backgroundColor)).size >= 2;
+        }}""")
 
         close(window)
         reopened = WorkspaceWindow(self.server.origin, self.server.token, self.app)
@@ -1445,6 +1471,9 @@ class WorkspaceTests(unittest.TestCase):
         page = reopened.web_view.page()
         wait_for("!!document.querySelector('#workspace > .trellis[data-wallpaper]') && "
                  "!!document.querySelector('#workspace-dock img[src]') && !document.querySelector('#workspace-minimap').hidden")
+        self.assertTrue(javascript(f"!{desktop} && {desktop_toggle}.getAttribute('aria-pressed') === 'false'"))
+        javascript(f"{desktop_toggle}.click()")
+        wait_for(f"!!{desktop} && !{miniature}.hidden && {desktop_toggle}.getAttribute('aria-pressed') === 'true'")
         javascript("document.querySelector('#open-navigation').click()")
         wait_for(f"document.querySelector('.navigation-panes')?.style.getPropertyValue('--navigation-split') === "
                  f"'{moved - 3}%' && {divider}?.hidden === false")
@@ -1454,6 +1483,57 @@ class WorkspaceTests(unittest.TestCase):
         javascript("document.querySelector('#workspace-choices [aria-current=true]').click()")
         wait_for("!!document.querySelector('#workspace > .trellis[data-wallpaper]')")
         close(reopened)
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_monitor_toggles_fullscreen_and_keeps_a_compact_top_bar(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.resize(700, 500)
+        window.show()
+        window.activateWindow()
+        window.load_workspace()
+        page = window.web_view.page()
+        browser = window.web_view.focusProxy()
+        toggle = "document.querySelector('#workspace-fullscreen')"
+
+        def wait_until(predicate):
+            deadline = monotonic() + 6
+            while not predicate():
+                self.assertLess(monotonic(), deadline, "Monitor did not update its window state.")
+                QTest.qWait(20)
+
+        def wait_fullscreen(active):
+            pressed = json.dumps(str(active).lower())
+            wait_until(lambda: window.isFullScreen() == active
+                       and run_javascript(page, f"{toggle}.getAttribute('aria-pressed') === {pressed}"))
+
+        def click_fullscreen():
+            x, y = run_javascript(page, f"""{{ const box = {toggle}.getBoundingClientRect();
+                [box.x + box.width / 2, box.y + box.height / 2]; }}""")
+            QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
+
+        wait_until(lambda: run_javascript(page, "!document.querySelector('#open-navigation')?.disabled "
+                                               "&& !!document.querySelector('#workspace > .trellis')"))
+        self.assertEqual(run_javascript(page, "document.querySelector('.masthead').getBoundingClientRect().height"), 32)
+        run_javascript(page, "window.fullscreenFixture = document.querySelector('#workspace > .trellis');")
+        normal_size = window.size()
+        browser.setFocus()
+        QTest.keyClick(browser, Qt.Key.Key_F11)
+        wait_fullscreen(True)
+        click_fullscreen()
+        wait_fullscreen(False)
+        self.assertEqual(window.size(), normal_size)
+
+        window.showMaximized()
+        wait_until(window.isMaximized)
+        click_fullscreen()
+        wait_fullscreen(True)
+        QTest.keyClick(browser, Qt.Key.Key_F11)
+        wait_fullscreen(False)
+        self.assertTrue(window.isMaximized())
+        self.assertTrue(run_javascript(page, "window.fullscreenFixture === document.querySelector('#workspace > .trellis')"))
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_window_resizes_workspace_and_session_composer(self):
@@ -1537,6 +1617,7 @@ class WorkspaceTests(unittest.TestCase):
             else:
                 self.fail("Trellis did not initialize in the embedded Monitor window")
             open_url.assert_not_called()
+        self.assertTrue(javascript("!!document.querySelector('#workspace > .trellis[data-has-stage]')"))
 
         def wait_for(source):
             deadline = monotonic() + 5

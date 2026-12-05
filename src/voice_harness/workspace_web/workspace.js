@@ -6,13 +6,13 @@ import { diagnostics } from "./diagnostics.js";
 import { routing, settings } from "./configuration.js";
 import { workspaceControls } from "./workspace_controls.js";
 import { bindDock, bindSidebar, navigationClient } from "./workspace_navigation.js";
-import { desktopTile, workspaceWallpaper } from "./workspace_desktop.js";
+import { workspaceWallpaper } from "./workspace_desktop.js";
 import { workspaceImages } from "./workspace_images.js";
 import { bindMinimap } from "./workspace_minimap.js";
 import { navigationPanel } from "./navigation_panels.js";
 import { workspaceMap } from "./workspace_map.js";
 import { workspaceSwitcher } from "./workspace_switcher.js";
-import { GROUP_TYPE, migrateGroups } from "./workspace_layout.js";
+import { desktopLayout, GROUP_TYPE, migrateGroups } from "./workspace_layout.js";
 import { workspaceGroups } from "./workspace_groups.js";
 import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
@@ -68,6 +68,9 @@ if (/^[\w-]{43}$/.test(launchToken)) {
   sessionStorage.setItem("monitor-session", token);
 }
 if (location.hash) history.replaceState(null, "", "/");
+
+document.getElementById("workspace-fullscreen").addEventListener("click", () =>
+  window.open("/native/window/fullscreen", "_blank"));
 
 async function request(path, data, keepalive = false, signal) {
   const headers = { Authorization: `Bearer ${token ?? ""}` };
@@ -291,7 +294,6 @@ async function start() {
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
     navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon, images, preferences),
-    desktopTile,
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
@@ -307,21 +309,35 @@ async function start() {
     L.column([L.panel(view("sessions")), L.panel({ id: "details-group" }, view("log"))], [0.72, 0.28]),
   ], [0.67, 0.33]), { version: 1 });
   const restored = savedDocument(saved?.resume ?? saved?.layout);
+  let desktopVisible = restored?.monitorDesktop !== false;
   let switcher;
   const groups = workspaceGroups(types, restored?.monitorGroups, themes.scheme, () => switcher?.layoutChanged());
   const options = { types: { ...types, [GROUP_TYPE]: groups.type }, theme: themes.scheme,
-    navigation: "free", defaultLayout: initial,
-    onMissingType: type => ["host", "modules", "monitorSettings"].includes(type) ? "drop" : "placeholder" };
+    navigation: "free", defaultLayout: desktopLayout(initial, desktopVisible),
+    onMissingType: type => ["host", "modules", "monitorSettings", "desktopTile"].includes(type) ? "drop" : "placeholder" };
   const host = document.getElementById("workspace");
   let workspace;
   if (restored) {
     try {
-      workspace = createWorkspace(host, { ...options, document: restored });
+      workspace = createWorkspace(host, { ...options, document: desktopLayout(restored, desktopVisible) });
     } catch {
       host.replaceChildren();
     }
   }
   workspace ??= createWorkspace(host, options);
+  const desktopToggle = document.getElementById("workspace-desktop-toggle");
+  function renderDesktop() {
+    desktopToggle.setAttribute("aria-pressed", String(desktopVisible));
+  }
+  renderDesktop();
+  desktopToggle.disabled = false;
+  desktopToggle.addEventListener("click", () => {
+    if (switcher.busy || workspace.getSnapshot().dragging) return;
+    desktopVisible = !desktopVisible;
+    workspace.setDocument(desktopLayout(workspace.getDocument(), desktopVisible));
+    if (desktopVisible) workspace.navigation.overview();
+    renderDesktop();
+  });
   const wallpaper = workspaceWallpaper(workspace.element, images, () => switcher?.layoutChanged());
   wallpaper.restore(restored?.monitorWallpaper);
   function reportPresentation(text, failed) {
@@ -342,10 +358,11 @@ async function start() {
       Object.entries(layout.monitorGroups).map(([id, document]) => [id, omitEditors(document)])) };
     if (wallpaper.reference) snapshot.monitorWallpaper = wallpaper.reference;
     else delete snapshot.monitorWallpaper;
+    if (!desktopVisible) snapshot.monitorDesktop = false;
     return snapshot;
   }
   function restore(document) {
-    groups.restore(document ?? initial, document?.monitorGroups);
+    groups.restore(desktopLayout(document ?? initial, desktopVisible), document?.monitorGroups);
     if (suspended) {
       map.hide();
       suspended = null;
@@ -357,6 +374,8 @@ async function start() {
     captureSaved,
     captureMap: () => map.capture(),
     restore(layout) {
+      desktopVisible = layout?.monitorDesktop !== false;
+      renderDesktop();
       wallpaper.restore(layout?.monitorWallpaper);
       restore(savedDocument(layout));
     },
@@ -367,9 +386,11 @@ async function start() {
       switcher.setMapOpen(open);
       themes.setMapOpen(open);
       setMinimapMapOpen(open);
+      desktopToggle.disabled = open;
     },
   });
-  const defaultPreview = [...layoutRects(initial.root).values()].filter(entry => entry.node.kind === "panel")
+  const defaultPreview = [...layoutRects(desktopLayout(initial, true).root).values()]
+    .filter(entry => entry.node.kind === "panel")
     .map(({ rect }) => [rect.x, rect.y, rect.w, rect.h]);
   function showMap() {
     const state = switcher.state;
@@ -405,7 +426,8 @@ async function start() {
     workspace.update({ theme: scheme });
     groups.setTheme(scheme);
   }));
-  store.openPanel = workspaceControls(workspace, launchers, groups);
+  store.openPanel = workspaceControls(workspace, launchers, groups,
+    () => workspace.setDocument(desktopLayout(initial, desktopVisible), { animate: false }));
   bindSidebar(navigation, launchers, store.openPanel);
   function openInWorkspace(id) {
     if (suspended) {

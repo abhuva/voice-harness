@@ -1,7 +1,0 @@
-{
-  "id": "desktopTile",
-  "title": "Desktop Tile",
-  "category": "UI",
-  "summary": "Leave an open area in your layout that shows the workspace background.",
-  "tags": ["desktop", "wallpaper", "spacer"]
-}

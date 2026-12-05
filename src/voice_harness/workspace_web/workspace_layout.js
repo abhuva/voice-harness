@@ -1,4 +1,4 @@
-﻿import { emptyDocument, sanitize } from "./vendor/trellis.js";
+﻿import { emptyDocument, layoutRects, sanitize } from "./vendor/trellis.js";
 
 export const GROUP_TYPE = "window-group";
 
@@ -24,6 +24,28 @@ function panelId() {
 
 function split(before, after, axis) {
   return { kind: "split", id: panelId(), axis, weights: [1, 1], children: [before, after] };
+}
+
+function withoutStage(node) {
+  if (node?.kind === "stage") return node.child ?? null;
+  if (node?.kind !== "split") return node;
+  return { ...node, children: node.children.map(withoutStage) };
+}
+
+export function desktopLayout(layout, visible) {
+  const { root, views } = layout;
+  const nodes = [...layoutRects(root).values()].map(({ node }) => node);
+  const stage = nodes.find(node => node.kind === "stage");
+  if (!visible) return stage ? { ...layout, root: withoutStage(root) } : layout;
+  if (stage) return layout;
+
+  const desktop = { kind: "stage", id: "monitor-desktop" };
+  const legacyTile = nodes.find(node => node.kind === "panel" && node.views.length === 1 &&
+    views[node.selected]?.type === "desktopTile");
+  if (legacyTile) {
+    return { ...layout, root: mapTree(root, panel => panel === legacyTile ? desktop : panel) };
+  }
+  return { ...layout, root: root ? { ...split(desktop, root, "x"), weights: [1, 2] } : desktop };
 }
 
 export function migrateGroups(layout) {

@@ -13,6 +13,7 @@ export function bindMinimap(workspace, preferences, status) {
   const region = document.getElementById("workspace-minimap");
   const toggle = document.getElementById("workspace-minimap-toggle");
   const board = region.querySelector(".minimap-board");
+  const desktop = region.querySelector(".minimap-desktop");
   const tiles = region.querySelector(".minimap-tiles");
   const camera = region.querySelector(".minimap-camera");
   const nodes = new Map();
@@ -30,11 +31,13 @@ export function bindMinimap(workspace, preferences, status) {
 
     const { document: layout, focusedPanel } = workspace.getSnapshot();
     const entries = [...workspace.getLayoutRects().values()];
-    const stage = entries.find(({ node }) => node.kind === "stage")?.rect ?? whole;
+    const stage = entries.find(({ node }) => node.kind === "stage")?.rect;
+    desktop.hidden = !stage;
+    if (stage) place(desktop, stage);
     const panels = entries.filter(({ node }) => node.kind === "panel")
       .map(({ node, rect }) => ({ panel: node, rect, floating: false }));
     for (const { panel, rect: { x, y, w, h }, layer } of [...layout.floating].sort((a, b) => a.z - b.z)) {
-      const base = layer === "stage" ? stage : whole;
+      const base = layer === "stage" ? stage ?? whole : whole;
       panels.push({ panel, rect: { x: base.x + x * base.w, y: base.y + y * base.h,
         w: w * base.w, h: h * base.h }, floating: true });
     }
@@ -54,7 +57,8 @@ export function bindMinimap(workspace, preferences, status) {
       button.dataset.view = panel.selected;
       button.toggleAttribute("data-floating", floating);
       button.toggleAttribute("data-focused", focusedPanel === panel.id);
-      button.toggleAttribute("data-desktop", view?.type === "desktopTile");
+      const hue = [...(view?.type ?? name)].reduce((value, char) => (value * 31 + char.codePointAt(0)) % 360, 0);
+      button.style.setProperty("--minimap-panel-color", `hsl(${hue} 52% 56%)`);
       place(button, rect);
     });
     place(camera, workspace.navigation.camera);
@@ -82,6 +86,7 @@ export function bindMinimap(workspace, preferences, status) {
     if (!saved) status(preferences.error || "Could not save minimap visibility.", true);
     render();
   });
+  desktop.addEventListener("click", () => workspace.navigation.frame("stage"));
   region.querySelector(".minimap-fit").addEventListener("click", () => workspace.navigation.overview());
   board.addEventListener("click", event => { if (event.target === board) workspace.navigation.overview(); });
   for (const event of ["change", "focus", "navigate"]) workspace.on(event, schedule);

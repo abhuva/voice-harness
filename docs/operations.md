@@ -29,8 +29,10 @@ Kindroid calls. [Reply profiles](#reply-profiles)
 
 ## Desktop window
 
-Use the standard Windows controls to resize or maximize Monitor. Click the
-sidebar button at the top left to show or hide the panel launcher. The
+Use the standard Windows controls to resize or maximize Monitor. Press **F11**
+or click **Fullscreen** at the top right to enter fullscreen. Use either
+control again to return to the previous window state. Click the sidebar
+button at the top left to show or hide the panel launcher. The
 sidebar runs from the top bar to the status bar and the workspace resizes
 beside it. Click a group heading to expand or collapse it. Click an item to
 open or focus its panel. **New Codex panel** can open more than one. The
@@ -988,23 +990,23 @@ workspace to continue. [Workspace persistence decision](adr/057-resume-monitor-l
 
 ### Desktop Tile and Minimap
 
-Open **Desktop Tile** from Navigation to give the workspace an open area.
-The tile reveals the workspace background. Hover over the tile or focus
-its tab to reveal its controls. Drag the tab to move the tile and drag the
-docking divider to resize it.
+**Desktop Tile** starts enabled and gives the workspace an open area without
+a tab bar. Use **Desktop Tile** beside **Minimap** in the bottom-right corner
+to hide or show it. Drag the docking divider to resize the desktop area
+when it sits beside other panels.
 
 Open the workspace name menu and choose **Choose wallpaper…** to set a local
-PNG, JPEG, or WebP image behind the workspace. The same image stays in place
-as you move or zoom the panels. Choose **Remove wallpaper** to return to the
-theme background. The wallpaper follows the working layout across restarts.
-Use **Save workspace** or **Save workspace as…** to include the wallpaper
-and tile placement in a named layout.
+PNG, JPEG, or WebP image on the desktop. Choose **Remove wallpaper** to return
+to the theme background. The working layout remembers desktop visibility and
+wallpaper across restarts. Use **Save workspace** or **Save workspace as…** to
+include those settings and the tile placement in a named layout.
 
 Click **Minimap** in the bottom-right corner to show the current layout and
-its viewport outline. Select a tile to jump to that panel. Select **Fit**
-or click the empty part of the minimap to frame the whole layout. Monitor
-remembers the minimap setting when you restart. Use **Workspace Map** to open
-the collection of named layouts.
+its viewport outline. The minimap shows colored panel outlines and a
+wallpaper preview in the desktop area. Select a panel or the desktop preview
+to jump to it. Select **Fit** or click the empty part of the minimap to frame
+the whole layout. Monitor remembers the minimap setting when you restart.
+Use **Workspace Map** to open the collection of named layouts.
 
 ### Workspace Map
 
@@ -1824,14 +1826,15 @@ recover its saved arrangement. Zoom out to the full workspace, then use
 **Workspace Map**. Zoom in on a tile, return to the workspace, and open the
 map again to check that it fits the entire arrangement.
 
-Desktop fixtures cover image imports with synthetic raster files, wallpaper
-and Dock persistence, the minimap camera, and resizing Navigation with a mouse
-and the keyboard. For visible Windows acceptance, dock **Desktop Tile**, choose
-a test wallpaper, and save the workspace. Zoom into a panel using the minimap
-and use **Fit** to return. Drag the Navigation divider, pin two modules, and
-give one a test icon. Save navigation, switch workspaces, and restart Monitor.
-Check the workspace wallpaper, Dock images and order, minimap visibility,
-and divider position.
+Desktop fixtures cover image imports with synthetic raster files, migration of
+a saved Desktop Tile panel, desktop visibility and wallpaper persistence,
+the minimap camera, and resizing Navigation with a mouse and keyboard.
+For visible Windows acceptance, choose a test wallpaper and save the workspace.
+Check the thumbnail and panel colors in **Minimap**. Zoom into a panel using
+the minimap and use **Fit** to return. Toggle **Desktop Tile** off and on.
+Drag the Navigation divider, pin two modules, and give one a test icon.
+Save navigation, switch workspaces, and restart Monitor. Check the desktop,
+Dock images and order, minimap visibility, and divider position.
 
 For visible Windows acceptance, choose a disposable folder and resize the
 explorer panes. Create `hello.md` with the plus icon in the Files pane and
