@@ -68,8 +68,9 @@ shortcut or group name to open its actions. Use **Move up**, **Move down**, or
 label for that shortcut. **Use module name** restores its default label.
 **Delete group** removes the group and all its shortcuts from the draft.
 
-Use **Pin to Dock** in the catalog to add a larger shortcut to the center of
-the status bar. Each module has one Dock pin. In the **Dock** section of
+Use **Pin to Dock** in the catalog to add an icon shortcut to the center of
+the status bar. A populated Dock fits within the same bar height as the top bar.
+Each module has one Dock pin. In the **Dock** section of
 Navigation, drag pins to reorder them or use **Move up** and **Move down**.
 Choose **Change icon…** to select a local PNG, JPEG, or WebP image,
 **Use module icon** to restore the default, or **Remove from Dock**.
@@ -516,18 +517,17 @@ the handset's recovery and replay behavior.
   In dynamic mode, capture keeps up to two seconds of cleaned mic lead-in and
   continues recording while speech recognition loads. The microphone stays open
   until the call ends.
-- While a desktop call is listening for a new turn, the recognizer must find
+- While a hands-free call is listening for a new turn, the recognizer must find
   at least three words in one phrase. The SST chunk pause separates phrases
   and defaults to one second. A brief “yeah” or “mhm” alone stays out of the
   transcript. The mic keeps buffering during the check. Once a phrase qualifies,
   its opening words and the audio captured after it are available to dictation.
-- **SST → Pause to finish (s)** sets the desktop speech window, four seconds by
+- **SST → Pause to finish (s)** sets the shared hands-free speech window, four seconds by
   default. The turn finishes when recognition has processed a window with fewer
   than three words. Words can add up across chunks. A short follow-up stays in
   the transcript, and steady noise only keeps the turn open if it produces
   enough recognized words. Speech recorded while recognition catches up can
-  still extend the turn. Hands-free phone calls use an audio pause, and
-  push-to-talk finishes on release.
+  still extend the turn. Push-to-talk finishes on release.
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
@@ -539,12 +539,12 @@ the handset's recovery and replay behavior.
   is confirmed. If the earlier delivery fails or stays uncertain, the app keeps
   the draft in the window and stops. Review the request with the provider used
   for that turn before starting a new call.
-- Brief microphone gaps during desktop dictation are filled with silence, up to
-  100 ms per utterance. The finish window uses captured audio time. If the loss exceeds
-  that limit, the app marks the draft **Not sent · microphone dropout** and
-  keeps the call open. Pause for the configured finish interval, then speak
-  again when the status returns to **Listening**. If the capture device stops,
-  the app reports the device error.
+- Hands-free dictation fills brief microphone gaps with silence, up to 100 ms
+  of loss in a rolling second. The finish window counts received audio.
+  A larger gap preserves a confirmed draft, marks it with `[...]`, and starts
+  a fresh finish window. You can continue speaking in the same turn when
+  audio returns. If the Windows capture device stops, the app reports the
+  device error.
 - Run `.\scripts\setup-barge-in.ps1` once for the portable Windows x64 CPython 3.13
   bundle. It installs the pinned WebRTC package into this checkout's ignored
   `var/` directory. With the package installed, local echo cancellation uses
@@ -951,8 +951,9 @@ Click the current theme in the top bar to cycle your selected palettes.
 Use **UI → Color Themes** to manage the cycle. Use the sidebar's **Workspace**
 group for **Overview** or **Reset layout**. Overview returns
 to the full arrangement and lists open windows and groups you can jump to.
-Drag a tab to dock, stack, or float it. Double-click a panel's tab bar to
-focus it, or press **Esc** to step outward. Views show fewer details as
+Drag a tab to dock, stack, or float it. Panels ease directly into their new
+positions and sizes. Double-click a panel's tab bar to focus it, or press
+**Esc** to step outward. Views show fewer details as
 their visible size shrinks. Use **Focus view** on a compact view to expand it.
 
 Choose **Workspace → New group** in the sidebar and give it a name. Drag an
@@ -992,20 +993,33 @@ workspace to continue. [Workspace persistence decision](adr/057-resume-monitor-l
 
 **Desktop Tile** starts enabled and gives the workspace an open area without
 a tab bar. Use **Desktop Tile** beside **Minimap** in the bottom-right corner
-to hide or show it. Drag the docking divider to resize the desktop area
-when it sits beside other panels.
+to hide or show it. New panels open as floating windows on the desktop.
+Drag a window to any of the four desktop edges to dock it. A drop in the
+open center keeps the window floating. You can still stack tabs on other
+panels. Drag a docking divider to resize the desktop area. **Focus view**
+frames the whole desktop for a compact floating panel, including when a minimap
+selection shows only part of the desktop. If the whole desktop is already in
+focus or Desktop Tile is hidden, the control enlarges the floating panel. With
+Desktop Tile hidden, new windows float over the workspace.
 
 Open the workspace name menu and choose **Choose wallpaper…** to set a local
 PNG, JPEG, or WebP image on the desktop. Choose **Remove wallpaper** to return
-to the theme background. The working layout remembers desktop visibility and
-wallpaper across restarts. Use **Save workspace** or **Save workspace as…** to
-include those settings and the tile placement in a named layout.
+to the theme background. The wallpaper stays fixed across the workspace
+while you drag, dock, resize, or zoom panels. The working layout remembers
+desktop visibility and wallpaper across restarts. Use **Save workspace** or
+**Save workspace as…** to include those settings and the tile placement in
+a named layout.
 
 Click **Minimap** in the bottom-right corner to show the current layout and
 its viewport outline. The minimap shows colored panel outlines and a
 wallpaper preview in the desktop area. Select a panel or the desktop preview
-to jump to it. Select **Fit** or click the empty part of the minimap to frame
-the whole layout. Monitor remembers the minimap setting when you restart.
+to jump to it. Drag between minimap tiles to preview and zoom to the
+rectangle that encloses them. Docked panels, the **Desktop Tile**, and windows
+floating on the desktop can define the rectangle. Panels that cross the
+outline are visible up to its edge. Release over a gap to use the last tile
+you crossed, or press **Esc** while dragging to cancel. Select **Fit** or
+click the empty part of the minimap to frame the whole layout. Monitor
+remembers the minimap setting and current view when you restart.
 Use **Workspace Map** to open the collection of named layouts.
 
 ### Workspace Map
@@ -1579,8 +1593,9 @@ shows a bounded page of recent messages after the call starts. Choose a
 mode, tap **Start call**, and grant microphone access. In
 **Push to talk**, hold the talk button and release to submit. In
 **Hands-free · WebRTC**, start each new turn with at least three recognized
-words in one phrase, then pause to send. Speech that interrupts a reply
-follows the interruption setting.
+words in one phrase, then pause to send. Hands-free uses the same finish
+window and gap recovery as Windows. Speech that interrupts a reply follows
+the interruption setting.
 Use **End call** when finished.
 
 During a call the fixed bar shows elapsed time, the current stage and any
@@ -1743,10 +1758,11 @@ Audio fixtures also exercise two seconds of pre-roll, capture during a cold load
 short overlaps, and sustained speech with brief microphone loss during a reply.
 The desktop call fixture discards short idle phrases across chunk pauses and
 keeps the audio buffered while the recognizer confirms a longer phrase.
-Desktop dictation fixtures also exercise the editable speech window under
-steady noise, retain short follow-ups, count across chunks, and wait for a
-delayed decode. They check that speech already buffered when that decode
-settles can extend the turn.
+Dictation fixtures exercise the editable speech window under steady noise,
+retain short follow-ups, count across chunks, and wait for a delayed decode.
+The same generated input through the Windows and WebRTC adapters verifies
+phrase confirmation across gaps, preservation of a confirmed draft, and
+completion based on received audio time.
 Recognition fixtures check expiry and reuse across calls in both residency modes.
 Settings fixtures check module-specific saves, failed writes, migration from
 version 1, and the saved model choices after a restart.
@@ -1827,11 +1843,18 @@ recover its saved arrangement. Zoom out to the full workspace, then use
 map again to check that it fits the entire arrangement.
 
 Desktop fixtures cover image imports with synthetic raster files, migration of
-a saved Desktop Tile panel, desktop visibility and wallpaper persistence,
-the minimap camera, and resizing Navigation with a mouse and keyboard.
+a saved Desktop Tile panel, floating launches, desktop visibility and fixed wallpaper,
+smooth reversal of the minimap camera, and resizing Navigation with a mouse
+and keyboard.
 For visible Windows acceptance, choose a test wallpaper and save the workspace.
-Check the thumbnail and panel colors in **Minimap**. Zoom into a panel using
-the minimap and use **Fit** to return. Toggle **Desktop Tile** off and on.
+Open a panel from the Dock. Drag it across the desktop center and dock it at
+each desktop edge. Pause over the edge and release. Confirm the layout
+settles into the previewed sizes, the wallpaper stays in place, and the
+desktop remains visible beside docked panels.
+Check the thumbnail and panel colors in **Minimap**. Click a panel to focus it,
+then drag between two panels and compare the resulting view with the selection
+outline. Repeat and release over a gap. Use **Fit** to return, then toggle
+**Desktop Tile** off and on.
 Drag the Navigation divider, pin two modules, and give one a test icon.
 Save navigation, switch workspaces, and restart Monitor. Check the desktop,
 Dock images and order, minimap visibility, and divider position.
@@ -1876,6 +1899,7 @@ short follow-up before the finish pause and check that both arrive in one messag
 Repeat with steady background noise after speaking and check that the call
 submits one message after the speech window. Try a different **Pause to finish**
 value on the next call and compare how long you can pause mid-thought.
+Repeat the start and finish checks in a hands-free handset call.
 Use two planned utterances
 to test interruption of an in-flight reply. Check that the second starts with
 its first words, playback fades promptly, and both utterances are delivered at

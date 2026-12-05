@@ -7,6 +7,8 @@ reviewed: 2026-12-03
 
 # ADR-045 Continue hands-free phone dictation after audio loss
 
+[ADR-060](060-shared-hands-free-turns.md) extends this recovery policy to Windows.
+
 ## Context
 
 Bursts of WebRTC packet loss discarded the current draft and made the handset

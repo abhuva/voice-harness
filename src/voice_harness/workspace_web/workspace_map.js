@@ -4,7 +4,7 @@ import { element } from "./view.js";
 const tileId = name => "workspace-" + encodeURIComponent(name);
 
 function mapOverview(document) {
-  const { frame, ...navigation } = document.navigation ?? {};
+  const { frame, area, ...navigation } = document.navigation ?? {};
   return { ...document, navigation };
 }
 

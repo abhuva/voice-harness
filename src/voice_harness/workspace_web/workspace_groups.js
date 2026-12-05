@@ -1,15 +1,21 @@
 ﻿import { createWorkspace, emptyDocument, sanitize } from "./vendor/trellis.js";
 import { element } from "./view.js";
+import { openFloatingPanel } from "./workspace_desktop.js";
 import { dissolveGroup, GROUP_TYPE, transferPanel } from "./workspace_layout.js";
 
-function dropPosition(panel, tabbar, event) {
+function dropPosition(panel, tabbar, event, desktop = false) {
   const box = panel.getBoundingClientRect();
   if (tabbar) return { edge: "tabs", box: tabbar.getBoundingClientRect() };
-  const x = (event.clientX - box.left) / box.width;
-  const y = (event.clientY - box.top) / box.height;
-  const edge = [[x, "left"], [1 - x, "right"], [y, "top"], [1 - y, "bottom"]]
-    .reduce((nearest, side) => side[0] < nearest[0] ? side : nearest)[1];
+  const x = event.clientX - box.left;
+  const y = event.clientY - box.top;
+  const widthUnit = desktop ? 1 : box.width;
+  const heightUnit = desktop ? 1 : box.height;
+  const [distance, edge] = [
+    [x / widthUnit, "left"], [(box.width - x) / widthUnit, "right"],
+    [y / heightUnit, "top"], [(box.height - y) / heightUnit, "bottom"],
+  ].reduce((nearest, side) => side[0] < nearest[0] ? side : nearest);
   const horizontal = edge === "left" || edge === "right";
+  if (desktop && distance > Math.min(64, (horizontal ? box.width : box.height) * 0.28)) return null;
   const width = horizontal ? box.width / 2 : box.width;
   const height = horizontal ? box.height : box.height / 2;
   return { edge, box: { left: box.left + (edge === "right" ? width : 0),
@@ -55,13 +61,17 @@ export function workspaceGroups(types, initial, theme, layoutChanged) {
     const hitPanel = surfaceView?.panelId ?? tabbar?.dataset.panel;
     if (hitPanel) panel = destination.workspace.element.querySelector(
       `[data-trellis-part="panel"][data-panel="${CSS.escape(hitPanel)}"]`);
-    const panelId = panel?.closest(".trellis") === destination.workspace.element ? panel.dataset.panel : null;
+    const backdrop = destination.workspace.slots.backdrop;
+    const stage = hit === backdrop && [...destination.workspace.getLayoutRects().values()]
+      .find(({ node }) => node.kind === "stage")?.node;
+    const panelId = stage?.id ??
+      (panel?.closest(".trellis") === destination.workspace.element ? panel.dataset.panel : null);
     const targetView = views.find(view => view.panelId === panelId);
     if (targetView?.type === GROUP_TYPE) return;
-    const target = panelId ? dropPosition(panel, tabbar, event) : {
+    const target = stage ? dropPosition(backdrop, null, event, true) : panelId ? dropPosition(panel, tabbar, event) : {
       edge: "right", box: (returning ? returnZone : destination.workspace.element).getBoundingClientRect(),
     };
-    if (targetView?.placement === "floating" && target.edge !== "tabs") return;
+    if (!target || targetView?.placement === "floating" && target.edge !== "tabs") return;
     const { left, top, width, height } = target.box;
     Object.assign(indicator.style, { left: `${left}px`, top: `${top}px`,
       width: `${width}px`, height: `${height}px` });
@@ -180,10 +190,9 @@ export function workspaceGroups(types, initial, theme, layoutChanged) {
     },
     groups,
     create(name) {
-      const group = outer.workspace.open(GROUP_TYPE, {
-        id: `group-${crypto.randomUUID()}`, title: name, placement: "side",
+      return openFloatingPanel(outer.workspace, GROUP_TYPE, {
+        id: `group-${crypto.randomUUID()}`, title: name,
       });
-      return group;
     },
     focus,
     overview() {
@@ -196,19 +205,17 @@ export function workspaceGroups(types, initial, theme, layoutChanged) {
     },
     windows() {
       const windows = outer.workspace.views().filter(view => view.type !== GROUP_TYPE)
-        .map(view => ({ ...view, focus(frame = false) {
+        .map(view => ({ ...view, focus() {
           outer.workspace.focus(view.id);
-          if (frame) outer.workspace.navigation.frame(view.panelId);
         } }));
       for (const group of groups()) {
         for (const [id, record] of Object.entries(layoutOf(group.id).views)) {
           windows.push({
             id, type: record.type, params: record.params ?? {}, title: record.title ?? types[record.type]?.title ?? id,
-            group: group.title, focus(frame = false) {
+            group: group.title, focus() {
               focus(group, false);
               const inner = mounted.get(group.id)?.workspace;
               inner?.focus(id);
-              if (frame) inner?.navigation.frame(inner.views().find(view => view.id === id)?.panelId ?? "all");
             },
           });
         }

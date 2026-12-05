@@ -31,6 +31,7 @@ class Cancellation(Protocol):
 Stage = Callable[[str], None]
 Meter = Callable[[float, float], None]
 PRE_ROLL_SECONDS = 2
+DICTATION_BLOCK_FRAMES = 10
 
 
 @dataclass(frozen=True)
@@ -57,13 +58,18 @@ class Message:
     origin: str = "API"
 
 
+class AcceptAudio(Protocol):
+    # A block may be shorter than the usual batch. None marks a discontinuity.
+    # Repaired frames carry audio for decoding but contribute no time to the finish window.
+    def __call__(self, block: object | None, active: bool, *, missing_frames: int = 0) -> bool | None: ...
+
+
 class Microphone(Protocol):
     def open(self) -> AbstractContextManager: ...
     def discard_buffered(self) -> None: ...
-    # A None block marks an audio discontinuity in a capture that can continue.
     # A bool result from accept overrides the pause decision for automatic capture.
     def capture(self, settings: CallInput, stop: Cancellation, stage: Stage,
-                accept: Callable[[object | None, bool], bool | None], *,
+                accept: AcceptAudio, *,
                 speech_started: Callable[[bool], None], reply_pending: Callable[[], bool]) -> bool: ...
 
 

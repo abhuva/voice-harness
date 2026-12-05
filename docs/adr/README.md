@@ -66,3 +66,4 @@ reviewed: 2026-12-02
 | [ADR-057 Resume the working Monitor layout](057-resume-monitor-layout.md) | Accepted |
 | [ADR-058 Save desktop presentation at the workspace and Monitor boundaries](058-workspace-presentation.md) | Accepted |
 | [ADR-059 Use the Trellis stage for the Monitor desktop](059-workspace-desktop-stage.md) | Accepted |
+| [ADR-060 Share hands-free turn handling across Windows and phone](060-shared-hands-free-turns.md) | Accepted |

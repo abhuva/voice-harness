@@ -2,11 +2,11 @@
 
 export const GROUP_TYPE = "window-group";
 
-function mapTree(node, transform) {
+function mapTree(node, transform, transformStage = stage => stage) {
   if (!node) return node;
   if (node.kind === "panel") return transform(node);
-  if (node.kind === "stage") return { ...node, child: mapTree(node.child, transform) };
-  return { ...node, children: node.children.map(child => mapTree(child, transform)) };
+  if (node.kind === "stage") return transformStage({ ...node, child: mapTree(node.child, transform, transformStage) });
+  return { ...node, children: node.children.map(child => mapTree(child, transform, transformStage)) };
 }
 
 function mapPanels(layout, transform) {
@@ -26,26 +26,30 @@ function split(before, after, axis) {
   return { kind: "split", id: panelId(), axis, weights: [1, 1], children: [before, after] };
 }
 
-function withoutStage(node) {
-  if (node?.kind === "stage") return node.child ?? null;
-  if (node?.kind !== "split") return node;
-  return { ...node, children: node.children.map(withoutStage) };
-}
-
 export function desktopLayout(layout, visible) {
-  const { root, views } = layout;
+  const { root, views = {}, floating = [], hidden = [] } = layout;
   const nodes = [...layoutRects(root).values()].map(({ node }) => node);
   const stage = nodes.find(node => node.kind === "stage");
-  if (!visible) return stage ? { ...layout, root: withoutStage(root) } : layout;
-  if (stage) return layout;
-
-  const desktop = { kind: "stage", id: "monitor-desktop" };
-  const legacyTile = nodes.find(node => node.kind === "panel" && node.views.length === 1 &&
+  const legacyTile = !stage && nodes.find(node => node.kind === "panel" && node.views.length === 1 &&
     views[node.selected]?.type === "desktopTile");
-  if (legacyTile) {
-    return { ...layout, root: mapTree(root, panel => panel === legacyTile ? desktop : panel) };
-  }
-  return { ...layout, root: root ? { ...split(desktop, root, "x"), weights: [1, 2] } : desktop };
+  const desktop = { kind: "stage", id: stage?.id ?? "monitor-desktop" };
+  // Older layouts could dock views inside the stage or hide a view with a tab return target there.
+  let nextRoot = mapTree(root, panel => panel === legacyTile ? (visible ? desktop : null) : panel,
+    ({ child }) => !visible ? child ?? null : child ? split(desktop, child, "x") : desktop);
+  if (visible && !stage && !legacyTile)
+    nextRoot = root ? { ...split(desktop, root, "x"), weights: [1, 2] } : desktop;
+  const overlay = entry => entry.layer === "stage" ? { ...entry, layer: "overlay" } : entry;
+  return {
+    ...layout,
+    root: nextRoot,
+    floating: visible ? floating : floating.map(overlay),
+    hidden: hidden.map(entry => {
+      const { restore } = entry;
+      if (restore?.kind === "tab" && restore.panel && (restore.panel === stage?.id || restore.panel === legacyTile?.id))
+        return { ...entry, restore: { kind: "docked", beside: desktop.id, edge: "right", share: 0.5 } };
+      return !visible && restore?.layer === "stage" ? { ...entry, restore: overlay(restore) } : entry;
+    }),
+  };
 }
 
 export function migrateGroups(layout) {
@@ -95,7 +99,8 @@ export function transferPanel(source, destination, lifted, sourceId, target) {
       const axis = edge === "top" || edge === "bottom" ? "y" : "x";
       return edge === "top" || edge === "left" ? split(incoming, panel, axis) : split(panel, incoming, axis);
     };
-    into.root = mapTree(into.root, panel => panel.id === target?.panelId ? dock(panel) : panel);
+    const dockTarget = node => node.id === target?.panelId ? dock(node) : node;
+    into.root = mapTree(into.root, dockTarget, dockTarget);
     if (!found) {
       if (target?.panelId) return null;
       into.root = into.root ? dock(into.root) : incoming;

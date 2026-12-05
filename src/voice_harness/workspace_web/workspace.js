@@ -313,7 +313,8 @@ async function start() {
   let switcher;
   const groups = workspaceGroups(types, restored?.monitorGroups, themes.scheme, () => switcher?.layoutChanged());
   const options = { types: { ...types, [GROUP_TYPE]: groups.type }, theme: themes.scheme,
-    navigation: "free", defaultLayout: desktopLayout(initial, desktopVisible),
+    navigation: "free", floating: desktopVisible ? "stage" : "overlay",
+    defaultLayout: desktopLayout(initial, desktopVisible),
     onMissingType: type => ["host", "modules", "monitorSettings", "desktopTile"].includes(type) ? "drop" : "placeholder" };
   const host = document.getElementById("workspace");
   let workspace;
@@ -328,15 +329,16 @@ async function start() {
   const desktopToggle = document.getElementById("workspace-desktop-toggle");
   function renderDesktop() {
     desktopToggle.setAttribute("aria-pressed", String(desktopVisible));
+    workspace.update({ floating: desktopVisible ? "stage" : "overlay" });
   }
   renderDesktop();
   desktopToggle.disabled = false;
   desktopToggle.addEventListener("click", () => {
     if (switcher.busy || workspace.getSnapshot().dragging) return;
     desktopVisible = !desktopVisible;
+    renderDesktop();
     workspace.setDocument(desktopLayout(workspace.getDocument(), desktopVisible));
     if (desktopVisible) workspace.navigation.overview();
-    renderDesktop();
   });
   const wallpaper = workspaceWallpaper(workspace.element, images, () => switcher?.layoutChanged());
   wallpaper.restore(restored?.monitorWallpaper);

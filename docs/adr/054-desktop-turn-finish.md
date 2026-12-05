@@ -7,6 +7,8 @@ reviewed: 2026-12-05
 
 # ADR-054 Finish desktop turns using recognized speech
 
+[ADR-060](060-shared-hands-free-turns.md) extends this finish rule to hands-free phone calls.
+
 Accepted on 2026-12-05 for Marc's Windows desktop calls.
 
 ## Context

@@ -1,6 +1,7 @@
 import { button, status } from "./operator_forms.js";
 import { headingSlug, renderMarkdown } from "./session_markdown.js";
 import { element, setHidden, setText } from "./view.js";
+import { openFloatingPanel } from "./workspace_desktop.js";
 
 export const FILE_EDITOR = "fileEditor";
 const AUTOSAVE_DELAY = 450;
@@ -143,11 +144,10 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       doc.anchor = target.fragment;
     }
     if (existing) {
-      existing.focus(true);
+      existing.focus();
       publish(doc);
     } else {
-      const panel = origin.workspace.open(FILE_EDITOR, { id, title: doc.name, placement: "side" });
-      if (panel) origin.workspace.navigation.frame(panel.panelId);
+      openFloatingPanel(origin.workspace, FILE_EDITOR, { id, title: doc.name });
     }
   }
 

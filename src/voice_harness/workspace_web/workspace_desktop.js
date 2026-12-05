@@ -1,5 +1,18 @@
 import { imageInput } from "./workspace_images.js";
 
+export function openFloatingPanel(workspace, type, options) {
+  const stage = [...workspace.getLayoutRects().values()].find(({ node }) => node.kind === "stage")?.rect;
+  const { clientWidth, clientHeight } = workspace.element;
+  const width = Math.max(1, clientWidth * (stage?.w ?? 1));
+  const height = Math.max(1, clientHeight * (stage?.h ?? 1));
+  const w = Math.min(640 / width, 0.86);
+  const h = Math.min(460 / height, 0.86);
+  const step = workspace.getSnapshot().document.floating.length % 5 - 2;
+  const x = (1 - w) / 2 + step * Math.min(20 / width, (1 - w) / 6);
+  const y = (1 - h) / 2 + step * Math.min(20 / height, (1 - h) / 6);
+  return workspace.open(type, { ...options, placement: { float: { x, y, w, h } } });
+}
+
 export function workspaceWallpaper(workspace, images, changed) {
   const presentation = workspace.closest(".workspace-body");
   const choose = document.getElementById("choose-workspace-wallpaper");

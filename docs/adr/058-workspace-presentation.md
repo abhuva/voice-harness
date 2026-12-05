@@ -30,6 +30,12 @@ reflects live panels and gives the operator a way to jump within the current
 workspace. The Monitor preferences store minimap visibility and the
 Navigation divider position.
 
+A minimap drag frames the rectangle enclosing its two endpoint panels.
+Monitor considered framing the nearest shared split. A rectangle keeps the
+preview meaningful for endpoints in different splits and can show a portion
+of a panel that crosses its edge. The working layout and named snapshots
+store the rectangle with the workspace navigation.
+
 We considered per-workspace Dock pins. Using the shared Navigation editor
 and its explicit save gives operators a consistent launcher and commits
 both the sidebar and the Dock under one revision. Monitor can load the

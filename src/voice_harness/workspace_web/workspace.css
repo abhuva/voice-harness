@@ -5,11 +5,11 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
-  --workspace-status-height: 32px;
+  --workspace-bar-height: 32px;
   margin: 0;
   height: 100dvh;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) var(--workspace-status-height);
+  grid-template-rows: auto minmax(0, 1fr) var(--workspace-bar-height);
   overflow: hidden;
   color: var(--ink);
   background: var(--page);
@@ -37,7 +37,7 @@ p, h1, h2, h3 { margin: 0; }
 .masthead {
   padding-inline: clamp(6px, 1vw, 14px);
   border-bottom: 1px solid var(--line);
-  min-height: 32px;
+  min-height: var(--workspace-bar-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -160,10 +160,10 @@ p, h1, h2, h3 { margin: 0; }
 #workspace-sidebar .action-list { padding-inline-start: .45rem; }
 #workspace-sidebar button { overflow-wrap: anywhere; min-width: 0; }
 #saved-workspaces {
-  inset: auto auto calc(var(--workspace-status-height) + 4px) clamp(6px, 1vw, 14px);
+  inset: auto auto calc(var(--workspace-bar-height) + 4px) clamp(6px, 1vw, 14px);
   margin: 0;
   width: min(15rem, 92vw);
-  max-height: calc(100dvh - var(--workspace-status-height) - 12px);
+  max-height: calc(100dvh - var(--workspace-bar-height) - 12px);
   overflow: auto;
   padding: 6px;
   color: var(--ink);
@@ -183,7 +183,6 @@ p, h1, h2, h3 { margin: 0; }
   background: var(--masthead);
   font-size: .82rem;
 }
-body:has(#workspace-dock:not([hidden])) { --workspace-status-height: 48px; }
 .workspace-status-start { grid-column: 1; display: flex; align-items: center; gap: .3rem; min-width: 0; }
 .workspace-status-start > button { white-space: nowrap; }
 .workspace-status-end {
@@ -202,14 +201,15 @@ body:has(#workspace-dock:not([hidden])) { --workspace-status-height: 48px; }
   gap: .25rem;
   max-width: min(45vw, 40rem);
   overflow: auto hidden;
-  scrollbar-width: thin;
-  padding: 3px;
+  padding-inline: 3px;
 }
+#workspace-dock::-webkit-scrollbar { height: 6px; }
+#workspace-dock::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 3px; }
 .dock-shortcut {
   display: grid;
   place-items: center;
   flex: none;
-  min-width: 34px;
+  min-width: 26px;
   padding: 1px;
   border-color: transparent;
   background: transparent;
@@ -231,6 +231,7 @@ body:has(#workspace-dock:not([hidden])) { --workspace-status-height: 48px; }
   line-height: 1;
 }
 .dock-icon img { width: 100%; height: 100%; object-fit: contain; }
+#workspace-dock .dock-icon { width: 20px; height: 20px; border-radius: 4px; font-size: 1rem; }
 @media (max-width: 760px) {
   .workspace-status-bar { grid-template-columns: minmax(0, 1fr) auto max-content; }
   #workspace-dock { max-width: 33vw; }
@@ -294,8 +295,11 @@ body:has(#workspace-dock:not([hidden])) { --workspace-status-height: 48px; }
   --trellis-border: var(--line);
   --trellis-menu: var(--surface);
 }
-#workspace > .trellis[data-has-stage][data-wallpaper] > [data-trellis-part="backdrop"] {
-  background: var(--workspace-wallpaper) center / cover no-repeat, var(--trellis-stage);
+#workspace > .trellis[data-has-stage][data-wallpaper] {
+  background: var(--workspace-wallpaper) center / cover no-repeat, var(--trellis-bg);
+}
+#workspace > .trellis[data-has-stage] > [data-trellis-part="backdrop"] {
+  background: transparent;
 }
 
 #workspace-minimap {
@@ -328,7 +332,9 @@ body:has(#workspace-dock:not([hidden])) { --workspace-status-height: 48px; }
   border-radius: 4px;
   background: var(--page);
   isolation: isolate;
+  touch-action: none;
 }
+.minimap-board[data-selecting], .minimap-board[data-selecting] button { cursor: crosshair; }
 .minimap-tiles { position: absolute; inset: 0; }
 .minimap-tiles, .minimap-camera { pointer-events: none; }
 .minimap-desktop, .minimap-tile {
@@ -349,6 +355,14 @@ body:has(#workspace-dock:not([hidden])) { --workspace-status-height: 48px; }
   z-index: 1;
   border-radius: 3px;
   box-shadow: inset 0 0 0 1.5px var(--mint);
+}
+.minimap-selection {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border: 2px solid var(--mint);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--mint) 20%, transparent);
 }
 .workspace-tile {
   display: grid;

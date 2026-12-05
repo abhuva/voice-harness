@@ -3,6 +3,7 @@
 from collections import deque
 
 from .contracts import PRE_ROLL_SECONDS
+from .echo import FRAME_SAMPLES
 
 
 class PauseChunks:
@@ -24,7 +25,7 @@ class PauseChunks:
         self.chunk_start = 0
         self.last_active = 0
 
-    def accept(self, block, active):
+    def accept(self, block, active, missing_frames=0):
         if active:
             if self.quiet >= self.paragraph_blocks:
                 self.flush()
@@ -36,16 +37,18 @@ class PauseChunks:
             self.quiet = 0
         else:
             self.quiet += 1
-        self.position += 1
+        start = self.position
+        # Repaired silence can help decoding but contributes no received audio time.
+        self.position += len(block) // FRAME_SAMPLES - missing_frames
         if active:
             if self.onset is None:
-                self.onset = self.position - 1
+                self.onset = start
             self.last_active = self.position
         if not self.frames:
             if not active and (self.decode_interval is None or self.onset is None):
                 self.preroll.append(block)
                 return
-            self.chunk_start = self.position - 1
+            self.chunk_start = start
             self.frames.extend(self.preroll)
             self.preroll = deque(maxlen=3)
         self.frames.append(block)

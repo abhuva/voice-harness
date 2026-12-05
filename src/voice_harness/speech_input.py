@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .contracts import MicrophoneDropout, PRE_ROLL_SECONDS
+from .contracts import DICTATION_BLOCK_FRAMES, PRE_ROLL_SECONDS
 from .echo import FRAME_SECONDS, FRAME_SAMPLES
 
 
@@ -13,17 +13,15 @@ PRE_ROLL_FRAMES = round(PRE_ROLL_SECONDS / FRAME_SECONDS)
 BARGE_GAP_FRAMES = round(1.2 / FRAME_SECONDS)
 BARGE_MIN_VOICE_FRACTION = 1 / 3
 MAX_MISSING_FRAMES = round(0.1 / FRAME_SECONDS)
+LOSS_WINDOW_FRAMES = round(1.0 / FRAME_SECONDS)
 
 
 class SpeechInput:
-    def __init__(self, device, enhancement, meter, *, loss_window_seconds=None):
+    def __init__(self, device, enhancement, meter):
         self.device = device
         self.enhancement = enhancement
         self.meter = meter
-        self.loss_window_frames = (round(loss_window_seconds / FRAME_SECONDS)
-                                   if loss_window_seconds is not None else None)
         self.last_speech_at = None
-        self._recovering = False
 
     def open(self):
         return self.device.open()
@@ -47,29 +45,30 @@ class SpeechInput:
         quiet = 0
         blocks = []
         block_active = False
+        block_missing = 0
         finish_decision = None
         last_active = None
         meter_frame = 0
         missing_frames = 0
         frame_index = 0
         recent_losses = deque()
-        stage("Microphone dropout · pause, then speak again" if self._recovering
-              else "Listening · waiting for speech")
-
-        def append(samples, active):
-            nonlocal block_active, finish_decision
-            blocks.append(samples)
-            block_active |= active
-            if len(blocks) == 10:
-                finish_decision = accept(np.concatenate(blocks), block_active)
-                blocks.clear()
-                block_active = False
+        stage("Listening · waiting for speech")
 
         def flush_block():
+            nonlocal block_active, block_missing, finish_decision
             if blocks:
-                silence = np.zeros_like(blocks[0])
-                for _ in range(10 - len(blocks)):
-                    append(silence, False)
+                finish_decision = accept(np.concatenate(blocks), block_active, missing_frames=block_missing)
+                blocks.clear()
+                block_active = False
+                block_missing = 0
+
+        def append(samples, active, missing=False):
+            nonlocal block_active, block_missing
+            blocks.append(samples)
+            block_active |= active
+            block_missing += missing
+            if len(blocks) == DICTATION_BLOCK_FRAMES:
+                flush_block()
 
         def reset_candidate():
             nonlocal candidate, quiet, missing_frames
@@ -84,43 +83,32 @@ class SpeechInput:
             samples, at, missing = frame
             frame_index += 1 + missing
             malformed = len(samples) != FRAME_SAMPLES
-            if missing or malformed:
-                missing += int(malformed)
-                if self.loss_window_frames is None or missing > MAX_MISSING_FRAMES:
-                    quiet = 0
+            missing += int(malformed)
+            if missing:
                 if recording or candidate is not None:
-                    if self.loss_window_frames is not None:
-                        # Use the media timeline so delayed batches do not look like bursts of loss.
-                        while recent_losses and recent_losses[0][0] <= frame_index - self.loss_window_frames:
-                            missing_frames -= recent_losses.popleft()[1]
-                        recent_losses.append((frame_index, missing))
+                    # Measure loss on the media timeline so delayed batches do not count as a burst.
+                    while recent_losses and recent_losses[0][0] <= frame_index - LOSS_WINDOW_FRAMES:
+                        missing_frames -= recent_losses.popleft()[1]
+                    recent_losses.append((frame_index, missing))
                     missing_frames += missing
                     if missing_frames > MAX_MISSING_FRAMES:
                         if recording:
-                            if self.loss_window_frames is None:
-                                self._recovering = True
-                                stage("Microphone dropout · clearing the draft")
-                                raise MicrophoneDropout("Microphone audio lost during dictation.")
                             flush_block()
-                            accept(None, False)
+                            finish_decision = accept(None, False)
                             quiet = 0
                             missing_frames = 0
                             recent_losses.clear()
                         else:
                             reset_candidate()
-                            if self.loss_window_frames is None:
-                                continue
                     else:
                         silence = np.zeros((FRAME_SAMPLES, 1), dtype=np.int16)
                         for _ in range(missing):
                             if recording:
-                                append(silence, False)
+                                append(silence, False, missing=True)
                             else:
-                                candidate.append((silence, False))
+                                candidate.append((silence, False, True))
                 else:
                     reset_candidate()
-                    if self.loss_window_frames is None:
-                        continue
                 if malformed:
                     continue
             samples, probability, speaker_recent = self.enhancement.clean(samples, at)
@@ -142,15 +130,9 @@ class SpeechInput:
                 last_active = at + FRAME_SECONDS
             quiet = 0 if active else quiet + 1
 
-            if self._recovering:
-                if quiet >= finish_frames:
-                    self._recovering = False
-                    stage("Listening · waiting for speech")
-                continue
-
             if not recording:
                 if candidate is None:
-                    recent.append((samples, active))
+                    recent.append((samples, active, False))
                     activity.append(active)
                     needed = 10 if block_reply or speaker_recent else 3
                     if not active or sum(activity) < needed:
@@ -160,7 +142,7 @@ class SpeechInput:
                     candidate_voiced = sum(activity)
                     candidate_age = len(activity) - activity.index(True)
                 else:
-                    candidate.append((samples, active))
+                    candidate.append((samples, active, False))
                     candidate_voiced += active
                     candidate_age += 1
 
@@ -176,15 +158,20 @@ class SpeechInput:
                 recording = True
                 self.last_speech_at = last_active
                 speech_started(candidate_overlapped)
-                for cached, voiced in candidate:
-                    append(cached, voiced)
+                for cached in candidate:
+                    append(*cached)
                 candidate = None
                 recent.clear()
                 continue
 
             self.last_speech_at = last_active
             append(samples, active)
-            if finish_decision is True or (finish_decision is not False and quiet >= finish_frames):
+            if finish_decision is True:
                 flush_block()
-                return True
+                if finish_decision is True:
+                    return True
+            elif finish_decision is not False and quiet >= finish_frames:
+                flush_block()
+                if finish_decision is not False:
+                    return True
         return False

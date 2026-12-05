@@ -11,8 +11,9 @@ from sounddevice import CallbackStop
 
 from voice_harness.contracts import CallInput, VoiceError
 from voice_harness.dictation import capture_turn
-from voice_harness.echo import EchoProcessor, FRAME_SAMPLES, PlaybackReference
+from voice_harness.echo import EchoProcessor, FRAME_SAMPLES, FRAME_SECONDS, PlaybackReference
 from voice_harness.microphone import WindowsMicrophone
+from voice_harness.phone_audio import BrowserEchoControl, PhoneAudio
 from voice_harness.render_device import ReferencedOutput
 from voice_harness.speech_input import SpeechInput
 
@@ -225,6 +226,88 @@ class BargeAudioTests(unittest.TestCase):
         self.assertIn(6000, np.concatenate([call.args[0] for call in accepted.call_args_list]))
         self.assertAlmostEqual(microphone.last_speech_at, 0.22)
 
+    def test_partial_block_can_veto_acoustic_finish(self):
+        voice = np.full((FRAME_SAMPLES, 1), 4000, dtype=np.int16)
+        quiet = np.zeros_like(voice)
+        pattern = [voice] * 12 + [quiet] * 10 + [voice] * 8 + [quiet] * 10
+        device, processor = Mock(), Mock()
+        device.read.side_effect = [(pcm, index * FRAME_SECONDS, 0) for index, pcm in enumerate(pattern)]
+        processor.clean.side_effect = lambda samples, at: (samples, 1.0, False)
+        accepted = Mock(side_effect=[None, None, False, None, None])
+        microphone = SpeechInput(device, processor, Mock())
+
+        self.assertTrue(microphone.capture(CallInput(finish=0.1), Event(), Mock(), accepted,
+                                           speech_started=Mock(), reply_pending=lambda: False))
+        self.assertEqual(device.read.call_count, len(pattern))
+        self.assertEqual([len(call.args[0]) // FRAME_SAMPLES for call in accepted.call_args_list], [10, 10, 2, 10, 8])
+
+    def test_hands_free_turns_match_through_windows_and_webrtc_capture(self):
+        prefix = [(4000, 0)] * 30 + [(0, 0)] * 10
+        cases = (
+            # The first candidate has two words. A gap separates it from the confirmed phrase.
+            ([(2000, 0)] * 30 + [(0, 0)] * 10 + [(4000, 65)] + prefix[1:] +
+             [(5000, 65)] + [(5000, 0)] * 29 + [(300, 0)] * 120,
+             "Keep these words [...] the rest too"),
+            # A repaired block and time lost in a larger gap cannot complete the finish window.
+            (prefix + [(0, 65)] + [(0, 0)] * 17 + [(0, 1)] + [(0, 0)] * 20, ""),
+            (prefix + [(0, 65)] + [(0, 0)] * 80, "Keep these words [...]"),
+        )
+        for pattern, expected in cases:
+            with self.subTest(expected=expected):
+                windows = self.capture_hands_free_fixture(pattern, phone=False)
+                handset = self.capture_hands_free_fixture(pattern, phone=True)
+                self.assertEqual(windows, handset)
+                self.assertEqual(windows[0], expected)
+                self.assertTrue(all("Two words" not in text for text in windows[1]))
+                if expected:
+                    self.assertLess(windows[2], len(pattern))
+                else:
+                    self.assertIn("Keep these words [...]", windows[1])
+
+    def capture_hands_free_fixture(self, pattern, *, phone):
+        meter = Mock()
+        if phone:
+            device = PhoneAudio("rtc")
+            microphone = device.microphone(meter)
+            open_device = nullcontext()
+
+            def feed(samples, at, missing):
+                self.assertTrue(device.feed((samples.astype("<i2").tobytes(), at, missing)))
+        else:
+            device = WindowsMicrophone()
+            microphone = SpeechInput(device, BrowserEchoControl(), meter)
+            open_device = patch.object(device, "open", side_effect=nullcontext)
+
+            def feed(samples, at, missing):
+                timing = SimpleNamespace(inputBufferAdcTime=at, currentTime=at)
+                device._capture(samples, FRAME_SAMPLES, timing, SimpleNamespace(input_overflow=bool(missing)))
+
+        remaining = iter(pattern)
+        read_frame = device.read
+        at = received = 0
+
+        def read(stop):
+            nonlocal at, received
+            item = next(remaining, None)
+            if item is None:
+                return None
+            level, missing = item
+            at += (1 + missing) * FRAME_SECONDS
+            feed(np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), at, missing)
+            received += 1
+            return read_frame(stop)
+
+        drafts = []
+        phrases = {2000: "Two words", 4000: "Keep these words", 5000: "the rest too"}
+        recognizer = SimpleNamespace(transcribe=lambda pcm: phrases.get(int(pcm.max()), ""))
+        with (open_device, microphone.open(), patch.object(device, "read", side_effect=read),
+              patch("voice_harness.dictation.ThreadPoolExecutor", ImmediateDecoder)):
+            text = capture_turn(microphone, lambda *_: nullcontext(recognizer),
+                                CallInput(chunk=0.1, finish=0.4), Event(), Mock(), drafts.append,
+                                capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
+                                hands_free=True)
+        return text, drafts, received
+
     def test_recognized_words_finish_desktop_dictation_under_constant_noise(self):
         for finish, extra, expected, endpoint in (
             (4.0, False, "Starting our call and also", 45),
@@ -247,7 +330,7 @@ class BargeAudioTests(unittest.TestCase):
                     result = capture_turn(mic, lambda *_: nullcontext(recognizer),
                                           CallInput(chunk=0.3, paragraph=10.0, finish=finish), Event(), Mock(),
                                           Mock(), capture_started=Mock(), speech_started=Mock(),
-                                          reply_pending=lambda: False, minimum_words=3, finish_words=3)
+                                          reply_pending=lambda: False, hands_free=True)
                 self.assertEqual(result, expected)
                 self.assertGreaterEqual(device.read.call_count, endpoint * 10)
                 self.assertLessEqual(device.read.call_count, (endpoint + 2) * 10)
@@ -259,7 +342,7 @@ class BargeAudioTests(unittest.TestCase):
         class DelayedDecoder(ImmediateDecoder):
             def submit(self, operation, *args):
                 nonlocal deadline_decode
-                if operation.__name__ == "decode" and args[-2] == 45:
+                if operation.__name__ == "decode" and args[-2] == 450:
                     deadline_decode = (operation, args)
                     return deadline_result
                 return super().submit(operation, *args)
@@ -278,7 +361,7 @@ class BargeAudioTests(unittest.TestCase):
             result = capture_turn(mic, lambda *_: nullcontext(recognizer),
                                   CallInput(chunk=0.3, paragraph=10.0), Event(), Mock(), Mock(),
                                   capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
-                                  minimum_words=3, finish_words=3)
+                                  hands_free=True)
         self.assertEqual(result, "Starting our call I am still speaking")
         self.assertGreaterEqual(device.read.call_count, 890)
         self.assertLessEqual(device.read.call_count, 910)
@@ -309,7 +392,7 @@ class BargeAudioTests(unittest.TestCase):
             result = pool.submit(capture_turn, mic, lambda *_: nullcontext(recognizer),
                                  CallInput(chunk=0.3, paragraph=10.0), Event(), Mock(), Mock(),
                                  capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
-                                 minimum_words=3, finish_words=3)
+                                 hands_free=True)
             try:
                 self.assertTrue(checking.wait(2))
                 self.assertTrue(recorded_past_deadline.wait(2))
