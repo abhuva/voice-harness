@@ -60,3 +60,4 @@ reviewed: 2026-12-02
 | [ADR-051 Manage local Codex worktree retirement explicitly](051-codex-worktree-retirement.md) | Accepted |
 | [ADR-052 Import Supernote notebooks into Monitor](052-supernote-import.md) | Accepted |
 | [ADR-053 Capture work in Markdown and track execution in the harness](053-markdown-inbox-and-task-orchestration.md) | Accepted |
+| [ADR-054 Finish desktop turns using recognized speech](054-desktop-turn-finish.md) | Accepted |

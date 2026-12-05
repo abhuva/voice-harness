@@ -23,7 +23,8 @@ class Turn(Exchange):
 
 def run_call(microphone, open_recognizer, speaker, provider, state, settings, stop, stage, publish, ready,
              *, work=None, completed=lambda _message: None, continue_after_failure=False,
-             issue=lambda *_: None, record_reply=lambda _: nullcontext(), session=None, minimum_words=0):
+             issue=lambda *_: None, record_reply=lambda _: nullcontext(), session=None, minimum_words=0,
+             finish_words=0):
     """Own devices and turn order and obtain a recognizer for each utterance."""
     if not stop.is_set():
         stage("Opening microphone")
@@ -32,12 +33,12 @@ def run_call(microphone, open_recognizer, speaker, provider, state, settings, st
             ready()
             _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
                           publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session,
-                          minimum_words)
+                          minimum_words, finish_words)
 
 
 def _conversation(microphone, open_recognizer, speaker, provider, state, settings, stop, stage,
                   publish, work, completed, telemetry, continue_after_failure, issue, record_reply, session,
-                  minimum_words):
+                  minimum_words, finish_words):
     closing = Event()
     capture_failed = Event()
     previous = None
@@ -81,7 +82,7 @@ def _conversation(microphone, open_recognizer, speaker, provider, state, setting
                     text = capture_turn(microphone, recognize, settings, cancel, capture_stage, draft,
                                         capture_started=capture_started, speech_started=speech_started,
                                         reply_pending=lambda: not turn.reply_done.is_set(),
-                                        minimum_words=minimum_words, timing=turn.timing)
+                                        minimum_words=minimum_words, finish_words=finish_words, timing=turn.timing)
                 except MicrophoneDropout:
                     publish(Message(turn.id, "Marc", turn.draft, "Not sent · microphone dropout"))
                     turn.id, turn.draft = uuid4().hex, ""

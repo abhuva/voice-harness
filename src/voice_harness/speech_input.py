@@ -47,6 +47,7 @@ class SpeechInput:
         quiet = 0
         blocks = []
         block_active = False
+        finish_decision = None
         last_active = None
         meter_frame = 0
         missing_frames = 0
@@ -56,11 +57,11 @@ class SpeechInput:
               else "Listening · waiting for speech")
 
         def append(samples, active):
-            nonlocal block_active
+            nonlocal block_active, finish_decision
             blocks.append(samples)
             block_active |= active
             if len(blocks) == 10:
-                accept(np.concatenate(blocks), block_active)
+                finish_decision = accept(np.concatenate(blocks), block_active)
                 blocks.clear()
                 block_active = False
 
@@ -183,7 +184,7 @@ class SpeechInput:
 
             self.last_speech_at = last_active
             append(samples, active)
-            if quiet >= finish_frames:
+            if finish_decision is True or (finish_decision is not False and quiet >= finish_frames):
                 flush_block()
                 return True
         return False
