@@ -6,30 +6,35 @@ export function monitorPreferences(request, loaded) {
   const events = new EventTarget();
   const ready = loaded.status === "fulfilled";
   let state = ready ? loaded.value : { quick: ["dark", "light"], colors: {}, theme: "dark" };
-  let pending = false;
+  let pending = 0;
+  let queue = Promise.resolve();
   let error = ready ? "" : "Could not load Monitor settings. Reopen Monitor to try again.";
   const changed = () => events.dispatchEvent(new Event("change"));
   return {
     ready,
     get state() { return state; },
-    get pending() { return pending; },
+    get pending() { return pending > 0; },
     get error() { return error; },
     subscribe(listener, signal) { events.addEventListener("change", listener, { signal }); },
-    async change(patch) {
-      if (!ready || pending) return false;
-      pending = true;
-      error = "";
+    change(patch) {
+      if (!ready) return Promise.resolve(false);
+      pending += 1;
       changed();
-      try {
-        state = await request("/api/ui-settings", patch, true);
-        return true;
-      } catch (failure) {
-        error = failure.message || "Could not save Monitor settings.";
-        return false;
-      } finally {
-        pending = false;
-        changed();
-      }
+      const save = queue.then(async () => {
+        error = "";
+        try {
+          state = await request("/api/ui-settings", patch, true);
+          return true;
+        } catch (failure) {
+          error = failure.message || "Could not save Monitor settings.";
+          return false;
+        } finally {
+          pending -= 1;
+          changed();
+        }
+      });
+      queue = save;
+      return save;
     },
   };
 }

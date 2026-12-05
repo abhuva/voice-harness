@@ -68,21 +68,39 @@
     </nav>
     <main id="workspace" aria-label="Monitor workspace"></main>
     <main id="workspace-map" aria-label="Workspace Map" tabindex="-1" hidden></main>
+    <aside id="workspace-minimap" aria-label="Current workspace minimap" hidden>
+      <header>
+        <span>Minimap</span>
+        <button class="minimap-fit quiet" type="button" aria-label="Fit whole workspace">Fit</button>
+      </header>
+      <div class="minimap-board">
+        <div class="minimap-tiles"></div>
+        <div class="minimap-camera" aria-hidden="true"></div>
+      </div>
+    </aside>
   </div>
   <footer class="workspace-status-bar">
-    <button id="workspace-name" type="button" popovertarget="saved-workspaces" disabled>
-      <span class="truncate">Default</span>
-    </button>
-    <button id="workspace-map-button" type="button" aria-controls="workspace-map"
-      aria-expanded="false" disabled>Workspace Map</button>
-    <button id="save-map" type="button" hidden>Save map</button>
-    <span id="workspace-save-status" role="status"></span>
+    <div class="workspace-status-start">
+      <button id="workspace-name" type="button" popovertarget="saved-workspaces" disabled>
+        <span class="truncate">Default</span>
+      </button>
+      <button id="workspace-map-button" type="button" aria-controls="workspace-map"
+        aria-expanded="false" disabled>Workspace Map</button>
+      <button id="save-map" type="button" hidden>Save map</button>
+      <span id="workspace-save-status" role="status"></span>
+    </div>
+    <nav id="workspace-dock" aria-label="Dock shortcuts" hidden></nav>
+    <button id="workspace-minimap-toggle" class="quiet" type="button" aria-controls="workspace-minimap"
+      aria-expanded="false" disabled>Minimap</button>
   </footer>
   <nav id="saved-workspaces" popover aria-label="Saved workspaces">
     <div id="workspace-choices" class="action-list"></div>
     <div class="action-list workspace-save-action">
       <button id="save-current-workspace" type="button">Save workspace</button>
       <button id="save-workspace-as" type="button">Save workspace as…</button>
+      <button id="choose-workspace-wallpaper" type="button">Choose wallpaper…</button>
+      <button id="remove-workspace-wallpaper" type="button" disabled>Remove wallpaper</button>
+      <p id="workspace-wallpaper-status" class="feedback" role="status"></p>
     </div>
   </nav>
   <dialog id="workspace-editor" aria-labelledby="workspace-save-title">

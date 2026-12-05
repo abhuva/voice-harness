@@ -30,7 +30,10 @@ export function workspaceControls(workspace, specs, groups) {
         info.panelId === "details-group" && info.placement !== "hidden");
     const view = workspace.open(id, { ...(multiple ? {} : { id }), params,
       placement: details ? { into: "details-group" } : "side" });
-    if (view) workspace.navigation.frame(view.panelId);
+    if (view) {
+      if (id === "desktopTile") workspace.navigation.overview();
+      else workspace.navigation.frame(view.panelId);
+    }
   }
   function refreshGroups() {
     const current = new Map(groups.groups().map(group => [group.id, group.title]));

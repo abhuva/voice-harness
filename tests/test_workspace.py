@@ -1,4 +1,4 @@
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, Qt, QUrl
+from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -110,6 +111,13 @@ class WorkspaceTests(unittest.TestCase):
             while not future.done() and monotonic() < deadline:
                 QTest.qWait(10)
             return future.result(timeout=.1)
+
+    def fixture_image(self, name):
+        image = QImage(24, 16, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.darkCyan)
+        path = self.root / name
+        self.assertTrue(image.save(str(path)))
+        return path
 
     def test_task_inbox_and_managed_documents_use_local_workspace_contract(self):
         endpoint = "/api/tasks"
@@ -1219,6 +1227,233 @@ class WorkspaceTests(unittest.TestCase):
         })
         self.assertEqual(new[1]["layout"], layout)
         self.assertEqual(self.request("GET", preferences)[1]["theme"], "ember")
+
+    def test_workspace_wallpaper_dock_and_presentation_preferences_have_independent_saves(self):
+        images = "/api/workspace-images"
+        workspaces = "/api/workspaces"
+        navigation = "/api/navigation"
+        preferences = "/api/ui-settings"
+        for kind, file in (("wallpaper", "fixture.jpg"), ("icon", "fixture.png")):
+            data = self.fixture_image(file).read_bytes()
+            request = {"kind": kind, "image": b64encode(data).decode()}
+            self.assertEqual(self.request("PUT", images, request, auth=False)[0], 403)
+            code, saved = self.request("PUT", images, request)
+            self.assertEqual(code, 200)
+            self.assertEqual(self.request("PUT", images, request), (200, saved))
+            self.assertEqual(self.request("GET", f"{images}/{saved['id']}", auth=False)[0], 403)
+            code, rendered = self.request("GET", f"{images}/{saved['id']}")
+            self.assertEqual(code, 200)
+            self.assertEqual(b64decode(rendered["image"].split(",")[1]), data)
+            if kind == "wallpaper":
+                wallpaper = saved["id"]
+            else:
+                icon = saved["id"]
+
+        self.assertEqual(self.request("GET", f"{images}/icon-missing")[0], 404)
+        self.assertEqual(self.request("PUT", images, {"kind": "icon", "image": "not-base64"})[0], 400)
+        self.assertEqual(self.request("PUT", images, {
+            "kind": "icon", "image": b64encode(b"not an image").decode(),
+        })[0], 409)
+
+        layout = {"schema": 1, "version": 1, "monitorWallpaper": wallpaper}
+        self.assertEqual(self.request("PUT", workspaces, {
+            "revision": 0, "name": "Desktop", "layout": {**layout, "monitorWallpaper": icon},
+        })[0], 400)
+        self.assertEqual(self.request("PUT", workspaces, {
+            "revision": 0, "name": "Desktop", "layout": layout,
+        })[1]["layout"], layout)
+        self.assertIsNone(self.request("PUT", workspaces, {"revision": 1, "select": "Default"})[1]["layout"])
+        self.assertEqual(self.request("PUT", workspaces, {"revision": 2, "select": "Desktop"})[1]["layout"], layout)
+
+        initial = self.request("GET", navigation)[1]
+        pin = {"panel": "desktopTile", "icon": icon}
+        self.assertEqual(self.request("GET", f"{navigation}/dock", auth=False)[0], 403)
+        self.assertEqual(self.request("GET", f"{navigation}/dock"), (200, {"dock": []}))
+        self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [pin, pin]})[0], 409)
+        self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [{"panel": "fileEditor"}]})[0], 409)
+        self.assertEqual(self.request("PUT", navigation, {**initial, "dock": [{**pin, "icon": wallpaper}]})[0], 400)
+        saved = self.request("PUT", navigation, {**initial, "dock": [pin]})[1]
+        self.assertEqual(saved, {**initial, "revision": 1, "dock": [pin]})
+        self.assertEqual(self.request("PUT", navigation, {**initial, "dock": []})[1]["code"], "navigation-changed")
+        # A sidebar-only client can still edit the groups without replacing the Dock.
+        self.assertEqual(self.request("PUT", navigation, {"revision": 1, "groups": []})[1]["dock"], [pin])
+
+        for bad in ({"minimap": 1}, {"navigationSplit": True}, {"navigationSplit": 100}):
+            self.assertEqual(self.request("PUT", preferences, bad)[0], 400)
+        self.assertEqual(self.request("PUT", preferences, {"navigationSplit": 42})[0], 200)
+        self.assertEqual(self.request("PUT", preferences, {"minimap": True})[0], 200)
+        self.server.shutdown()
+        self.server = self.launch()
+        self.assertEqual(self.request("GET", f"{navigation}/dock"), (200, {"dock": [pin]}))
+        self.assertEqual(self.request("GET", workspaces)[1]["layout"], layout)
+        settings = self.request("GET", preferences)[1]
+        self.assertEqual((settings["navigationSplit"], settings["minimap"]), (42, True))
+        self.assertEqual(self.monitor.commands, [])
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_desktop_tile_minimap_dock_and_navigation_divider(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "nav", "views": ["navigation"], "selected": "navigation"},
+                  "views": {"navigation": {"type": "navigation"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.resize(1150, 750)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+
+        def javascript(source):
+            return run_javascript(page, source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        def point_for(expression):
+            x, y = javascript(f"{{ const rect = ({expression}).getBoundingClientRect(); "
+                              "[rect.x + rect.width / 2, rect.y + rect.height / 2]; }")
+            return QPoint(round(x), round(y))
+
+        def close(window):
+            window.close()
+            deadline = monotonic() + 5
+            while window.isVisible():
+                self.assertLess(monotonic(), deadline, "Monitor did not finish closing")
+                QTest.qWait(20)
+
+        mouse = Qt.MouseButton.LeftButton
+        wait_for("document.querySelector('#open-navigation')?.disabled === false")
+        divider = "document.querySelector('.navigation-divider')"
+        preview = "document.querySelector('.navigation-preview')"
+        wait_for(f"{divider}?.getAttribute('aria-valuenow') === '30' && !{divider}.hidden")
+        wait_for(f"""{{ const line = {divider}; const rect = line.getBoundingClientRect();
+            rect.height > 100 && document.elementFromPoint(rect.x + rect.width / 2,
+                rect.y + rect.height / 2) === line; }}""")
+        # Use the actual WebEngine widget and a pointer capture, including motion beyond the handle.
+        browser = window.web_view.focusProxy()
+        start = point_for(divider)
+        initial = javascript(f"{preview}.getBoundingClientRect().width")
+        QTest.mousePress(browser, mouse, pos=start)
+        wait_for(f"{divider}.hasAttribute('data-dragging')")
+        end = start + QPoint(100, 0)
+        QTest.mouseMove(browser, end, 30)
+        wait_for(f"{preview}.getBoundingClientRect().width > {initial + 75}")
+        QTest.mouseRelease(browser, mouse, pos=end)
+        wait_for(f"!{divider}.hasAttribute('data-dragging')")
+        moved = int(javascript(f"{divider}.getAttribute('aria-valuenow')"))
+        QTest.keyClick(browser, Qt.Key.Key_Left)
+        wait_for(f"{divider}.getAttribute('aria-valuenow') === '{moved - 3}'")
+
+        javascript("""window.navButton = label =>
+            [...document.querySelectorAll('.navigation-editor button')].find(button =>
+                (button.getAttribute('aria-label') ?? button.textContent) === label);
+            navButton('Pin Nodes to Dock').click();
+            navButton('Pin dB Meters to Dock').click();
+            document.querySelector('[data-focus="dock:dbMeters"]').click();
+            navButton('Move up').click();""")
+        self.assertTrue(javascript("document.querySelector('#workspace-dock').hidden"))
+        javascript("""document.querySelector('[data-focus="dock:dbMeters"]').click()""")
+        file = self.fixture_image("desktop-fixture.png")
+        with patch("voice_harness.workspace_window.QFileDialog.getOpenFileName", return_value=(str(file), "")) as chooser:
+            QTest.mouseClick(browser, mouse, pos=point_for("navButton('Change icon…')"))
+            wait_for("""document.querySelector('[data-focus="dock:dbMeters"] img')?.naturalWidth === 24""")
+            chooser.assert_called_once()
+        javascript("navButton('Save navigation').click()")
+        wait_for("document.querySelector('#workspace-dock [data-panel=dbMeters] img')?.naturalWidth === 24")
+        self.assertEqual(javascript("[...document.querySelector('#workspace-dock').children].map(node => node.dataset.panel)"),
+                         ["dbMeters", "nodes"])
+
+        javascript("""(async () => {
+            const { dockIcon, updateDockIcon } = await import(location.origin + '/workspace_navigation.js');
+            const url = document.querySelector('#workspace-dock [data-panel=dbMeters] img').src;
+            const icon = dockIcon();
+            const pin = { icon: 'icon-fixture' };
+            let reads = 0;
+            const images = { async read() {
+                if (++reads === 1) throw new Error('Fixture image service unavailable');
+                return url;
+            } };
+            updateDockIcon(icon, pin, 'dB', images);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const usedFallback = icon.lastChild.hidden && !icon.firstChild.hidden;
+            updateDockIcon(icon, pin, 'dB', images);
+            await Promise.resolve();
+            return { usedFallback, reads, recovered: icon.lastChild.src === url };
+        })().then(result => { window.iconRetry = result; },
+            error => { window.iconRetry = error.message; });""")
+        wait_for("!!window.iconRetry")
+        self.assertEqual(javascript("window.iconRetry"), {"usedFallback": True, "reads": 2, "recovered": True})
+
+        javascript("navButton('Open Desktop Tile').click()")
+        tab = "document.querySelector('[role=tab][data-type=desktopTile]')"
+        surface = "document.querySelector('[data-trellis-part=surface][data-type=desktopTile]')"
+        wait_for(f"{surface}?.getBoundingClientRect().width > 0")
+        self.assertEqual(javascript(f"getComputedStyle({surface}).backgroundColor"), "rgba(0, 0, 0, 0)")
+        self.assertEqual(javascript(f"getComputedStyle({tab}.closest('[data-trellis-part=panel]')).backgroundColor"),
+                         "rgba(0, 0, 0, 0)")
+        javascript("document.querySelector('#workspace-name').click()")
+        wait_for("""{ const button = document.querySelector('#choose-workspace-wallpaper');
+            const rect = button.getBoundingClientRect();
+            button === document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2); }""")
+        with patch("voice_harness.workspace_window.QFileDialog.getOpenFileName", return_value=(str(file), "")) as chooser:
+            QTest.mouseClick(browser, mouse, pos=point_for("document.querySelector('#choose-workspace-wallpaper')"))
+            wait_for("document.querySelector('#workspace-wallpaper-status').textContent.length > 0")
+            chooser.assert_called_once()
+        wait_for("""{ const status = document.querySelector('#workspace-wallpaper-status');
+            status.dataset.kind === 'error' || !!document.querySelector('#workspace > .trellis[data-wallpaper]'); }""")
+        self.assertTrue(javascript("!!document.querySelector('#workspace > .trellis[data-wallpaper]')"),
+                        javascript("document.querySelector('#workspace-wallpaper-status').textContent"))
+        deadline = monotonic() + 6
+        while True:
+            workspaces = self.request("GET", "/api/workspaces")[1]
+            if (workspaces["resume"] or {}).get("monitorWallpaper"):
+                break
+            self.assertLess(monotonic(), deadline, "The working layout did not save its wallpaper.")
+        self.assertNotIn("monitorWallpaper", workspaces["layout"])
+        javascript("""if (!document.querySelector('#saved-workspaces').matches(':popover-open'))
+            document.querySelector('#workspace-name').click();
+            document.querySelector('#save-current-workspace').click();""")
+        wait_for("document.querySelector('#workspace-save-status').textContent === 'Workspace saved.'")
+
+        javascript("document.querySelector('#workspace-minimap-toggle').click()")
+        minimap = "document.querySelector('#workspace-minimap')"
+        wait_for(f"!{minimap}.hidden && !!{minimap}.querySelector('[data-view=desktopTile]')")
+        javascript(f"{minimap}.querySelector('[data-view=desktopTile]').click()")
+        camera = f"parseFloat({minimap}.querySelector('.minimap-camera').style.width)"
+        wait_for(f"{camera} < 85")
+        javascript(f"{minimap}.querySelector('.minimap-fit').click()")
+        wait_for(f"{camera} > 99")
+        javascript("document.querySelector('#workspace-map-button').click()")
+        wait_for(f"{minimap}.hidden && !document.querySelector('#workspace-map').hidden")
+        javascript("document.querySelector('#workspace-dock [data-panel=nodes]').click()")
+        wait_for(f"!{minimap}.hidden && document.querySelector('#workspace-map').hidden && "
+                 "!!document.querySelector('[role=tab][data-type=nodes][data-focused]')")
+        javascript("document.querySelector('#workspace-dock [data-panel=nodes]').click()")
+        self.assertEqual(javascript("document.querySelectorAll('[role=tab][data-type=nodes]').length"), 1)
+
+        close(window)
+        reopened = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, reopened)
+        reopened.resize(1150, 750)
+        reopened.show()
+        reopened.load_workspace()
+        page = reopened.web_view.page()
+        wait_for("!!document.querySelector('#workspace > .trellis[data-wallpaper]') && "
+                 "!!document.querySelector('#workspace-dock img[src]') && !document.querySelector('#workspace-minimap').hidden")
+        javascript("document.querySelector('#open-navigation').click()")
+        wait_for(f"document.querySelector('.navigation-panes')?.style.getPropertyValue('--navigation-split') === "
+                 f"'{moved - 3}%' && {divider}?.hidden === false")
+        javascript("""document.querySelector('#workspace-name').click();
+            document.querySelector('#remove-workspace-wallpaper').click();""")
+        wait_for("!document.querySelector('#workspace > .trellis[data-wallpaper]')")
+        javascript("document.querySelector('#workspace-choices [aria-current=true]').click()")
+        wait_for("!!document.querySelector('#workspace > .trellis[data-wallpaper]')")
+        close(reopened)
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_window_resizes_workspace_and_session_composer(self):

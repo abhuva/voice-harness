@@ -26,6 +26,10 @@ def _colors(values):
     )
 
 
+def _navigation_split(value):
+    return type(value) is int and 10 <= value <= 90
+
+
 class WorkspacePreferences:
     def __init__(self, path, legacy_theme):
         self.path = path
@@ -38,11 +42,14 @@ class WorkspacePreferences:
             if len(data) > _LIMIT:
                 raise ValueError
             settings = json.loads(data)
-            if not isinstance(settings, dict) or settings.keys() - {"theme", "zoom"} != {"quick", "colors"}:
+            if (not isinstance(settings, dict)
+                    or settings.keys() - {"theme", "zoom", "navigationSplit", "minimap"} != {"quick", "colors"}):
                 raise ValueError
             settings.pop("zoom", None)
             quick, colors = settings["quick"], settings["colors"]
             if ("theme" in settings and not _slug(settings["theme"])
+                    or "navigationSplit" in settings and not _navigation_split(settings["navigationSplit"])
+                    or "minimap" in settings and type(settings["minimap"]) is not bool
                     or not isinstance(quick, list) or not all(map(_slug, quick))
                     or len(quick) > 24 or len(set(quick)) != len(quick)
                     or not isinstance(colors, dict) or len(colors) > 24
@@ -93,7 +100,11 @@ class WorkspacePreferences:
             raise ValueError
         with self._locked():
             settings = self._read()
-            if patch.keys() == {"theme", "quick"} and _slug(patch["theme"]) and type(patch["quick"]) is bool:
+            if patch.keys() == {"navigationSplit"} and _navigation_split(patch["navigationSplit"]):
+                settings.update(patch)
+            elif patch.keys() == {"minimap"} and type(patch["minimap"]) is bool:
+                settings.update(patch)
+            elif patch.keys() == {"theme", "quick"} and _slug(patch["theme"]) and type(patch["quick"]) is bool:
                 theme = patch["theme"]
                 quick = settings["quick"]
                 if patch["quick"] and theme not in quick:

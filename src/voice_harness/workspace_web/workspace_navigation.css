@@ -43,7 +43,9 @@
 
 .navigation-panes {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns:
+    clamp(min(120px, 40%), var(--navigation-split, 30%), calc(100% - min(150px, 45%) - 10px))
+    10px minmax(0, 1fr);
   border: 0;
   flex: 1;
   min-width: 0;
@@ -61,7 +63,31 @@
 }
 
 .navigation-preview { grid-column: 1; padding-inline-start: .2rem; }
-.navigation-catalog { grid-column: 2; border-inline-start: 1px solid var(--line); }
+.navigation-catalog { grid-column: 3; }
+.navigation-panes:has(.navigation-preview[hidden]) .navigation-catalog { grid-column: 1 / -1; }
+.navigation-divider {
+  grid-column: 2;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.navigation-divider::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.navigation-divider:is(:hover, :focus-visible, [data-dragging])::after { background: var(--mint); }
+.navigation-dock {
+  margin-top: .8rem;
+  padding-top: .6rem;
+  border-top: 1px solid var(--line);
+}
+.navigation-dock .navigation-shortcuts { padding-inline-start: 0; }
+.navigation-dock .dock-icon { width: 1.65rem; height: 1.65rem; }
+.navigation-dock .navigation-item { align-items: center; }
 .navigation-catalog > h3 { margin: 0 0 .6rem; }
 .navigation-catalog .module-results h3 { font-size: .95rem; }
 .navigation-catalog .module-results [draggable="true"] { cursor: grab; }

@@ -7,6 +7,7 @@ from uuid import uuid4
 from PyQt6.QtCore import QLockFile
 
 from .contracts import VoiceError
+from .workspace_images import image_id
 
 
 LAYOUT_LIMIT = 128 * 1024
@@ -23,6 +24,8 @@ def encode(value):
 
 def check_schema(layout):
     if not isinstance(layout, dict) or type(layout.get("schema")) is not int or layout["schema"] != 1:
+        raise ValueError
+    if "monitorWallpaper" in layout and not image_id(layout["monitorWallpaper"], "wallpaper"):
         raise ValueError
 
 
