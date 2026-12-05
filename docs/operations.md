@@ -42,18 +42,17 @@ when you switch layouts.
 Monitor updates live readings in place so polling preserves the focused
 control and visible panel.
 
-### Modules and sidebar navigation
+### Sidebar navigation
 
-Open **Modules** from the top of the sidebar to browse installed panels. Search
-names, descriptions, categories, or tags, and use **Category** to narrow the
-results. For example, searching **microphone** finds **dB Meters**. **Open**
-opens or focuses the panel. **Add to sidebar** opens **Navigation** and takes you
-to that module in its catalog. Some panels need a starting point. The file
-editor entry opens **File Explorer**, where you can choose a supported text file.
+Click **Open Navigation** in the top bar next to the sidebar toggle. The
+Navigation panel shows the preview of the shared sidebar on the left and the
+module catalog on the right. Search names, descriptions, categories, or tags
+and use **Category** to narrow the results. For example, searching
+**microphone** finds **dB Meters**. Use **Open** to open or focus a panel.
+The file editor entry opens **File Explorer**, where you can choose a
+supported text file.
 
-Open **Navigation** to edit the sidebar shared by all your workspaces. The
-sidebar preview is on the left and the searchable module catalog is on the
-right. Use **New group** to create a group. Drag a module onto a group heading
+Use **New group** to create a group. Drag a module onto a group heading
 to append a shortcut, or drop it above or below a shortcut to place it there.
 You can also use **Add to group…** with the keyboard. The catalog stays
 available as you add shortcuts, and you can add the same module more than once.
@@ -70,10 +69,9 @@ after a successful save, and Monitor reads the saved navigation once each time
 you open the sidebar. **Discard changes** restores the last loaded arrangement.
 A failed save keeps the draft available. If another window saved a newer
 arrangement, **Reload saved navigation** replaces the draft with that version.
-The **Modules** and **Navigation** buttons always stay within reach.
 
-These are the initial sidebar groups. New panels appear in **Modules** as they
-ship and can be added to your sidebar from there.
+These are the initial sidebar groups. New panels appear in the Navigation
+catalog and can be added to your sidebar from there.
 
 | Group | Views and controls |
 |---|---|
@@ -163,7 +161,7 @@ return to Files after writing so the notebook is saved, then turn on **Browse &
 Access** in the top menu.
 
 1. Open **Monitor → Supernote**. If you use a custom sidebar, add **Supernote**
-   from the Files category in **Modules** while editing the sidebar.
+   from the Files category in **Navigation** while editing the sidebar.
 2. Enter the private Wi-Fi IPv4 address or full Browse & Access URL shown on the
    tablet. Click **Browse**.
 3. Choose a folder such as **Note/** and click **Open folder**. Select a `.note`
@@ -360,7 +358,7 @@ configured Office PC to browse and reopen sessions on that host. Favorites,
 completion, archive, deletion, and worktree maintenance are available on
 **This machine** for sessions created through its local Voice Harness service.
 With a customized sidebar, open **Session Manager** from the new Codex panel
-or add its shortcut from **Modules**.
+or add its shortcut from **Navigation**.
 
 - In **Sessions**, search the name, folder, or branch. Filter by project or
   status and sort by last activity, creation date, or name. Favorites stay
@@ -1242,7 +1240,7 @@ with a blank line or use a top-level Markdown list. Indent extra lines and
 paragraphs beneath a list item to keep them with that item. The editor saves to the actual UTF-8
 file. Dock **Tasks** beside **Inbox** and use **Save workspace** to keep the
 arrangement. If you have customized the sidebar, add **Inbox** and **Tasks**
-through **Modules**.
+through **Navigation**.
 
 The headless host captures new entries after five seconds without a file
 change. **Process inbox** flushes the open editor and captures immediately,
@@ -1713,11 +1711,13 @@ Markdown and plain-text editing, autosave, conflicts with external changes,
 concurrent Monitor saves, and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
-Sidebar fixtures cover older saved layouts, repeated shortcuts, catalog search,
-drag-and-drop ordering, keyboard controls, save failure and retry, and request
-timing during sidebar toggles and workspace switches. For visible Windows
-acceptance, drag the same module into the sidebar twice, rename one shortcut
-and move it to another group. Save, switch workspaces, and restart Monitor.
+Sidebar fixtures cover older saved layouts, the top-bar Navigation button,
+repeated shortcuts, catalog search and panel launching, drag-and-drop ordering,
+keyboard controls, save failure and retry, and request timing during sidebar
+toggles and workspace switches. For visible Windows acceptance, open
+Navigation with the sidebar closed. Drag the same module into the preview
+twice, rename one shortcut, and move it to another group. Save, switch
+workspaces, and restart Monitor.
 Check that both shortcuts still open the module, and that removing one leaves
 the other shortcut and the module catalog entry available.
 

@@ -5,7 +5,6 @@ import { canAddShortcut, launcherIcon, shortcutLabel } from "./workspace_navigat
 const groupLimit = 32;
 const shortcutLimit = 128;
 const searchText = value => value.toLocaleLowerCase().replace(/[-_]/g, " ");
-const minSize = { width: 340, height: 240 };
 
 function report(message, text, error = false) {
   message.textContent = text;
@@ -13,7 +12,7 @@ function report(message, text, error = false) {
   else delete message.dataset.kind;
 }
 
-function moduleBrowser(root, signal, navigation, renderActions, compact = false) {
+function moduleBrowser(root, signal, navigation, renderActions) {
   const filters = element("div", "navigation-toolbar");
   const query = field(filters, "Search modules", "search");
   const category = field(filters, "Category", "select");
@@ -23,7 +22,7 @@ function moduleBrowser(root, signal, navigation, renderActions, compact = false)
   results.setAttribute("aria-label", "Modules");
   root.append(results);
   const retry = button(root, "Retry loading modules", load);
-  let modules = [], catalog, revealId;
+  let modules = [], catalog;
   query.addEventListener("input", render);
   category.addEventListener("change", render);
 
@@ -39,29 +38,13 @@ function moduleBrowser(root, signal, navigation, renderActions, compact = false)
     results.replaceChildren(...matches.map(({ panel }) => {
       const row = element("li");
       row.dataset.module = panel.id;
-      row.tabIndex = -1;
       const title = element("h3", "", panel.title);
+      title.title = panel.summary;
       const tags = element("p", "muted", [panel.category, ...panel.tags].join(" · "));
-      row.append(title);
-      if (!compact) row.append(element("p", "", panel.summary));
-      row.append(tags);
+      row.append(title, tags);
       renderActions(row, panel, catalog);
       return row;
     }));
-  }
-
-  function reveal(id) {
-    if (!catalog) {
-      revealId = id;
-      return;
-    }
-    const selector = `[data-module="${CSS.escape(id)}"]`;
-    if (!results.querySelector(selector)) {
-      query.value = category.value = "";
-      render();
-    }
-    const row = results.querySelector(selector);
-    (row?.querySelector("button:not(:disabled)") ?? row)?.focus();
   }
 
   async function load() {
@@ -78,10 +61,6 @@ function moduleBrowser(root, signal, navigation, renderActions, compact = false)
       choiceList(category, [["", "All categories"], ...categories.map(name => [name, name])], "");
       query.disabled = category.disabled = false;
       render();
-      if (revealId) {
-        reveal(revealId);
-        revealId = undefined;
-      }
     } catch (error) {
       if (signal.aborted) return;
       catalog = undefined;
@@ -91,7 +70,6 @@ function moduleBrowser(root, signal, navigation, renderActions, compact = false)
   }
 
   void load();
-  return reveal;
 }
 
 function dragAndDrop() {
@@ -203,10 +181,10 @@ function actionPopover(root) {
   return { show, close, bind };
 }
 
-export function navigationPanels(navigation, openPanel, icon) {
+export function navigationPanel(navigation, openPanel, icon) {
   const events = new EventTarget();
   const collapsed = new Set();
-  let base, draft, catalog, pending, requestedPanel;
+  let base, draft, catalog, pending;
   let notice = "", error = "", reload = false;
   const changed = () => events.dispatchEvent(new Event("change"));
   const dirty = () => draft && JSON.stringify(draft) !== JSON.stringify(base.groups);
@@ -292,20 +270,27 @@ export function navigationPanels(navigation, openPanel, icon) {
     const canAdd = () => !pending && Boolean(draft?.length) && count() < shortcutLimit;
     const nameOf = entry => shortcutLabel(entry, catalog.get(entry.panel));
 
-    const revealModule = moduleBrowser(picker, signal, navigation, (row, panel, modules) => {
-      if (!canAddShortcut(panel)) {
-        const description = panel.fixed ? "Always in the sidebar" :
-          `Opens from ${modules.get(panel.openFrom)?.title ?? panel.openFrom}`;
-        row.append(element("p", "muted", description));
+    moduleBrowser(picker, signal, navigation, (row, panel, modules) => {
+      if (panel.fixed) {
+        row.append(element("p", "muted", "Opens from the top bar"));
         return;
       }
-      const add = button(row, "Add to group…");
-      add.setAttribute("aria-label", `Add ${panel.title} to group`);
-      add.disabled = !canAdd();
-      actions.bind(add, `Add ${panel.title} to group`, menu =>
-        groupForm(menu, "Add shortcut", draft, group => place({ kind: "module", panel: panel.id }, group)));
-      dnd.source(row, { kind: "module", panel: panel.id }, canAdd);
-    }, true);
+      const controls = element("div", "navigation-toolbar");
+      const destination = modules.get(panel.openFrom);
+      const launch = button(controls, destination ? `Open ${destination.title}` : panel.launcherTitle ?? "Open",
+        () => openPanel(panel.openFrom ?? panel.id));
+      if (!panel.openFrom && !panel.launcherTitle) launch.setAttribute("aria-label", `Open ${panel.title}`);
+      if (canAddShortcut(panel)) {
+        const add = button(controls, "Add to group…");
+        add.classList.add("add-shortcut");
+        add.setAttribute("aria-label", `Add ${panel.title} to group`);
+        add.disabled = !canAdd();
+        actions.bind(add, `Add ${panel.title} to group`, menu =>
+          groupForm(menu, "Add shortcut", draft, group => place({ kind: "module", panel: panel.id }, group)));
+        dnd.source(row, { kind: "module", panel: panel.id }, canAdd);
+      }
+      row.append(controls);
+    });
 
     function edited(text = "", focus) {
       notice = text;
@@ -497,14 +482,10 @@ export function navigationPanels(navigation, openPanel, icon) {
       if (!draft || pending) return;
       const focus = document.activeElement?.dataset.focus;
       create.disabled = draft.length >= groupLimit;
-      for (const add of picker.querySelectorAll(".module-results button")) add.disabled = !canAdd();
+      for (const add of picker.querySelectorAll(".add-shortcut")) add.disabled = !canAdd();
       groupList.replaceChildren(...draft.map(renderGroup));
       if (!draft.length) groupList.append(element("p", "muted", "Create a group to add shortcuts."));
       if (focus) groupList.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
-      if (requestedPanel) {
-        revealModule(requestedPanel);
-        requestedPanel = undefined;
-      }
     }
 
     events.addEventListener("change", render, { signal });
@@ -512,24 +493,7 @@ export function navigationPanels(navigation, openPanel, icon) {
     if (!draft && !pending && !reload) void load();
   }
 
-  return {
-    modules: localPanel("Modules", "▦", (root, signal) =>
-      moduleBrowser(root, signal, navigation, (row, panel, modules) => {
-        const actions = element("div", "navigation-toolbar");
-        const destination = modules.get(panel.openFrom);
-        const launch = button(actions, destination ? `Open ${destination.title}` : panel.launcherTitle ?? "Open",
-          () => openPanel(panel.openFrom ?? panel.id));
-        if (!panel.openFrom && !panel.launcherTitle) launch.setAttribute("aria-label", `Open ${panel.title}`);
-        if (canAddShortcut(panel)) {
-          const add = button(actions, "Add to sidebar", () => {
-            requestedPanel = panel.id;
-            openPanel("navigation");
-            changed();
-          });
-          add.setAttribute("aria-label", `Add ${panel.title} to sidebar`);
-        }
-        row.append(actions);
-      }), { className: "navigation-panel", minSize }),
-    navigation: localPanel("Navigation", "☷", editor, { className: "navigation-panel", minSize }),
-  };
+  return localPanel("Navigation", "☷", editor, {
+    className: "navigation-panel", minSize: { width: 340, height: 240 },
+  });
 }

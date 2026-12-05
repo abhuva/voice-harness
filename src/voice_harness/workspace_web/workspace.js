@@ -6,7 +6,7 @@ import { diagnostics } from "./diagnostics.js";
 import { routing, settings } from "./configuration.js";
 import { workspaceControls } from "./workspace_controls.js";
 import { bindSidebar, navigationClient } from "./workspace_navigation.js";
-import { navigationPanels } from "./navigation_panels.js";
+import { navigationPanel } from "./navigation_panels.js";
 import { workspaceMap } from "./workspace_map.js";
 import { workspaceSwitcher } from "./workspace_switcher.js";
 import { GROUP_TYPE, migrateGroups } from "./workspace_layout.js";
@@ -285,7 +285,7 @@ async function start() {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
-    ...navigationPanels(navigation, id => store.openPanel(id), id => types[id]?.icon),
+    navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon),
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
@@ -303,7 +303,7 @@ async function start() {
   const groups = workspaceGroups(types, restored?.monitorGroups, themes.scheme);
   const options = { types: { ...types, [GROUP_TYPE]: groups.type }, theme: themes.scheme,
     navigation: "free", defaultLayout: initial,
-    onMissingType: type => type === "host" ? "drop" : "placeholder" };
+    onMissingType: type => ["host", "modules"].includes(type) ? "drop" : "placeholder" };
   const host = document.getElementById("workspace");
   let workspace;
   if (restored) {
@@ -370,6 +370,12 @@ async function start() {
   }));
   store.openPanel = workspaceControls(workspace, launchers, groups);
   bindSidebar(navigation, launchers, store.openPanel);
+  const navigationButton = document.getElementById("open-navigation");
+  navigationButton.addEventListener("click", async () => {
+    if (suspended && !await switcher.select(switcher.state.active)) return;
+    store.openPanel("navigation");
+  });
+  navigationButton.disabled = false;
   document.addEventListener("visibilitychange", () => store.refresh());
   store.refresh();
 }

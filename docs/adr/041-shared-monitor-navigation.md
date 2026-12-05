@@ -30,6 +30,10 @@ committed arrangement to the open sidebar for one refresh. Opening the editor
 initializes its draft on demand, and workspace switches preserve the shared
 sidebar. The existing groups provide the initial arrangement.
 
+The top bar now opens **Navigation** beside the sidebar toggle. Navigation's
+catalog opens panels and adds shortcuts. The standalone **Modules** panel is
+retired and skipped when restoring saved layouts.
+
 We considered per-workspace sidebars, which would let each layout define its
 own shortcuts and require repeating changes across layouts. We chose a shared
 sidebar to give the operator a consistent place to open panels. Watched files
@@ -42,7 +46,7 @@ if the catalog grows into that role.
 ## Consequences
 
 Adding a panel description requires adding its ID to the packaged index.
-The panel then appears in Modules and becomes available to the sidebar editor.
+The panel then appears in Navigation's module catalog.
 The adapter keeps shortcut persistence alongside Monitor presentation
 preferences. A revision conflict preserves the draft until the operator
 reloads the saved arrangement.

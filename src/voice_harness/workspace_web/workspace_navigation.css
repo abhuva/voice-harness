@@ -1,9 +1,3 @@
-.sidebar-catalog {
-  border-bottom: 1px solid var(--line);
-  margin-bottom: .35rem;
-  padding-bottom: .35rem;
-}
-
 #navigation-groups:not(:empty) + details {
   border-top: 1px solid var(--line);
   margin-top: .3rem;
@@ -70,7 +64,6 @@
 .navigation-catalog { grid-column: 2; border-inline-start: 1px solid var(--line); }
 .navigation-catalog > h3 { margin: 0 0 .6rem; }
 .navigation-catalog .module-results h3 { font-size: .95rem; }
-.navigation-catalog .module-results button { margin-top: .2rem; }
 .navigation-catalog .module-results [draggable="true"] { cursor: grab; }
 .navigation-catalog .navigation-toolbar .field { flex: 1 1 8rem; }
 .navigation-catalog .navigation-toolbar :is(input, select) { width: 100%; }

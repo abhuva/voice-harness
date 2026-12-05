@@ -86,9 +86,6 @@ export function bindSidebar(navigation, types, openPanel) {
     }
   }
 
-  for (const id of ["modules", "navigation"]) {
-    document.getElementById(`open-${id}`).addEventListener("click", () => openPanel(id));
-  }
   toggle.addEventListener("click", () => {
     const opening = sidebar.hidden;
     sidebar.hidden = !opening;
