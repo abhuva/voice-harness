@@ -63,6 +63,7 @@ nav = [
         { "054 · Desktop turn finish" = "adr/054-desktop-turn-finish.md" },
         { "055 · Routed task planning" = "adr/055-routed-task-planning.md" },
         { "056 · Markdown planning prompts" = "adr/056-markdown-planning-prompts.md" },
+        { "057 · Resume the working Monitor layout" = "adr/057-resume-monitor-layout.md" },
     ] },
 ]
 

@@ -41,8 +41,8 @@ reviewed: 2026-12-02
 | [ADR-032 Manage the headless host and voice settings from Monitor](032-monitor-voice-and-lifecycle.md) | Accepted |
 | [ADR-033 Move the remaining desktop workflows to Trellis](033-trellis-operator-workspace.md) | Accepted |
 | [ADR-034 Save and switch named workspaces](034-named-workspaces.md) | Accepted. The original save policy is superseded by ADR-036. |
-| [ADR-035 Spatial navigation between workspaces](035-workspace-map.md) | Accepted |
-| [ADR-036 Save workspace layouts explicitly](036-explicit-workspace-saves.md) | Accepted |
+| [ADR-035 Spatial navigation between workspaces](035-workspace-map.md) | Accepted. The zoom transition is superseded by ADR-057. |
+| [ADR-036 Save workspace layouts explicitly](036-explicit-workspace-saves.md) | Accepted. The restart policy is superseded by ADR-057. |
 | [ADR-037 Run Codex sessions on the selected machine](037-headless-codex-sessions.md) | Accepted |
 | [ADR-038 Browse local files through Monitor](038-local-workspace-file-explorer.md) | Accepted |
 | [ADR-039 Discover local folders in the background](039-background-explorer-discovery.md) | Accepted |
@@ -63,3 +63,4 @@ reviewed: 2026-12-02
 | [ADR-054 Finish desktop turns using recognized speech](054-desktop-turn-finish.md) | Accepted |
 | [ADR-055 Route task planning over approved completion workers](055-routed-task-planning.md) | Accepted |
 | [ADR-056 Activate versioned Markdown planning prompts](056-markdown-planning-prompts.md) | Accepted |
+| [ADR-057 Resume the working Monitor layout](057-resume-monitor-layout.md) | Accepted |

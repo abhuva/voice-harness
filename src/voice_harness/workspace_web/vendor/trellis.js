@@ -1722,6 +1722,7 @@ function createDragController(host) {
     },
     begin,
     cancel: () => end(false),
+    withLiftedTab: (doc) => session?.active ? restoreLiftedTab(session, doc) : doc,
     liftedRect,
     /** World rect overrides for docked nodes and the two slots while dragging. */
     layoutTargets: () => session?.active ? session.layoutTargets : null,
@@ -2159,7 +2160,8 @@ function createNavigator(host) {
     const px = (clientX - b.left) / b.width;
     const py = (clientY - b.top) / b.height;
     const min = Math.min(...[...entries.values()].map((e) => Math.min(e.rect.w, e.rect.h))) * 0.65;
-    factor = Math.max(min / Math.min(c.w, c.h), Math.min(factor, 1.35 / Math.max(c.w, c.h)));
+    // Monitor: the full layout is the zoom-out limit.
+    factor = Math.max(min / Math.min(c.w, c.h), Math.min(factor, 1 / Math.max(c.w, c.h)));
     const next = {
       x: c.x + c.w * px * (1 - factor) - panX / b.width * c.w,
       y: c.y + c.h * py * (1 - factor) - panY / b.height * c.h,
@@ -3656,9 +3658,9 @@ function createWorkspace(host, initialOptions) {
     events.emit("change", snapshotDoc);
     persist();
   }
-  function getDocument() {
+  function getDocument({ includeLiftedTab = false } = {}) {
     return {
-      ...doc,
+      ...(includeLiftedTab ? dragger.withLiftedTab(doc) : doc),
       navigation: nav.serialize()
     };
   }

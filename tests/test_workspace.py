@@ -1040,7 +1040,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/state")[0], 200)
         self.assertEqual(self.monitor.commands, [("snapshot", None)])
 
-    def test_named_workspaces_and_map_reopen_from_explicit_saves(self):
+    def test_working_layout_reopens_alongside_explicit_workspace_and_map_saves(self):
         layout = {"schema": 1, "version": 1,
                   "root": {"kind": "panel", "id": "p1", "views": ["nodes"]}}
         revised = {**layout, "navigation": {"frame": ["p1"]}}
@@ -1052,36 +1052,42 @@ class WorkspaceTests(unittest.TestCase):
         preview = [[0, 0, 1, 1]]
         self.assertEqual(self.request("GET", endpoint), (200, {
             "active": "Default", "revision": 0, "layout": layout, "names": ["Default"],
-            "previews": {"Default": preview}, "map": None,
+            "previews": {"Default": preview}, "map": None, "resume": None,
         }))
         self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "name": "  Calls  ", "layout": layout}), (
             200, {"active": "Calls", "revision": 1, "layout": layout, "names": ["Default", "Calls"],
-                  "previews": {"Default": preview, "Calls": preview}, "map": None}))
+                  "previews": {"Default": preview, "Calls": preview}, "map": None, "resume": None}))
         self.assertEqual(self.request("PUT", endpoint, {"revision": 1, "layout": revised})[1]["layout"], revised)
+        working = {**revised, "root": {**layout["root"], "id": "working"}}
+        checkpoint = {"revision": 2, "resume": working}
+        self.assertEqual(self.request("PUT", endpoint, checkpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, checkpoint), (200, {}))
         self.assertEqual(self.request("PUT", endpoint, {"revision": 2, "map": map_layout})[0], 400)
         self.assertEqual(self.request("PUT", endpoint, {"revision": 2, "save_map": map_layout})[1]["map"], map_layout)
         self.server.shutdown()
         self.server = self.launch()
         self.assertEqual(self.request("GET", endpoint)[1], {
             "active": "Calls", "revision": 3, "layout": revised, "names": ["Default", "Calls"],
-            "previews": {"Default": preview, "Calls": preview}, "map": map_layout,
+            "previews": {"Default": preview, "Calls": preview}, "map": map_layout, "resume": working,
         })
+        self.assertEqual(self.request("PUT", endpoint, checkpoint)[0], 409)
         self.assertEqual(self.request("PUT", endpoint, {"revision": 3, "name": "calls", "layout": revised})[0], 409)
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 3, "name": "Monitor", "layout": layout})[0], 200)
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 4, "select": "Calls"}), (200, {
-            "active": "Calls", "revision": 5, "layout": revised, "names": ["Default", "Calls", "Monitor"],
-            "previews": {"Default": preview, "Calls": preview, "Monitor": preview}, "map": map_layout,
+        self.assertIsNone(self.request("PUT", endpoint, {"revision": 3, "select": "Calls"})[1]["resume"])
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 4, "name": "Monitor", "layout": layout})[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 5, "select": "Calls"}), (200, {
+            "active": "Calls", "revision": 6, "layout": revised, "names": ["Default", "Calls", "Monitor"],
+            "previews": {"Default": preview, "Calls": preview, "Monitor": preview}, "map": map_layout, "resume": None,
         }))
         self.assertEqual(self.request("PUT", endpoint, {"revision": 4, "layout": layout})[0], 409)
         self.assertEqual(self.request("PUT", endpoint, {"revision": 4, "save_map": layout})[0], 409)
         self.assertEqual(self.request("GET", "/api/layout"), (200, {"layout": revised}))
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 5, "select": "Monitor"})[1]["layout"], layout)
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 6, "select": "Default"})[1]["layout"], layout)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 6, "select": "Monitor"})[1]["layout"], layout)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 7, "select": "Default"})[1]["layout"], layout)
         self.assertEqual(json.loads(legacy.read_text(encoding="utf-8"))["layouts"]["Calls"], revised)
         self.assertTrue(self.monitor.active)
         self.assertEqual(self.monitor.commands, [])
 
-    def test_existing_named_layouts_reopen_from_snapshots_instead_of_autosaved_drafts(self):
+    def test_existing_named_layouts_ignore_retired_drafts_when_migrating(self):
         layout = {"schema": 1, "version": 1}
         revised = {**layout, "navigation": {"frame": ["p1"]}}
         legacy = self.server.layouts.path
@@ -1094,6 +1100,7 @@ class WorkspaceTests(unittest.TestCase):
                 }), encoding="utf-8")
                 saved = self.request("GET", endpoint)[1]
                 self.assertEqual(saved["layout"], layout)
+                self.assertIsNone(saved["resume"])
                 self.assertEqual(saved["map"], fields.get("map"))
                 self.assertIsNone(self.request("PUT", endpoint, {"revision": 5, "select": "Default"})[1]["layout"])
                 self.assertEqual(self.request("PUT", endpoint, {"revision": 6, "select": "Calls"})[1]["layout"], layout)
@@ -1101,21 +1108,21 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_monitor_preferences_persist_separate_edits_without_call_commands(self):
         endpoint = "/api/ui-settings"
-        initial = {"zoom": "stepped", "quick": ["dark", "light"], "colors": {}, "theme": "dark"}
+        initial = {"quick": ["dark", "light"], "colors": {}, "theme": "dark"}
         self.assertEqual(self.request("GET", endpoint), (200, initial))
         self.assertEqual(self.request("PUT", endpoint, {"zoom": "direct"}, auth=False)[0], 403)
         self.assertEqual(self.request("PUT", endpoint, {"zoom": "fast"})[0], 400)
         self.assertEqual(self.request("PUT", endpoint, {"theme": "midnight", "colors": {
             "surface": "url(https://example.test)",
         }})[0], 400)
-        self.assertEqual(self.request("PUT", endpoint, {"zoom": "direct"})[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, {"zoom": "direct"})[0], 400)
         self.assertEqual(self.request("PUT", endpoint, {"theme": "midnight", "quick": True})[0], 200)
         self.assertEqual(self.request("PUT", endpoint, {"theme": "dark", "quick": False})[0], 200)
         self.assertEqual(self.request("PUT", endpoint, {"theme": "midnight", "colors": {"surface": "#102030"}})[0], 200)
         self.server.shutdown()
         self.server = self.launch()
         self.assertEqual(self.request("GET", endpoint), (200, {
-            "zoom": "direct", "quick": ["light", "midnight"], "colors": {"midnight": {"surface": "#102030"}},
+            "quick": ["light", "midnight"], "colors": {"midnight": {"surface": "#102030"}},
             "theme": "midnight",
         }))
         self.assertEqual(self.request("PUT", endpoint, {"theme": "midnight", "colors": {}})[1]["colors"], {})
@@ -1199,7 +1206,7 @@ class WorkspaceTests(unittest.TestCase):
         workspaces = "/api/workspaces"
         self.assertEqual(self.request("GET", preferences), (200, {
             "theme": "midnight",
-            "zoom": "direct", "quick": ["dark", "midnight"], "colors": {"midnight": {"surface": "#102030"}},
+            "quick": ["dark", "midnight"], "colors": {"midnight": {"surface": "#102030"}},
         }))
         self.assertEqual(self.request("GET", "/api/layout"), (200, {"layout": layout}))
         self.assertEqual(self.request("PUT", workspaces, {"revision": 0, "select": "Calls"})[1]["layout"], layout)
@@ -1277,24 +1284,6 @@ class WorkspaceTests(unittest.TestCase):
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
         self.enterContext(patch.object(self.server.codex.startup, "ensure",
                                        side_effect=VoiceError("No Codex fixture for this test.")))
-        endpoint = "/api/workspaces"
-        fixture = {"schema": 1, "version": 1, "floating": [], "hidden": []}
-        room = {"kind": "panel", "id": "nodes-room", "views": ["nodes"], "selected": "nodes"}
-        layout = {**fixture, "root": room, "views": {"nodes": {"type": "nodes"}}}
-        for revision, name in enumerate(("Calls", "Monitoring")):
-            self.assertEqual(self.request("PUT", endpoint, {"revision": revision, "name": name, "layout": layout})[0], 200)
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 2, "select": "Default"})[0], 200)
-        tiles = {name: {
-            "kind": "panel", "id": name, "views": [f"workspace-{name}"], "selected": f"workspace-{name}",
-        } for name in ("Default", "Calls", "Monitoring")}
-        group = {"kind": "split", "id": "pair", "axis": "y", "weights": [.5, .5],
-                 "children": [tiles["Calls"], tiles["Monitoring"]]}
-        root = {"kind": "split", "id": "map-root", "axis": "x", "weights": [.5, .5],
-                "children": [tiles["Default"], group]}
-        board = {**fixture, "root": root, "views": {tile["selected"]: {"type": tile["selected"]}
-                                                  for tile in tiles.values()},
-                 "navigation": {"frame": ["Calls", "Monitoring"]}}
-        self.assertEqual(self.request("PUT", endpoint, {"revision": 3, "save_map": board})[0], 200)
         window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
         self.addCleanup(sip.delete, window)
         window.show()
@@ -1313,6 +1302,7 @@ class WorkspaceTests(unittest.TestCase):
             else:
                 self.fail("Trellis did not initialize in the embedded Monitor window")
             open_url.assert_not_called()
+
         def wait_for(source):
             deadline = monotonic() + 5
             while not javascript(source):
@@ -1409,7 +1399,7 @@ class WorkspaceTests(unittest.TestCase):
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Inbox", "Tasks", "Task Settings",
-                    "Monitor Settings", "Color Themes"]
+                    "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
         for name in expected:
@@ -1450,96 +1440,242 @@ class WorkspaceTests(unittest.TestCase):
             wait_for(f"document.documentElement.dataset.theme === '{theme}'")
         self.assertTrue(javascript("getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() === '#102030'"))
 
-        def wheel(selector, delta):
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_workspace_resumes_and_map_opens_at_overview(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        endpoint = "/api/workspaces"
+        fixture = {"schema": 1, "version": 1, "floating": [], "hidden": []}
+        room = {"kind": "panel", "id": "nodes-room", "views": ["nodes"], "selected": "nodes"}
+        activity = {"kind": "panel", "id": "activity-room", "views": ["activity"], "selected": "activity"}
+        inner = {"kind": "split", "id": "activity-split", "axis": "y", "weights": [.5, .5],
+                 "children": [
+                     {"kind": "panel", "id": "log", "views": ["log", "dbMeters"], "selected": "log"},
+                     {"kind": "panel", "id": "timeline", "views": ["timeline"], "selected": "timeline"},
+                 ]}
+        layout = {
+            **fixture,
+            "root": {"kind": "split", "id": "calls-root", "axis": "x", "weights": [.5, .5],
+                     "children": [room, activity]},
+            "views": {"nodes": {"type": "nodes"}, "activity": {"type": "window-group", "title": "Activity"}},
+            "monitorGroups": {
+                "activity": {**fixture, "root": inner, "views": {
+                    name: {"type": name} for name in ("log", "dbMeters", "timeline")
+                }},
+            },
+        }
+        for revision, name in enumerate(("Calls", "Monitoring")):
+            self.assertEqual(self.request("PUT", endpoint, {"revision": revision, "name": name, "layout": layout})[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 2, "select": "Default"})[0], 200)
+        tiles = {name: {
+            "kind": "panel", "id": name, "views": [f"workspace-{name}"], "selected": f"workspace-{name}",
+        } for name in ("Default", "Calls", "Monitoring")}
+        group = {"kind": "split", "id": "pair", "axis": "y", "weights": [.5, .5],
+                 "children": [tiles["Calls"], tiles["Monitoring"]]}
+        root = {"kind": "split", "id": "map-root", "axis": "x", "weights": [.5, .5],
+                "children": [tiles["Default"], group]}
+        board = {**fixture, "root": root, "views": {tile["selected"]: {"type": tile["selected"]}
+                                                  for tile in tiles.values()},
+                 "navigation": {"frame": ["Calls", "Monitoring"]}}
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 3, "save_map": board})[0], 200)
+        self.assertEqual(self.request("PUT", "/api/ui-settings", {
+            "theme": "midnight", "colors": {"surface": "#102030"},
+        })[0], 200)
+        self.monitor.snapshot["diagnostics"] = {"models": [], "modules": [], "jobs": [], "turns": [], "usage": {}}
+
+        def open_window():
+            current = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+            self.addCleanup(sip.delete, current)
+            current.show()
+            current.load_workspace()
+            return current
+
+        window = open_window()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 5
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        def wait_for_resume():
+            deadline = monotonic() + 5
+            while True:
+                layout = self.request("GET", endpoint)[1]["resume"]
+                if layout is not None:
+                    return layout
+                self.assertLess(monotonic(), deadline, "The working layout was not saved")
+                QTest.qWait(20)
+
+        def open_panel(name):
+            if javascript("document.querySelector('#workspace-sidebar').hidden"):
+                javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+            panel = f"[data-view={name.lower()}]"
+            wait_for("document.querySelector('#sidebar-navigation-status').hidden")
+            javascript(f"""[...document.querySelectorAll('#workspace-sidebar .launcher')]
+                .find(button => button.lastChild.textContent === {json.dumps(name)}).click()""")
+            wait_for(f"!!document.querySelector({json.dumps(panel)})")
+
+        def wheel(selector, delta, mode=1):
             javascript(f"""(() => {{
                 const target = document.querySelector({json.dumps(selector)});
                 const rect = target.getBoundingClientRect();
                 target.dispatchEvent(new WheelEvent('wheel', {{
-                    bubbles: true, cancelable: true, ctrlKey: true, deltaY: {delta}, deltaMode: 1,
+                    bubbles: true, cancelable: true, ctrlKey: true, deltaY: {delta}, deltaMode: {mode},
                     clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
                 }}));
             }})()""")
 
+        def resize(split, key):
+            javascript(f"""document.querySelector('[data-split={split}]')
+                .dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, shiftKey: true}}))""")
+
         calls_tile = "#workspace-map [data-view=workspace-Calls] .workspace-tile"
-        live_fit = ("document.querySelector('#workspace-map').hidden"
+        map_is_open = "!document.querySelector('#workspace-map').hidden"
+        map_is_fit = map_is_open + " && !document.querySelector('#workspace-map .trellis[data-framed]')"
+        live_fit = ("document.querySelector('#workspace-map')?.hidden === true"
                     " && document.querySelector('#workspace-name span').textContent === 'Calls'"
                     " && !!document.querySelector('#workspace [data-view=nodes]')"
                     " && !document.querySelector('#workspace .trellis[data-framed]')")
         tile_frame = "!!document.querySelector('#workspace-map [data-trellis-part=panel][data-framed]')"
-        javascript("document.querySelector('#workspace-map-button').click(); true")
-        wait_for("!document.querySelector('#workspace-map').hidden")
+        toggle_map = "document.querySelector('#workspace-map-button').click(); true"
+        wait_for("document.querySelector('#workspace-map-button')?.disabled === false")
+        javascript(toggle_map)
+        wait_for(map_is_fit)
         self.assertTrue(javascript("document.querySelectorAll('#workspace .monitor-view').length === 0"
                                    " && document.querySelectorAll('#workspace-map .workspace-tile').length === 3"
                                    " && document.querySelector('#workspace-map .workspace-tile-diagram span') !== null"))
         self.assertEqual(javascript("document.querySelector('#workspace-name span').textContent"), "Default")
+        resize("map-root", "ArrowRight")
+        wheel(calls_tile, -3)
+        wait_for(map_is_open + " && !!document.querySelector('#workspace-map .trellis[data-framed]')")
+        QTest.qWait(350)
         wheel(calls_tile, -3)
         wait_for(tile_frame)
-        self.assertTrue(javascript("!document.querySelector('#workspace-map').hidden"))
         QTest.qWait(350)
         wheel(calls_tile, -3)
-        wait_for(live_fit)
-        self.assertEqual(javascript("document.documentElement.dataset.theme"), "midnight")
-        self.assertTrue(javascript("getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() === '#102030'"))
         QTest.qWait(350)
-        wheel("#workspace .trellis", 3)
-        wait_for("!document.querySelector('#workspace-map').hidden && " + tile_frame)
+        self.assertTrue(javascript(map_is_open))
         self.assertEqual(self.request("GET", endpoint)[1]["map"]["navigation"]["frame"], ["Calls", "Monitoring"])
         javascript("document.querySelector('#save-map').click(); true")
         wait_for("document.querySelector('#workspace-save-status').textContent === 'Map saved.'")
-        self.assertEqual(self.request("GET", endpoint)[1]["map"]["navigation"]["frame"], ["Calls"])
+        saved_map = self.request("GET", endpoint)[1]["map"]
+        self.assertNotIn("frame", saved_map["navigation"])
+        self.assertNotEqual(saved_map["root"]["weights"], root["weights"])
 
-        javascript("document.querySelector('#workspace-map-button').click(); true")
+        javascript(f"document.querySelector({json.dumps(calls_tile + ' button')}).click(); true")
         wait_for(live_fit)
-        self.assertTrue(open_panel("Monitor Settings"))
-        wait_for("document.querySelector('#workspace-zoom-mode')?.offsetWidth > 0")
-        self.assertEqual(javascript("document.querySelector('#workspace-zoom-mode').value"), "stepped")
-        javascript("""const zoom = document.querySelector('#workspace-zoom-mode');
-            zoom.value = 'direct'; zoom.dispatchEvent(new Event('change')); true""")
-        wait_for("document.querySelector('[data-view=monitorSettings] [role=status]').textContent === 'Zoom setting saved.'")
-        self.assertNotIn("monitorSettings", self.request("GET", endpoint)[1]["layout"]["views"])
-        javascript("document.querySelector('#workspace-name').click();"
-                   "document.querySelector('#save-current-workspace').click(); true")
-        wait_for("document.querySelector('#workspace-save-status').textContent === 'Workspace saved.'")
-        self.assertIn("monitorSettings", self.request("GET", endpoint)[1]["layout"]["views"])
-        self.assertTrue(open_panel("Diagnostics"))
-        javascript("document.querySelector('#workspace-map-button').click(); true")
-        wait_for(f"!document.querySelector('#workspace-map').hidden && !({tile_frame})")
-        QTest.qWait(350)
-        wheel(calls_tile, -3)
-        wait_for(live_fit)
+        self.assertEqual(javascript("document.documentElement.dataset.theme"), "midnight")
+        self.assertTrue(javascript("getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() === '#102030'"))
+        wheel("#workspace .trellis", 3)
         QTest.qWait(350)
         wheel("#workspace .trellis", 3)
-        wait_for("!document.querySelector('#workspace-map').hidden"
-                 " && !!document.querySelector('#workspace-map .trellis[data-framed]')"
-                 " && !document.querySelector('#workspace-map [data-trellis-part=panel][data-framed]')")
-        self.assertEqual(self.request("GET", endpoint)[1]["map"]["navigation"]["frame"], ["Calls"])
-        window.web_view.reload()
-        wait_for("document.querySelector('#workspace-map')?.hidden"
-                 " && document.querySelector('#workspace-name span')?.textContent === 'Calls'"
-                 " && !!document.querySelector('#workspace [data-view=monitorSettings]')")
+        QTest.qWait(350)
+        self.assertTrue(javascript(live_fit))
+        nodes_box = "document.querySelector('#workspace [data-view=nodes]').getBoundingClientRect()"
+        unzoomed_width = javascript(f"{nodes_box}.width")
+        wheel("#workspace .trellis", 9.5, 0)
+        self.assertAlmostEqual(javascript(f"{nodes_box}.width"), unzoomed_width, delta=1)
+
+        tab = "#workspace [data-trellis-part=tabbar][data-panel=log] [data-view=dbMeters]"
+        self.assertTrue(javascript(f"""(() => {{
+            const tab = document.querySelector({json.dumps(tab)});
+            const rect = tab.getBoundingClientRect();
+            const pointer = {{bubbles: true, pointerId: 7, button: 0, buttons: 1,
+                clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2}};
+            tab.dispatchEvent(new PointerEvent('pointerdown', pointer));
+            window.dispatchEvent(new PointerEvent('pointermove', {{...pointer, clientY: pointer.clientY + 80}}));
+            return !!document.querySelector('.group-content .trellis[data-dragging]')
+                && !document.querySelector({json.dumps(tab)});
+        }})()"""))
+        resize("activity-split", "ArrowDown")
+        saved_group = wait_for_resume()["monitorGroups"]["activity"]["root"]
+        weights = saved_group["weights"]
+        self.assertNotEqual(weights, inner["weights"])
+        self.assertEqual(saved_group["children"][0]["views"], ["log", "dbMeters"])
+        javascript("window.dispatchEvent(new PointerEvent('pointercancel', {pointerId: 7}))")
+        wait_for(f"!!document.querySelector({json.dumps(tab)})")
+
+        open_panel("Diagnostics")
+        framed_diagnostics = ("document.querySelector('#workspace-map')?.hidden === true && "
+                              "!!document.querySelector('#workspace .trellis[data-framed]') && "
+                              "!!document.querySelector('#workspace [data-view=diagnostics]')")
+        wait_for(framed_diagnostics)
+        javascript(toggle_map)
+        wait_for(map_is_fit)
+        javascript(toggle_map)
+        wait_for(framed_diagnostics)
+        self.assertEqual(self.request("GET", endpoint)[1]["layout"], layout)
+
+        javascript(toggle_map)
+        wait_for(map_is_fit)
+        window.close()
+        deadline = monotonic() + 8
+        while window.isVisible():
+            self.assertLess(monotonic(), deadline, "Monitor did not finish saving the layout before close")
+            QTest.qWait(20)
+        working = self.request("GET", endpoint)[1]["resume"]
+        self.assertIn("diagnostics", working["views"])
+        self.assertTrue(working["navigation"]["frame"])
+        self.assertEqual(working["monitorGroups"]["activity"]["root"]["weights"], weights)
+
+        window = open_window()
+        wait_for(framed_diagnostics)
+        self.assertEqual(javascript("document.querySelector('#workspace-name span').textContent"), "Calls")
+
+        def load_workspace(name):
+            javascript(f"""document.querySelector('#workspace-name').click();
+                [...document.querySelectorAll('#workspace-choices button')]
+                    .find(button => button.textContent === {json.dumps(name)}).click(); true""")
+
+        load_workspace("Calls")
+        wait_for(live_fit)
         self.assertFalse(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
+        self.assertIsNone(self.request("GET", endpoint)[1]["resume"])
+        open_panel("Diagnostics")
         javascript("""document.querySelector('#workspace-name').click();
-            [...document.querySelectorAll('#workspace-choices button')]
-                .find(button => button.textContent === 'Default').click(); true""")
+            document.querySelector('#save-workspace-as').click();
+            document.querySelector('#workspace-name-input').value = 'Custom';
+            document.querySelector('#save-workspace').click(); true""")
+        wait_for("document.querySelector('#workspace-name span').textContent === 'Custom'")
+        self.assertIn("diagnostics", self.request("GET", endpoint)[1]["layout"]["views"])
+        javascript("window.beforeWorkspaceReload = true")
+        window.web_view.reload()
+        wait_for(f"!window.beforeWorkspaceReload && ({framed_diagnostics}) && "
+                 "document.querySelector('#workspace-name span').textContent === 'Custom'")
+        load_workspace("Default")
         wait_for("document.querySelector('#workspace-name span').textContent === 'Default'")
         self.assertFalse(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
-        self.assertTrue(open_panel("Diagnostics"))
         revision = self.request("GET", endpoint)[1]["revision"]
         self.assertEqual(self.request("PUT", endpoint, {"revision": revision, "save_map": board})[0], 200)
+        open_panel("Diagnostics")
+        self.assertIn("diagnostics", wait_for_resume()["views"])
+        self.assertIsNone(self.request("GET", endpoint)[1]["layout"])
+
         save_current = ("document.querySelector('#workspace-name').click();"
                         "document.querySelector('#save-current-workspace').click(); true")
-        javascript(save_current)
-        wait_for("document.querySelector('#workspace-save-status').textContent.includes('Saved workspaces reloaded')")
-        self.assertTrue(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
-        self.assertIsNone(self.request("GET", endpoint)[1]["layout"])
         self.assertEqual(self.request("PUT", endpoint, {
             "revision": revision + 1, "name": "Other window", "layout": layout,
         })[0], 200)
-        javascript(save_current)
-        wait_for("document.querySelector('#workspace-name span').textContent === 'Other window'")
+        open_panel("Routing")
+        wait_for("document.querySelector('#workspace-save-status').textContent.includes('active workspace changed')")
+        self.assertEqual(javascript("document.querySelector('#workspace-name span').textContent"), "Default")
+        self.assertIsNone(self.request("GET", endpoint)[1]["resume"])
+
+        self.assertEqual(self.request("PUT", endpoint, {"revision": revision + 2, "select": "Default"})[0], 200)
+        open_panel("Settings")
+        QTest.qWait(350)
+        self.assertIsNone(self.request("GET", endpoint)[1]["resume"])
+
+        load_workspace("Calls")
+        wait_for(live_fit)
         self.assertFalse(javascript("!!document.querySelector('#workspace [data-view=diagnostics]')"))
         javascript(save_current)
         wait_for("document.querySelector('#workspace-save-status').textContent === 'Workspace saved.'")
+        page = window.web_view.page()
         self.assertEqual(page.url(), QUrl(self.server.origin + "/"))
         self.assertTrue(window.profile.isOffTheRecord())
         self.assertFalse(page.acceptNavigationRequest(QUrl("https://example.test/"), None, True))

@@ -1,4 +1,4 @@
-"""Explicitly saved Monitor workspaces and spatial map."""
+"""Monitor working layout, named snapshots, and spatial map."""
 
 from contextlib import contextmanager
 import json
@@ -97,7 +97,7 @@ class WorkspaceLayouts:
             if len(data) > FILE_LIMIT:
                 raise ValueError
             saved = json.loads(data)
-            if saved["schema"] in (2, 3, 4):
+            if saved["schema"] in (2, 3, 4, 5):
                 layouts = saved["layouts"]
                 if (not isinstance(layouts, dict) or DEFAULT not in layouts or len(layouts) > MAX_WORKSPACES
                         or saved["active"] not in layouts
@@ -112,6 +112,10 @@ class WorkspaceLayouts:
                     saved["map"] = None
                 if saved["map"] is not None:
                     check_schema(saved["map"])
+                if saved["schema"] != 5:
+                    saved["resume"] = None
+                elif saved["resume"] is not None:
+                    check_schema(saved["resume"])
                 return saved
             validate_layout(saved)
             legacy = saved
@@ -119,7 +123,8 @@ class WorkspaceLayouts:
             pass
         except (OSError, ValueError, KeyError, TypeError, RecursionError, VoiceError):
             raise VoiceError("Could not read the saved workspaces.") from None
-        return {"schema": 4, "active": DEFAULT, "revision": 0, "layouts": {DEFAULT: legacy}, "map": None}
+        return {"schema": 5, "active": DEFAULT, "revision": 0, "layouts": {DEFAULT: legacy},
+                "map": None, "resume": None}
 
     @staticmethod
     def _summary(saved):
@@ -128,6 +133,7 @@ class WorkspaceLayouts:
         return {
             "active": active, "revision": saved["revision"],
             "layout": without_theme(layouts[active]),
+            "resume": without_theme(saved["resume"]),
             "names": list(layouts), "map": without_theme(saved["map"]),
             "previews": {name: layout_preview(layout) for name, layout in layouts.items()},
         }
@@ -162,14 +168,14 @@ class WorkspaceLayouts:
         finally:
             lock.unlock()
 
-    def _write(self, edit, revision):
+    def _write(self, edit, revision, *, checkpoint=False):
         with self._locked():
             saved = self._read()
             if revision != saved["revision"]:
                 raise VoiceError("The saved workspaces changed in another window. Reopen Monitor to load them.")
             edit(saved)
-            saved = {"schema": 4, "active": saved["active"], "revision": revision + 1,
-                     "layouts": saved["layouts"], "map": saved["map"]}
+            saved = {"schema": 5, "active": saved["active"], "revision": revision if checkpoint else revision + 1,
+                     "layouts": saved["layouts"], "map": saved["map"], "resume": saved["resume"]}
             temporary = self.path.with_name(f".workspace-{uuid4().hex}.tmp")
             try:
                 temporary.write_bytes(encode(saved))
@@ -181,6 +187,15 @@ class WorkspaceLayouts:
     def change(self, request):
         if not isinstance(request, dict) or type(request.get("revision")) is not int:
             raise ValueError
+        if request.keys() == {"revision", "resume"}:
+            layout = validate_layout(request["resume"])
+
+            def edit(saved):
+                saved["resume"] = layout
+
+            self._write(edit, request["revision"], checkpoint=True)
+            return {}
+
         if request.keys() == {"revision", "name", "layout"}:
             name, layout = workspace_name(request["name"]), validate_layout(request["layout"])
 
@@ -192,12 +207,14 @@ class WorkspaceLayouts:
                     raise VoiceError("The workspace list is full.")
                 layouts[name] = layout
                 saved["active"] = name
+                saved["resume"] = None
 
         elif request.keys() == {"revision", "layout"}:
             layout = validate_layout(request["layout"])
 
             def edit(saved):
                 saved["layouts"][saved["active"]] = layout
+                saved["resume"] = None
 
         elif request.keys() == {"revision", "select"}:
             name = workspace_name(request["select"])
@@ -206,6 +223,7 @@ class WorkspaceLayouts:
                 if name not in saved["layouts"]:
                     raise VoiceError("That workspace is unavailable.")
                 saved["active"] = name
+                saved["resume"] = None
 
         elif request.keys() == {"revision", "save_map"}:
             layout = validate_layout(request["save_map"])

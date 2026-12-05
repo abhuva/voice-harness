@@ -301,11 +301,12 @@ async function start() {
     L.column([L.panel(view("nodes")), L.panel(view("timeline"))], [0.47, 0.53]),
     L.column([L.panel(view("sessions")), L.panel({ id: "details-group" }, view("log"))], [0.72, 0.28]),
   ], [0.67, 0.33]), { version: 1 });
-  const restored = savedDocument(saved?.layout);
-  const groups = workspaceGroups(types, restored?.monitorGroups, themes.scheme);
+  const restored = savedDocument(saved?.resume ?? saved?.layout);
+  let switcher;
+  const groups = workspaceGroups(types, restored?.monitorGroups, themes.scheme, () => switcher?.layoutChanged());
   const options = { types: { ...types, [GROUP_TYPE]: groups.type }, theme: themes.scheme,
     navigation: "free", defaultLayout: initial,
-    onMissingType: type => ["host", "modules"].includes(type) ? "drop" : "placeholder" };
+    onMissingType: type => ["host", "modules", "monitorSettings"].includes(type) ? "drop" : "placeholder" };
   const host = document.getElementById("workspace");
   let workspace;
   if (restored) {
@@ -318,7 +319,7 @@ async function start() {
   workspace ??= createWorkspace(host, options);
   let suspended;
   const capture = () => suspended ??
-    { ...workspace.getDocument(), monitorGroups: groups.serialize() };
+    { ...workspace.getDocument({ includeLiftedTab: true }), monitorGroups: groups.serialize() };
   function captureSaved() {
     const layout = capture();
     const omitEditors = document => Object.values(document.views).some(view => view.type === FILE_EDITOR) ?
@@ -326,23 +327,22 @@ async function start() {
     return { ...omitEditors(layout), monitorGroups: Object.fromEntries(
       Object.entries(layout.monitorGroups).map(([id, document]) => [id, omitEditors(document)])) };
   }
-  const switcher = workspaceSwitcher(request, saved, {
-    capture,
+  function restore(document) {
+    groups.restore(document ?? initial, document?.monitorGroups);
+    if (suspended) {
+      map.hide();
+      suspended = null;
+      queueMicrotask(() => workspace.element.focus({ preventScroll: true }));
+    }
+  }
+  groups.attach(workspace);
+  switcher = workspaceSwitcher(request, saved, {
     captureSaved,
     captureMap: () => map.capture(),
-    restore(layout) {
-      const document = savedDocument(layout);
-      groups.restore(document ?? initial, document?.monitorGroups);
-      if (suspended) {
-        map.hide();
-        suspended = null;
-        workspace.navigation.overview();
-        queueMicrotask(() => workspace.element.focus({ preventScroll: true }));
-      }
-    },
+    restore: layout => restore(savedDocument(layout)),
   });
   const map = workspaceMap({ initial: saved?.map, open: switcher.select,
-    scheme: () => themes.scheme, direct: () => preferences.state.zoom === "direct",
+    scheme: () => themes.scheme,
     onVisible(open) {
       switcher.setMapOpen(open);
       themes.setMapOpen(open);
@@ -360,11 +360,25 @@ async function start() {
   }
   const mapButton = document.getElementById("workspace-map-button");
   mapButton.addEventListener("click", () => {
-    if (suspended) void switcher.select(switcher.state.active);
+    if (suspended) restore(suspended);
     else showMap();
   });
-  map.bindZoom(workspace, showMap);
-  groups.attach(workspace);
+  workspace.on("change", switcher.layoutChanged);
+  workspace.on("focus", switcher.layoutChanged);
+  let closeAttempt, closeState;
+  window.monitorClose = attempt => {
+    if (attempt !== closeAttempt) {
+      closeAttempt = attempt;
+      closeState = "saving";
+      void Promise.allSettled([switcher.flushResume(), editors.flushDocuments()]).then(([layout, files]) => {
+        if (attempt !== closeAttempt) return;
+        const layoutSaved = layout.status === "fulfilled" && layout.value;
+        const filesSaved = files.status === "fulfilled" && files.value;
+        closeState = layoutSaved ? (filesSaved ? "ready" : "files") : (filesSaved ? "layout" : "layout-and-files");
+      });
+    }
+    return closeState;
+  };
   themes.bindTheme(scheme => queueMicrotask(() => {
     if (scheme !== themes.scheme) return;
     workspace.update({ theme: scheme });
@@ -373,8 +387,11 @@ async function start() {
   store.openPanel = workspaceControls(workspace, launchers, groups);
   bindSidebar(navigation, launchers, store.openPanel);
   const navigationButton = document.getElementById("open-navigation");
-  navigationButton.addEventListener("click", async () => {
-    if (suspended && !await switcher.select(switcher.state.active)) return;
+  navigationButton.addEventListener("click", () => {
+    if (suspended) {
+      if (switcher.busy) return;
+      restore(suspended);
+    }
     store.openPanel("navigation");
   });
   navigationButton.disabled = false;

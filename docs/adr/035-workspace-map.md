@@ -7,6 +7,9 @@ reviewed: 2026-12-01
 
 # ADR-035 Spatial navigation between workspaces
 
+[ADR-057](057-resume-monitor-layout.md) superseded the zoom transition between
+the map and a workspace.
+
 ## Context
 
 Marc wanted to arrange many named workspaces visually and reach them by

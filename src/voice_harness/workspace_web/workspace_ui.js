@@ -1,11 +1,11 @@
 import { button, field, status } from "./operator_forms.js";
-import { choiceList, element, localPanel } from "./view.js";
+import { element, localPanel } from "./view.js";
 import { paletteFields } from "./workspace_themes.js";
 
 export function monitorPreferences(request, loaded) {
   const events = new EventTarget();
   const ready = loaded.status === "fulfilled";
-  let state = ready ? loaded.value : { zoom: "stepped", quick: ["dark", "light"], colors: {}, theme: "dark" };
+  let state = ready ? loaded.value : { quick: ["dark", "light"], colors: {}, theme: "dark" };
   let pending = false;
   let error = ready ? "" : "Could not load Monitor settings. Reopen Monitor to try again.";
   const changed = () => events.dispatchEvent(new Event("change"));
@@ -42,25 +42,6 @@ function preferenceStatus(message, preferences, confirmation) {
 
 export function monitorUiPanels(preferences, themes) {
   return {
-    monitorSettings: localPanel("Monitor Settings", "⚙", (root, signal) => {
-      const zoom = field(root, "Workspace Map zoom", "select", { id: "workspace-zoom-mode" });
-      choiceList(zoom, [["stepped", "Stepped"], ["direct", "Direct"]], preferences.state.zoom);
-      root.append(element("p", "muted", "Stepped keeps the full-size tile as a stop. Zoom in again to enter."),
-        element("p", "muted", "Direct enters when the tile fills the map and returns to a wider view."));
-      const message = status(root);
-      const render = () => {
-        if (!preferences.pending) zoom.value = preferences.state.zoom;
-        zoom.disabled = !preferences.ready || preferences.pending;
-        preferenceStatus(message, preferences, "");
-      };
-      zoom.addEventListener("change", async () => {
-        if (await preferences.change({ zoom: zoom.value }))
-          preferenceStatus(message, preferences, "Zoom setting saved.");
-      });
-      preferences.subscribe(render, signal);
-      render();
-    }),
-
     colorThemes: localPanel("Color Themes", "◐", (root, signal) => {
       const picker = element("div", "theme-picker");
       picker.setAttribute("role", "group");

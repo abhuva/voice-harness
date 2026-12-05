@@ -180,7 +180,7 @@ class WorkspaceWindow(QMainWindow):
         if not self._current_close(attempt):
             return
         self.web_view.page().runJavaScript(
-            f'window.monitorEditorClose?.({attempt}) ?? "ready"', lambda state: self._finish_close(attempt, state))
+            f'window.monitorClose?.({attempt}) ?? "ready"', lambda state: self._finish_close(attempt, state))
 
     def _close_timed_out(self):
         self._finish_close(self._close_attempt, None)
@@ -196,10 +196,15 @@ class WorkspaceWindow(QMainWindow):
         self._close_watchdog.stop()
         self._close_deadline = None
         if state != "ready":
+            detail = {
+                "files": "Some editor changes could not be saved.",
+                "layout": "The working layout could not be saved.",
+                "layout-and-files": "The working layout and some editor changes could not be saved.",
+            }.get(state, "Monitor could not confirm that the working layout and editor changes were saved.")
             self._close_confirming = True
             try:
                 decision = QMessageBox.warning(
-                    self, "Unsaved files", "Some editor changes could not be saved. Close Monitor and discard them?",
+                    self, "Unsaved changes", f"{detail} Close Monitor and discard unsaved changes?",
                     QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel)
             finally:

@@ -26,10 +26,6 @@ def _colors(values):
     )
 
 
-def _zoom(value):
-    return value in ("stepped", "direct")
-
-
 class WorkspacePreferences:
     def __init__(self, path, legacy_theme):
         self.path = path
@@ -42,18 +38,19 @@ class WorkspacePreferences:
             if len(data) > _LIMIT:
                 raise ValueError
             settings = json.loads(data)
-            if not isinstance(settings, dict) or settings.keys() - {"theme"} != {"zoom", "quick", "colors"}:
+            if not isinstance(settings, dict) or settings.keys() - {"theme", "zoom"} != {"quick", "colors"}:
                 raise ValueError
-            zoom, quick, colors = (settings[key] for key in ("zoom", "quick", "colors"))
+            settings.pop("zoom", None)
+            quick, colors = settings["quick"], settings["colors"]
             if ("theme" in settings and not _slug(settings["theme"])
-                    or not _zoom(zoom) or not isinstance(quick, list) or not all(map(_slug, quick))
+                    or not isinstance(quick, list) or not all(map(_slug, quick))
                     or len(quick) > 24 or len(set(quick)) != len(quick)
                     or not isinstance(colors, dict) or len(colors) > 24
                     or not all(_slug(key) and _colors(value) for key, value in colors.items())):
                 raise ValueError
             return settings
         except FileNotFoundError:
-            return {"zoom": "stepped", "quick": ["dark", "light"], "colors": {}}
+            return {"quick": ["dark", "light"], "colors": {}}
         except (ValueError, RecursionError):
             raise VoiceError("Could not read the Monitor settings.") from None
 
@@ -96,9 +93,7 @@ class WorkspacePreferences:
             raise ValueError
         with self._locked():
             settings = self._read()
-            if patch.keys() == {"zoom"} and _zoom(patch["zoom"]):
-                settings["zoom"] = patch["zoom"]
-            elif patch.keys() == {"theme", "quick"} and _slug(patch["theme"]) and type(patch["quick"]) is bool:
+            if patch.keys() == {"theme", "quick"} and _slug(patch["theme"]) and type(patch["quick"]) is bool:
                 theme = patch["theme"]
                 quick = settings["quick"]
                 if patch["quick"] and theme not in quick:

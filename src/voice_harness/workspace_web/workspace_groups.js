@@ -16,7 +16,7 @@ function dropPosition(panel, tabbar, event) {
     top: box.top + (edge === "bottom" ? height : 0), width, height } };
 }
 
-export function workspaceGroups(types, initial, theme) {
+export function workspaceGroups(types, initial, theme, layoutChanged) {
   const saved = new Map(Object.entries(initial ?? {}));
   const mounted = new Map();
   const roots = new Map();
@@ -115,7 +115,11 @@ export function workspaceGroups(types, initial, theme) {
         hint.hidden = !!layout.root || !!layout.floating.length;
         feedback.textContent = "";
       }
-      entry.workspace.on("change", record);
+      entry.workspace.on("change", () => {
+        record();
+        layoutChanged();
+      });
+      entry.workspace.on("focus", layoutChanged);
       entry.workspace.element.addEventListener("keydown", event => {
         if (event.key === "Escape" && !event.defaultPrevented && !entry.workspace.navigation.framed &&
             outer?.workspace.navigation.framed === view.panelId) {
@@ -142,7 +146,7 @@ export function workspaceGroups(types, initial, theme) {
   }
 
   function layoutOf(id) {
-    return saved.get(id) ?? emptyDocument();
+    return mounted.get(id)?.workspace.getDocument({ includeLiftedTab: true }) ?? saved.get(id) ?? emptyDocument();
   }
 
   function focus(group, entireGroup = true) {

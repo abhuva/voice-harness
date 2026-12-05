@@ -69,9 +69,9 @@ whether that configuration launched successfully.
 The Windows and Linux contract workflow covers durable claims, scoped
 reports, delayed results, routing, cancellation, and headless generation.
 Windows fixtures also exercise the Monitor socket and workspace, worker
-telemetry, explicit layout saves, and Codex session operation. Physical
-devices, enrolled workers, and Office PC Codex have separate live acceptance
-steps. [Operator verification](../operations.md#verification)
+telemetry, working layout recovery, named layout saves, and Codex session
+operation. Physical devices, enrolled workers, and Office PC Codex have
+separate live acceptance steps. [Operator verification](../operations.md#verification)
 
 The JevOS panel shows decision scores for observation. The delayed-result
 fixture verifies later-turn adoption with an opted-in local connector. Using
