@@ -151,7 +151,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     }
   }
 
-  function mountDocument(root, view, doc) {
+  function mountDocument(root, view, doc, { embedded = false } = {}) {
     if (!doc) return;
     const panel = element("section", "view-body file-editor");
     const toolbar = element("div", "file-editor-toolbar");
@@ -242,7 +242,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       setText(indicator, label);
       indicator.dataset.tone = tone;
       const badgeLabel = doc.failure ? "File error" : label;
-      if (view.badge?.label !== badgeLabel) view.setBadge({ dot: true, tone, label: badgeLabel });
+      if (!embedded && view.badge?.label !== badgeLabel) view.setBadge({ dot: true, tone, label: badgeLabel });
     }
 
     function jumpToHeading(fragment) {
@@ -294,7 +294,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       void save(doc);
     });
     doc.listeners.add(render);
-    view.guardClose(() => close(doc));
+    if (!embedded) view.guardClose(() => close(doc));
     if (!doc.loaded && !doc.failure) void load(doc);
     render();
     return () => {
@@ -357,6 +357,17 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     async openTask(id, origin, signal) {
       const target = await request("/api/tasks", { action: "open-task", id }, false, signal);
       if (!signal.aborted) showDocument(target, origin);
+    },
+    embed(root, view, target) {
+      const doc = register(target);
+      return {
+        unmount: mountDocument(root, view, doc, { embedded: true }),
+        close: () => close(doc),
+        async flush() {
+          if (!await save(doc)) throw new Error("Save the prompt file before activating it.");
+          return doc.revision;
+        },
+      };
     },
     async openCodexLink(session, destination, wiki, origin, signal) {
       const target = await send({ action: "follow-codex", session, destination, wiki });

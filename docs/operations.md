@@ -79,7 +79,7 @@ catalog and can be added to your sidebar from there.
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel, Session Manager |
-| Planning | Inbox, Tasks |
+| Planning | Inbox, Tasks, Task Settings |
 | Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote |
 | UI | Monitor Settings, Color Themes |
 | Workspace | New group, Overview, Reset layout |
@@ -1267,19 +1267,36 @@ under `var/tasks/documents/`.
 
 ### Enable planning and execution
 
-Open **Task rules** in Tasks. The planning model and automatic execution are
-opt-in. Capture and task editing work before they are configured.
+Open **Planning → Task Settings** or the **Task Settings** button in Tasks.
+You can dock this panel alongside Tasks and save its position with the workspace.
+Use **Save settings** to apply changes. The planning model and automatic execution
+are opt-in. Capture and task editing work before they are configured.
 
-- **Local planning model** takes a model name advertised on this machine in
-  **Chat → Local Model**. Use `backend/model` if more than one offer shares a
-  model name. New inbox notes get a brief and, when needed, subtasks. Ideas that
-  need more detail stay in Draft. **Plan with local model** requests planning
-  again on an eligible inbox task.
+- **Planning model** lists model and backend pairs from this machine and approved
+  text-completion workers such as Office PC. Start the harness to discover offers.
+  Save a selection to let the harness route planning to an eligible node that
+  advertises that exact offer. The selected node receives the original inbox
+  note and the active planning prompt. A saved selection stays visible when its
+  model is unavailable. Older typed settings keep their local scope until you
+  save an offer from the dropdown. Choose **Off** to disable new planning runs.
+  New inbox notes get a brief and, when needed, subtasks. Ideas that need more
+  detail stay in Draft. **Plan with selected model** plans an eligible inbox
+  task again from its original note.
+- **Planning prompt** opens the selected Markdown file in Task Settings. Switch
+  between source and rendered preview in the editor. The prompt library is
+  `var/tasks/prompts/` and starts with `task-planning.md`. To add an alternative,
+  put another UTF-8 `.md` file in that folder and click **Refresh prompt files**.
+  Use `kind: prompt` and `scope: task-manager` in the YAML frontmatter between
+  `---` lines. The model receives the body below the frontmatter.
+  The editor autosaves to the file. **Use this prompt** activates the saved
+  revision for future planning jobs. The active revision is shown beside the
+  editor and recorded with each attempt.
 - **Project name** and **Approved repository folder** scope execution to a
-  project in Tasks and one absolute Git repository path. Match the task's
-  project to this name. Capture can retain other projects for manual tracking.
+  project in Tasks and one absolute Git repository path. **Browse folders…**
+  opens the Windows folder picker. Match the task's project to the configured
+  name. Capture can retain other projects for manual tracking.
 - For reports, choose the absolute path to the [Office review configuration](#office-pi-review)
-  and list the exact approved committed files. A ready report uses those files
+  with **Browse files…** and list the exact approved committed files. A ready report uses those files
   at a specific commit. Use **Run Office review** for an individual task or enable automatic
   reports to run eligible tasks in priority order.
 - A fix or feature can be run in a managed worktree using local Codex. **Run in Codex**
@@ -1305,14 +1322,22 @@ keeps working while Monitor is closed.
 ### Task verification
 
 Run `scripts/test.ps1 -Pattern test_tasks.py` for synthetic intake, dependency,
-result, cancellation, and recovery fixtures. `test_workspace.py` checks the
-local UI contract and includes an embedded Monitor fixture when WebEngine is
-installed. `test_codex.py` exercises restricted background sessions using a
+result, cancellation, recovery, and prompt activation fixtures.
+`test_completion.py` sends the active Markdown prompt body through an
+approved synthetic worker that alone offers the selected model.
+`test_workspace.py` checks settings, native pickers, and prompt editing and
+activation in an embedded Monitor fixture when WebEngine is installed.
+`test_codex.py` exercises restricted background sessions using a
 synthetic App Server. `test_review.py` exercises scoped report delivery with a
 synthetic Office worker.
 
 For live acceptance, use a disposable Git repository and synthetic inbox notes.
-Check that a chosen local model produces a task, that an enrolled Office worker
+Check that an enrolled completion worker advertises an Office-only model in Task
+Settings and produces a task from a synthetic note. Check that the folder and
+configuration pickers fill their fields, and that saving retains the paths.
+Edit a copy of the bundled prompt, activate it, and verify that the next
+planning attempt records its filename and revision.
+Check that an enrolled Office review worker
 reports on the approved committed files, and that a signed-in Codex run leaves
 its result in its isolated worktree. Check that accepting a prerequisite changes
 the dependent task to Ready. Each worker needs its own installed runtime and

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import closing, contextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -11,7 +12,9 @@ import sqlite3
 from uuid import uuid4
 
 from .contracts import VoiceError
+from .node_protocol import Offer
 from .review_contract import valid_path
+from .task_prompts import DEFAULT_PROMPT, PlanningPrompt, prompt_path, read_prompt, seed_prompt
 
 
 KINDS = ("idea", "task", "report", "fix", "feature")
@@ -121,6 +124,7 @@ class TaskStore:
         self.directory = Path(directory)
         self.inbox = self.directory / "inbox.md"
         self.documents = self.directory / "documents"
+        self.prompts = self.directory / "prompts"
         self.database = self.directory / "tasks.sqlite3"
         self.prepared = False
 
@@ -170,6 +174,28 @@ class TaskStore:
     def setting(db, key, value):
         db.execute("INSERT INTO setting VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                    (key, json.dumps(value, ensure_ascii=False)))
+
+    @staticmethod
+    def planning_prompt(db):
+        row = db.execute("SELECT value FROM setting WHERE key = 'planning-prompt'").fetchone()
+        return PlanningPrompt(**json.loads(row[0])) if row else read_prompt(DEFAULT_PROMPT)
+
+    def prompt_choices(self):
+        with self.connect(write=True) as db:
+            seed_prompt(self.prompts)
+            active = self.planning_prompt(db)
+        names = sorted((path.name for path in self.prompts.iterdir()
+                        if path.suffix.lower() == ".md" and not path.is_symlink() and path.is_file()),
+                       key=str.casefold)
+        return {"files": names, "active": active.name, "revision": active.revision}
+
+    def activate_prompt(self, name, revision):
+        prompt = read_prompt(prompt_path(self.prompts, name))
+        if prompt.revision != revision:
+            raise VoiceError("The prompt changed on disk. Reload the file before activating it.")
+        with self.connect(write=True) as db:
+            self.setting(db, "planning-prompt", asdict(prompt))
+        return {"active": prompt.name, "revision": prompt.revision}
 
     def report_intake(self, message):
         with self.connect(write=True) as db:
@@ -255,8 +281,19 @@ class TaskStore:
         if not isinstance(data, dict):
             raise ValueError
         rules = {key: clean(data.get(key, ""), length, label) for key, length, label in (
-            ("model", 240, "a local model name"), ("project", 100, "a project name"),
+            ("project", 100, "a project name"),
             ("repository", 1024, "a repository path"), ("officeConfig", 1024, "an Office configuration path"))}
+        model = data.get("model", "")
+        if isinstance(model, dict):
+            try:
+                offer = Offer(**model)
+            except (TypeError, ValueError):
+                raise VoiceError("Choose an advertised planning model.") from None
+            if offer.kind != "completion":
+                raise VoiceError("Choose an advertised planning model.")
+            rules["model"] = asdict(offer)
+        else:
+            rules["model"] = clean(model, 240, "a local model name")
         paths = data.get("reportPaths", [])
         if not isinstance(paths, list) or len(paths) > 32 or any(not valid_path(path) for path in paths):
             raise VoiceError("Enter up to 32 exact committed paths using forward slashes.")
@@ -314,7 +351,7 @@ class TaskStore:
         if action == "accept" and waiting:
             raise VoiceError("Accept or remove the remaining prerequisites and subtasks first.")
         if action == "triage" and (not self.rules(db)["model"] or not task["source"] or task["state"] == "done"):
-            raise VoiceError("Choose a local planning model and an open inbox task first.")
+            raise VoiceError("Choose a planning model and an open inbox task first.")
         if action == "triage" and len(task["source"]) > PLAN_SOURCE_LIMIT:
             raise VoiceError(PLAN_TOO_LONG)
         if action == "triage" and any(other["parent"] == task["id"] for other in tasks.values()):
@@ -352,9 +389,9 @@ class TaskStore:
 
 def execution_problem(task, rules):
     if not rules["project"] or not rules["repository"] or task["project"] != rules["project"]:
-        return "Choose the approved project and repository in Task rules, and match the task’s project."
+        return "Choose the approved project and repository in Task Settings, and match the task’s project."
     if task["kind"] == "report" and not (rules["reportPaths"] and rules["officeConfig"]):
-        return "Set the Office review configuration and the approved committed files in Task rules."
+        return "Set the Office review configuration and the approved committed files in Task Settings."
     if not task["description"].strip() or not task["acceptance"].strip():
         return "Add a description and acceptance criteria before running this task."
     return ""

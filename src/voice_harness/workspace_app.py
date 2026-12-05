@@ -25,6 +25,7 @@ from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
 from .task_documents import publish_documents
+from .task_prompts import prompt_path
 from .task_store import TaskStore, ident
 
 
@@ -42,6 +43,7 @@ ASSETS = {
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
     "/tasks.js": ("tasks.js", "text/javascript"),
+    "/task_settings.js": ("task_settings.js", "text/javascript"),
     "/tasks.css": ("tasks.css", "text/css"),
     "/supernote.js": ("supernote.js", "text/javascript"),
     "/supernote.css": ("supernote.css", "text/css"),
@@ -367,6 +369,13 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(200, self.server.documents.open_managed(store.directory, ("inbox.md",)))
         if action == "detail":
             return self.json(200, store.detail(data.get("id")))
+        if action == "prompt-list":
+            return self.json(200, store.prompt_choices())
+        if action == "open-prompt":
+            path = prompt_path(store.prompts, data.get("name"))
+            return self.json(200, self.server.documents.open_managed(store.prompts, (path.name,)))
+        if action == "activate-prompt":
+            return self.json(200, store.activate_prompt(data.get("name"), data.get("revision")))
         if action == "open-task":
             path = publish_documents(store, ident(data.get("id")))
             return self.json(200, self.server.documents.open_managed(store.directory, ("documents", path.name)))

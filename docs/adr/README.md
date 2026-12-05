@@ -61,3 +61,5 @@ reviewed: 2026-12-02
 | [ADR-052 Import Supernote notebooks into Monitor](052-supernote-import.md) | Accepted |
 | [ADR-053 Capture work in Markdown and track execution in the harness](053-markdown-inbox-and-task-orchestration.md) | Accepted |
 | [ADR-054 Finish desktop turns using recognized speech](054-desktop-turn-finish.md) | Accepted |
+| [ADR-055 Route task planning over approved completion workers](055-routed-task-planning.md) | Accepted |
+| [ADR-056 Activate versioned Markdown planning prompts](056-markdown-planning-prompts.md) | Accepted |

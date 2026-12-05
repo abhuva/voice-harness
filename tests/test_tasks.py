@@ -12,6 +12,7 @@ from voice_harness.contracts import VoiceError
 from voice_harness.harness import Harness, WorkerSpec
 from voice_harness.state import State
 from voice_harness.task_documents import publish_documents
+from voice_harness.task_prompts import DEFAULT_PROMPT, read_prompt
 from voice_harness.task_runner import AttemptFeedback, TaskRunner
 from voice_harness.task_store import PLAN_SOURCE_LIMIT, TaskStore
 from voice_harness.work_types import ResourceProfile, WorkRequest
@@ -25,7 +26,7 @@ class Workers:
         self.release.set()
         self.calls = []
 
-    def prepare(self, task, rules, progress, evidence):
+    def prepare(self, task, rules, progress, evidence, stop):
         kind = task["attempt"]["kind"]
         work = self.harness.submit_work(WorkRequest(kind), workflow_id=task["id"], job_id=task["attempt"]["id"])
 
@@ -206,6 +207,36 @@ class TaskTests(unittest.TestCase):
         self.assertIsNone(self.runner.next_task())
         self.assertEqual([kind for kind, _, _ in self.workers.calls], ["plan"])
 
+    def test_planning_jobs_pin_the_activated_prompt_revision(self):
+        self.store.prompt_choices()
+        original = self.store.prompts / DEFAULT_PROMPT.name
+        self.assertEqual(original.read_bytes(), DEFAULT_PROMPT.read_bytes())
+        self.rules(model="fixture")
+        self.store.capture("First note\n\nSecond note")
+        alternative = self.store.prompts / "alternate.md"
+        header = "---\nkind: prompt\nscope: task-manager\n---\n"
+        alternative.write_text(header + "First version\n", encoding="utf-8")
+        first = read_prompt(alternative)
+        self.store.activate_prompt(first.name, first.revision)
+        alternative.write_text(header + "Second version\n", encoding="utf-8")
+        second = read_prompt(alternative)
+
+        with self.assertRaisesRegex(VoiceError, "changed on disk"):
+            self.store.activate_prompt(first.name, first.revision)
+        unrelated = self.store.prompts / "unrelated.md"
+        unrelated.write_text(header.replace("task-manager", "chat") + "A different prompt\n", encoding="utf-8")
+        with self.assertRaisesRegex(VoiceError, "scope: task-manager"):
+            self.store.activate_prompt(unrelated.name, second.revision)
+        task, rules, evidence = self.runner.next_task()
+        self.assertEqual(rules["planningPrompt"], first)
+        self.assertEqual(task["attempt"]["prompt"], {"name": first.name, "revision": first.revision})
+        self.store.activate_prompt(second.name, second.revision)
+        with TaskStore(self.store.directory).connect() as db:
+            self.assertEqual(self.store.planning_prompt(db), second)
+        self.runner.finish(task, self.runner.execute(task, rules, evidence))
+        _, rules, _ = self.runner.next_task()
+        self.assertEqual(rules["planningPrompt"], second)
+
     def test_reconciles_committed_result_without_rerunning(self):
         self.rules(model="fixture")
         self.store.capture("Plan this once.")
@@ -244,6 +275,33 @@ class TaskTests(unittest.TestCase):
             sleep(.025)
         self.assertEqual(self.rows()[0]["state"], "paused")
         self.assertEqual(self.harness.queue.status(item["attempt"]["id"]), "cancelled")
+
+    def test_stop_cancels_planning_during_route_selection(self):
+        self.rules(model="fixture")
+        self.store.capture("Prepare a plan that is still finding a worker.")
+        selecting = Event()
+        stopped = Event()
+
+        def find_worker(task, rules, progress, evidence, stop):
+            selecting.set()
+            if stop.wait(3):
+                stopped.set()
+            return None
+
+        self.addCleanup(self.runner.thread.join, 4)
+        self.addCleanup(self.runner.close)
+        with (patch.object(self.workers, "prepare", side_effect=find_worker),
+              patch("voice_harness.task_runner.SCAN_INTERVAL", .025)):
+            self.runner.start()
+            self.assertTrue(selecting.wait(3))
+            task, = self.rows()
+            self.change(task, "stop", attempt=task["attempt"]["id"])
+            self.assertTrue(stopped.wait(1))
+            deadline = monotonic() + 2
+            while monotonic() < deadline and self.rows()[0]["state"] != "paused":
+                sleep(.025)
+            self.assertEqual(self.rows()[0]["state"], "paused")
+            self.assertIsNone(self.harness.queue.status(task["attempt"]["id"]))
 
     def test_invalid_result_arriving_during_cancel_keeps_validation_diagnostic(self):
         self.rules(model="fixture", autoReports=True)

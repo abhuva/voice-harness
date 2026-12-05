@@ -32,7 +32,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 voice_harness = [
-    "fluid-speech-pro.json", "review_tools.ts", "phone_web/*.html", "phone_web/*.css", "phone_web/*.js",
+    "fluid-speech-pro.json", "review_tools.ts", "prompts/*.md", "phone_web/*.html", "phone_web/*.css", "phone_web/*.js",
     "workspace_web/*.html", "workspace_web/*.css", "workspace_web/*.js", "workspace_web/vendor/*",
     "workspace_web/panel_catalog/*.json",
 ]

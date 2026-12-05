@@ -56,3 +56,5 @@ Related [ADR-004](004-scoped-work.md), [ADR-019](019-office-pi-review.md),
 [ADR-040](040-workspace-text-editors.md), [ADR-042](042-codex-task-worktrees.md),
 and [ADR-049](049-authenticated-local-services.md).
 See [Task planning](../operations.md#task-planning) for setup and verification.
+[ADR-055](055-routed-task-planning.md) extends model placement to approved
+completion workers and keeps existing local selections in scope.

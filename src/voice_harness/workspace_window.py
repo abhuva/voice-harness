@@ -80,8 +80,21 @@ class WorkspacePage(QWebEnginePage):
                         raise VoiceError("Windows could not open the worktree folder.")
                 except (VoiceError, OSError) as exc:
                     self.publish_selection("codex-folder", {"error": str(exc)})
+        elif url.path() in ("/native/tasks/choose-repository", "/native/tasks/choose-office-config"):
+            if self.acceptNavigationRequest(url, None, False):
+                self.choose_task_path(url)
         elif url.scheme() in ("http", "https") and url.host() and not url.userInfo():
             QDesktopServices.openUrl(url)
+
+    def choose_task_path(self, url):
+        action = url.path().rsplit("/", 1)[-1]
+        start = QUrlQuery(url).queryItemValue("path", QUrl.ComponentFormattingOption.FullyDecoded)
+        if action == "choose-repository":
+            path = QFileDialog.getExistingDirectory(self.parent(), "Choose the approved repository", start)
+        else:
+            path, _ = QFileDialog.getOpenFileName(self.parent(), "Choose the Office review configuration", start,
+                                                 "JSON files (*.json);;All files (*)")
+        self.publish_selection(f"task-settings-{action}", {"path": path})
 
     def explorer_action(self, url):
         try:

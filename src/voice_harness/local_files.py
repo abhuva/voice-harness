@@ -1,0 +1,75 @@
+"""Validate local paths and read versioned UTF-8 files."""
+
+from codecs import BOM_UTF8
+from dataclasses import dataclass
+from hashlib import sha256
+import re
+
+from .contracts import VoiceError
+
+
+TEXT_LIMIT = 1024 * 1024
+LINE_ENDING = re.compile(r"\r\n|\r|\n")
+
+
+def path_parts(parts):
+    if not isinstance(parts, list) or any(
+            not isinstance(part, str) or part in ("", ".", "..")
+            or any(char in part for char in "/\\:\x00") for part in parts):
+        raise VoiceError("Choose an entry under the explorer root.")
+    return tuple(parts)
+
+
+def local_path(root, parts):
+    candidate = root.joinpath(*parts)
+    try:
+        path = candidate.resolve(strict=True)
+        if str(root).startswith(("\\\\", "//")) or path != candidate or not path.is_relative_to(root):
+            raise OSError
+        return path
+    except (OSError, ValueError, RuntimeError):
+        raise VoiceError("The selected entry is unavailable under the explorer root.") from None
+
+
+def local_file(root, parts):
+    path = local_path(root, parts)
+    if not path.is_file():
+        raise VoiceError("Choose a file to open.")
+    return path
+
+
+@dataclass(frozen=True)
+class DocumentVersion:
+    text: str
+    revision: str
+    encoding: str
+    newline: str
+
+    @classmethod
+    def read(cls, path):
+        try:
+            with path.open("rb") as file:
+                data = file.read(TEXT_LIMIT + 1)
+        except OSError:
+            raise VoiceError("Could not read the file.") from None
+        if len(data) > TEXT_LIMIT:
+            raise VoiceError("The editor supports files up to 1 MiB.")
+        encoding = "utf-8-sig" if data.startswith(BOM_UTF8) else "utf-8"
+        try:
+            text = data.decode(encoding)
+            if "\x00" in text:
+                raise ValueError
+        except ValueError:
+            raise VoiceError("The editor supports UTF-8 text files.") from None
+        newline = LINE_ENDING.search(text)
+        return cls(LINE_ENDING.sub("\n", text), sha256(data).hexdigest(),
+                   encoding, newline[0] if newline else "\n")
+
+    def encode(self, text):
+        try:
+            data = text.replace("\n", self.newline).encode(self.encoding)
+        except UnicodeError:
+            raise VoiceError("The edits contain invalid Unicode.") from None
+        if len(data) > TEXT_LIMIT:
+            raise VoiceError("The editor supports files up to 1 MiB.")
+        return data
