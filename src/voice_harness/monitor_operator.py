@@ -45,6 +45,8 @@ class OperatorService:
                            "notice": notice, "default": asdict(default) if default else None,
                            "models": [{"offer": asdict(offer), "generation": asdict(app.completion_generation(target, offer))}
                                       for offer in offers],
+                           "network_models": [{"offer": asdict(offer), "locations": locations} for offer, locations
+                                              in app.placement.model_locations("completion").items()],
                            "result": result, "recent": recent},
             "decision": {"enabled": decision.enabled, "backend": decision.backend, "directory": decision.directory,
                          "questions": decision.questions, "defaults": QUESTIONS, "devices": DEVICES,

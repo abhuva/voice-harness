@@ -31,6 +31,10 @@ from voice_harness.review_contract import MODEL_FILE
 from voice_harness.settings import Settings
 from voice_harness.state import State
 from voice_harness.strata_runtime import StrataProfile
+from voice_harness.task_prompts import read_prompt
+from voice_harness.task_runner import TaskRunner
+from voice_harness.task_store import TaskStore
+from voice_harness.task_workers import TaskWorkers
 
 
 OFFER = Offer("completion", "fixture-model", "cpu")
@@ -44,6 +48,7 @@ class CompletionTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.enterContext(patch("voice_harness.model_discovery.runtime_home", return_value=self.root / "runtime-home"))
         self.posts = []
+        self.plan = None
         self.release = Event()
         self.addCleanup(self.release.set)
         fixture = self
@@ -67,6 +72,10 @@ class CompletionTests(unittest.TestCase):
                 self.send_response(200)
                 self.end_headers()
                 try:
+                    if fixture.plan is not None:
+                        chunk = {"choices": [{"delta": {"content": json.dumps(fixture.plan)}}]}
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+                        return
                     self.wfile.write(b'data: {"choices":[{"delta":{"reasoning_content":"fixture detail"}}]}\n\n')
                     self.wfile.write(b'data: {"choices":[{"delta":{"content":"First "}}]}\n\n')
                     self.wfile.flush()
@@ -427,7 +436,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Ready).serve_forever()
             self.assertEqual(reading(), b"busy")
         self.assertEqual(reading(), b"acquired")
 
-    def test_application_discovers_routes_streams_and_preserves_existing_placement(self):
+    def office_worker(self):
         office = Settings(self.root / "office", self.root / "assets")
         self.configure(office.local)
         runtime = CompletionRuntime(office.local)
@@ -440,6 +449,63 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Ready).serve_forever()
         server = self.listen(Handler, worker=worker, clients={"127.0.0.1"}, settings_clients={},
                              authorization=("Bearer " + KEY).encode())
         origin = f"http://127.0.0.1:{server.server_port}"
+        return worker, ident, origin
+
+    def test_task_planning_runs_model_advertised_only_by_an_approved_worker(self):
+        _, ident, origin = self.office_worker()
+        settings = Settings(self.root / "caller", self.root / "assets")
+        settings.local.mkdir(parents=True)
+        (settings.local / "completion-endpoint.json").write_text(json.dumps({
+            "endpoint": f"http://127.0.0.1:{self.model.server_port}/absent/chat/completions",
+            "backend": "cpu",
+            "ram_mib": 16,
+        }), "utf-8")
+        (settings.local / "node-peers.json").write_text(json.dumps([
+            {"id": ident, "name": "Fixture Office", "url": origin, "key": KEY, "capabilities": ["completion"]}
+        ]), "utf-8")
+        app = Application(settings, Harness(State(settings.local)))
+        self.addCleanup(app.close)
+        store = TaskStore(settings.local.resolve() / "tasks")
+        store.prepare()
+        self.plan = {"title": "Check reconnect", "description": "Time the reconnect",
+                     "kind": "report", "acceptance": "Record elapsed time", "ready": True}
+        workers = TaskWorkers(app.harness, app.completion, None, app.placement)
+        runner = TaskRunner(store, app.harness, workers)
+
+        store.change({"action": "rules", "rules": {"model": OFFER.model}})
+        note = "Measure reconnect time."
+        store.capture(note)
+        task, rules, evidence = runner.next_task()
+        runner.finish(task, runner.execute(task, rules, evidence))
+        self.assertEqual(store.detail(task["id"])["state"], "needs_you")
+        self.assertEqual(self.posts, [])
+
+        offer = asdict(OFFER)
+        store.prompt_choices()
+        path = store.prompts / "remote-planning.md"
+        system = "Fixture planning prompt from Markdown.\n"
+        path.write_text("---\nkind: prompt\nscope: task-manager\n---\n" + system, encoding="utf-8")
+        prompt = read_prompt(path)
+        store.activate_prompt(prompt.name, prompt.revision)
+        store.change({"action": "rules", "rules": {"model": offer}})
+        saved = store.detail(task["id"])
+        store.change({"action": "triage", "id": saved["id"], "revision": saved["revision"]})
+        task, rules, evidence = runner.next_task()
+        runner.finish(task, runner.execute(task, rules, evidence))
+        self.assertEqual(app.placement.model_locations("completion")[OFFER], ["Fixture Office"])
+        self.assertEqual(app.completion_destination(), LOCAL)
+        self.assertEqual(app.harness.queue.status(task["attempt"]["id"]), "completed")
+        self.assertEqual(store.snapshot()["rules"]["model"], offer)
+        result = store.detail(task["id"])
+        self.assertEqual((result["title"], result["state"]), ("Check reconnect", "ready"))
+        prompt, = self.posts
+        self.assertEqual(prompt["model"], OFFER.model)
+        self.assertEqual([message["role"] for message in prompt["messages"]], ["system", "user"])
+        self.assertEqual(prompt["messages"][0]["content"], system)
+        self.assertEqual(prompt["messages"][-1]["content"], note)
+
+    def test_application_discovers_routes_streams_and_preserves_existing_placement(self):
+        worker, ident, origin = self.office_worker()
         with requests.get(origin + "/node/v1/status", headers={"Authorization": "Bearer " + KEY}, timeout=2) as reply:
             self.assertEqual(reply.json()["offers"], [])  # Older clients still decode this worker.
         status = NodeClient(origin, KEY, ident).status()

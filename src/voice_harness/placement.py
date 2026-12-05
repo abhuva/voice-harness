@@ -286,14 +286,21 @@ class Placement:
                     voices.setdefault(item.choice.offer, item)
         return tuple(voices.values()), None
 
+    def model_locations(self, kind):
+        locations = {}
+        for key, row in self.snapshot().items():
+            if (row.status is None or (key != LOCAL and kind not in self.peers[key].capabilities)
+                    or (kind == "completion" and row.status.completion_stale)):
+                continue
+            for offer in row.status.offers:
+                if offer.kind == kind:
+                    locations.setdefault(offer, []).append("This machine" if key == LOCAL else row.name)
+        return locations
+
     def model_snapshot(self, target, kind):
-        rows = self.snapshot()
         if target == AUTO:
-            offers = dict.fromkeys(offer for key, row in rows.items()
-                                   if row.status and (key == LOCAL or kind in self.peers[key].capabilities)
-                                   and (kind != "completion" or not row.status.completion_stale)
-                                   for offer in row.status.offers if offer.kind == kind)
-            return tuple(offers), None
+            return tuple(self.model_locations(kind)), None
+        rows = self.snapshot()
         if target in (LOCAL, self.identity.ident):
             row = rows.get(LOCAL)
             status = row.status if row is not None else None

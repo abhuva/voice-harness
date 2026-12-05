@@ -123,7 +123,7 @@ def main():
             application.attach_phone(phone.gateway)
             phone.start()
         monitor = MonitorServer(root, MonitorService(application, origin if phone else None, headless=True))
-        workers = TaskWorkers(application.harness, application.completion, CodexTaskWorker(root))
+        workers = TaskWorkers(application.harness, application.completion, CodexTaskWorker(root), application.placement)
         tasks = TaskRunner(TaskStore(settings.local / "tasks"), application.harness, workers)
         tasks.start()
         return headless_loop(app, application, origin if phone else None, tasks)

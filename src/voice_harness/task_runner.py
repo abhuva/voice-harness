@@ -64,7 +64,7 @@ def apply_plan(store, db, task, output):
     for item in planned:
         store.put(db, item, initial=True)
     task.update(data, state=state, reason="" if state == "ready" else "Review the draft and mark it ready when scoped.")
-    store.add_note(task, "Local planning model", f"Prepared a task brief and {len(planned)} subtasks from the inbox note.")
+    store.add_note(task, "Planning model", f"Prepared a task brief and {len(planned)} subtasks from the inbox note.")
 
 
 class TaskRunner:
@@ -114,7 +114,7 @@ class TaskRunner:
         return True
 
     def loop(self):
-        future = task = None
+        future = task = stop = None
         shutdown_deadline = None
         while True:
             stopping = self.stopping.is_set()
@@ -130,9 +130,11 @@ class TaskRunner:
                 if future is not None:
                     if future.done():
                         self.finish(task, future.result())
-                        future = task = self.active_work = None
-                    elif self.active_work and (stopping or self.cancelled(task)):
-                        self.harness.cancel_work(self.active_work)
+                        future = task = stop = self.active_work = None
+                    elif stopping or self.cancelled(task):
+                        stop.set()
+                        if self.active_work:
+                            self.harness.cancel_work(self.active_work)
                 if not stopping and not self.stopping.is_set():
                     self.store.prepare()
                     if self.documents_pending:
@@ -144,8 +146,9 @@ class TaskRunner:
                         if candidate:
                             task, rules, evidence = candidate
                             future = Future()
+                            stop = Event()
                             try:
-                                Thread(target=self.run_attempt, args=(future, task, rules, evidence),
+                                Thread(target=self.run_attempt, args=(future, task, rules, evidence, stop),
                                        name="task-worker", daemon=True).start()
                             except RuntimeError:
                                 future.set_result(AttemptFeedback("The task worker could not start. Mark ready to try again."))
@@ -158,8 +161,8 @@ class TaskRunner:
             else:
                 self.stopping.wait(SCAN_INTERVAL)
 
-    def run_attempt(self, future, task, rules, evidence):
-        future.set_result(self.execute(task, rules, evidence))
+    def run_attempt(self, future, task, rules, evidence, stop):
+        future.set_result(self.execute(task, rules, evidence, stop=stop))
 
     def cancelled(self, task):
         with self.store.connect() as db:
@@ -176,6 +179,7 @@ class TaskRunner:
                 kind = self.eligible(task, tasks, edges, rules)
                 if kind is None:
                     continue
+                prompt = None
                 if kind == "plan":
                     reason = ""
                     if len(task["source"]) > PLAN_SOURCE_LIMIT:
@@ -190,6 +194,8 @@ class TaskRunner:
                     self.store.put(db, task)
                     changed = True
                     continue
+                if kind == "plan":
+                    prompt = self.store.planning_prompt(db)
                 evidence = "\n\n".join(result["summary"][:1400] for key in task["dependencies"]
                                        for result in tasks[key]["results"][-1:])[:2400]
                 task.update(state="running", reason="Preparing the task.", requested=False,
@@ -197,9 +203,14 @@ class TaskRunner:
                                      "session": kind == "patch"})
                 if kind == "patch":
                     task.setdefault("sessions", []).append(task["attempt"]["id"])
-                self.store.add_note(task, "Harness", f"Preparing {kind} attempt `{task['attempt']['id']}`.")
+                note = f"Preparing {kind} attempt `{task['attempt']['id']}`."
+                if prompt:
+                    task["attempt"]["prompt"] = {"name": prompt.name, "revision": prompt.revision}
+                    note += f" Using {prompt.name} at revision `{prompt.revision[:12]}`."
+                self.store.add_note(task, "Harness", note)
                 self.store.put(db, task)
-                candidate, changed = (task, rules, evidence), True
+                candidate_rules = {**rules, "planningPrompt": prompt} if prompt else rules
+                candidate, changed = (task, candidate_rules, evidence), True
                 break
         if changed:
             self.refresh_documents()
@@ -222,8 +233,9 @@ class TaskRunner:
             return "patch"
         return None
 
-    def execute(self, task, rules, evidence):
+    def execute(self, task, rules, evidence, *, stop=None):
         key, attempt = task["id"], task["attempt"]["id"]
+        stop = stop if stop is not None else Event()
         feedback = AttemptFeedback()
 
         def progress(message, *, stop_unconfirmed=False):
@@ -238,10 +250,13 @@ class TaskRunner:
         try:
             if self.stopping.is_set() or self.cancelled(task):
                 return AttemptFeedback("The task stopped before submission.")
-            work, worker, gpu = self.workers.prepare(task, rules, progress, evidence)
+            prepared = self.workers.prepare(task, rules, progress, evidence, stop)
+            if prepared is None:
+                return AttemptFeedback("The task stopped before submission.")
+            work, worker, gpu = prepared
             self.active_work = work
             retry = 0
-            while not self.stopping.is_set() and not self.cancelled(task):
+            while not stop.is_set() and not self.stopping.is_set() and not self.cancelled(task):
                 if self.harness.queue.status(attempt) != "queued":
                     break
                 waiting = ""

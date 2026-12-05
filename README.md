@@ -33,8 +33,9 @@ synthesis, JevOS scoring, and local text completion.
   sessions and review local worktree cleanup. **Hermes → Hermes Chat** connects to a configured
   Hermes gateway. [Codex sessions](docs/operations.md#codex-sessions) · [Hermes chat](docs/operations.md#hermes-chat)
 - **Planning.** Write ideas and requests in **Planning → Inbox**. Open **Tasks**
-  to manage priorities, dependencies, and results, or enable background work for
-  a scoped project. [Task planning](docs/operations.md#task-planning)
+  to manage priorities, dependencies, and results. Use **Task Settings** to choose
+  a planning model and prompt, and enable background work for a scoped project.
+  [Task planning](docs/operations.md#task-planning)
 - **Local models and Office review.** Test prompts in **Chat → Local Model**
   or use a saved profile in **Kindroid Hannah**. Office Pi review runs a separate
   job over selected committed files. [Text completion](docs/operations.md#text-completion) · [Office Pi review](docs/operations.md#office-pi-review)

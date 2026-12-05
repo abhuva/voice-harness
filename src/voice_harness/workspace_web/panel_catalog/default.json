@@ -56,7 +56,8 @@
     "name": "Planning",
     "panels": [
       "taskInbox",
-      "tasks"
+      "tasks",
+      "taskSettings"
     ]
   },
   {

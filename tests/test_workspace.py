@@ -41,6 +41,7 @@ class FixtureMonitor:
     def __init__(self):
         self.snapshot = {"at": 1, "nodes": [], "routing": {"routes": {}}, "phone": {"saved": "phone"},
                          "activity": [], "diagnostics": {}}
+        self.operator = None
         self.active = True
         self.commands = []
 
@@ -54,7 +55,7 @@ class FixtureMonitor:
         if command == "stop_host":
             return {"state": "stopping", "mode": "headless"}
         if command == "operator_state":
-            return None
+            return self.operator
         if command == "save_phone":
             raise VoiceError("Fixture phone output refused.")
         if command == "save_routing":
@@ -205,6 +206,70 @@ class WorkspaceTests(unittest.TestCase):
         click("Open Markdown", ".task-actions button")
         wait_for("[...document.querySelectorAll('.file-editor-preview')].some(item => "
                  "item.textContent.includes('Fixture progress'))")
+        offer = {"kind": "completion", "model": "Office fixture", "backend": "cpu",
+                 "preset": "", "voice_version": ""}
+        self.monitor.operator = {"session": {"controls": {}}, "completion": {
+            "network_models": [{"offer": offer, "locations": ["Office PC"]}],
+        }}
+        click("Task Settings", ".task-toolbar button")
+        model = "document.querySelector('.task-settings fieldset > label select')"
+        wait_for(f"{model}?.textContent.includes('Office PC')")
+        start = str(self.root / "Old + Folder")
+        javascript(f"document.querySelector('.task-settings-path input').value = {json.dumps(start)};"
+                   f"{model}.selectedIndex = 1")
+        def open_picker(index):
+            browser = window.web_view.focusProxy() or window.web_view
+            browser.setFocus()
+            picker = f"document.querySelectorAll('.task-settings-path button')[{index}]"
+            javascript(f"{picker}.focus()")
+            wait_for(f"document.activeElement === {picker}")
+            QTest.keyClick(browser, Qt.Key.Key_Space)
+
+        repository, config = str(self.root / "Approved repo"), str(self.root / "Office review.json")
+        with patch("PyQt6.QtWidgets.QFileDialog.getExistingDirectory", return_value=repository) as folder:
+            open_picker(0)
+            wait_for(f"document.querySelector('.task-settings-path input').value === {json.dumps(repository)}")
+            self.assertEqual(folder.call_args.args[2], start)
+        with patch("PyQt6.QtWidgets.QFileDialog.getOpenFileName", return_value=(config, "")):
+            open_picker(1)
+            wait_for(f"document.querySelectorAll('.task-settings-path input')[1].value === {json.dumps(config)}")
+        self.assertEqual(self.request("GET", "/api/tasks")[1]["rules"]["repository"], "")
+        self.monitor.operator["completion"]["network_models"] = []
+        wait_for(f"{model}.selectedOptions[0].text.includes('unavailable')")
+        javascript("document.querySelector('.task-settings').requestSubmit()")
+        wait_for("document.querySelector('.task-settings > [role=status]').textContent === 'Task settings saved.'")
+        rules = self.request("GET", "/api/tasks")[1]["rules"]
+        self.assertEqual((rules["model"], rules["repository"], rules["officeConfig"]), (offer, repository, config))
+
+        wait_for("!!document.querySelector('.task-prompt-editor textarea[aria-label=\"Edit task-planning.md\"]')")
+        alternative = self.root / "var" / "tasks" / "prompts" / "alternate.md"
+        original = "---\nkind: prompt\nscope: task-manager\n---\n# Alternate planner\n"
+        alternative.write_text(original, "utf-8")
+        click("Refresh prompt files", ".task-prompt-actions button")
+        wait_for("!!document.querySelector('.task-prompt-actions option[value=\"alternate.md\"]')")
+        javascript("""(() => {
+            const picker = document.querySelector('.task-prompt-actions select');
+            picker.value = 'alternate.md';
+            picker.dispatchEvent(new Event('change'));
+        })()""")
+        wait_for("!!document.querySelector('.task-prompt-editor textarea[aria-label=\"Edit alternate.md\"]')")
+        toggle = '.task-prompt-editor button[aria-label="Rendered preview"]'
+        javascript(f"document.querySelector({json.dumps(toggle)}).click()")
+        wait_for("document.querySelector('.task-prompt-editor .file-editor-preview h1')?.textContent === 'Alternate planner'")
+        javascript(f"document.querySelector({json.dumps(toggle)}).click()")
+        changed = original + "An edited task-specific instruction.\n"
+        javascript(f"""(() => {{
+            const editor = document.querySelector('.task-prompt-editor textarea');
+            editor.value = {json.dumps(changed)};
+            editor.dispatchEvent(new Event('input'));
+        }})()""")
+        wait_for("document.querySelector('.task-prompt-editor .file-editor-status')?.textContent === 'Saved'")
+        self.assertEqual(alternative.read_text("utf-8"), changed)
+        endpoint = "/api/tasks"
+        self.assertEqual(self.request("PUT", endpoint, {"action": "prompt-list"})[1]["active"], "task-planning.md")
+        click("Use this prompt", ".task-prompt-actions button")
+        wait_for("document.querySelector('.task-prompt-settings')?.textContent.includes('Prompt activated for future planning jobs.')")
+        self.assertEqual(self.request("PUT", endpoint, {"action": "prompt-list"})[1]["active"], alternative.name)
 
     def test_file_explorer_discovers_one_folder_under_the_selected_root(self):
         project = self.root / "project"
@@ -1343,7 +1408,7 @@ class WorkspaceTests(unittest.TestCase):
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer", "Supernote",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
-                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Inbox", "Tasks",
+                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Inbox", "Tasks", "Task Settings",
                     "Monitor Settings", "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)

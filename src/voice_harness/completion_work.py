@@ -80,6 +80,41 @@ class CompletionPreferences:
         self.last, self.settings, self.error = last, settings, ""
 
 
+def run_remote_completion(node, offer, request, scope, stop, report):
+    previous = {}
+
+    def update(snapshot):
+        if not isinstance(snapshot, dict):
+            raise VoiceError("The worker returned invalid completion progress.")
+        for key, current in snapshot.items():
+            limit = MAX_REPLY if key in ("text", "thinking") else 1024
+            if (key not in ("text", "thinking", "first", "budget", "stage")
+                    or not isinstance(current, str) or len(current) > limit):
+                raise VoiceError("The worker returned invalid completion progress.")
+            before = previous.get(key, "")
+            if key in previous and before == current:
+                continue
+            if key in ("text", "thinking"):
+                if not current.startswith(before):
+                    raise VoiceError("The worker returned inconsistent completion text.")
+                report(key, current[len(before):])
+            else:
+                report(key, current)
+            previous[key] = current
+
+    values = run_job(node.client, offer, {}, scope, request.encode(), stop,
+                     stage=lambda message: report("stage", message), progress=update)
+    if values is None:
+        return None
+    try:
+        result = CompletionResult(**values)
+    except TypeError:
+        raise VoiceError("The worker returned an invalid completion result.") from None
+    if result.text != previous.get("text", ""):
+        raise VoiceError("The worker returned inconsistent completion text.")
+    return result
+
+
 @dataclass
 class CompletionOperation:
     placement: object
@@ -110,34 +145,6 @@ class CompletionOperation:
             else:
                 self.result = self.runtime.generate(self.offer, self.request, stop, report)
         else:
-            previous = {}
-
-            def update(snapshot):
-                if not isinstance(snapshot, dict):
-                    raise VoiceError("The worker returned invalid completion progress.")
-                for key, current in snapshot.items():
-                    limit = MAX_REPLY if key in ("text", "thinking") else 1024
-                    if (key not in ("text", "thinking", "first", "budget", "stage")
-                            or not isinstance(current, str) or len(current) > limit):
-                        raise VoiceError("The worker returned invalid completion progress.")
-                    before = previous.get(key, "")
-                    if key in previous and before == current:
-                        continue
-                    if key in ("text", "thinking"):
-                        if not current.startswith(before):
-                            raise VoiceError("The worker returned inconsistent completion text.")
-                        report(key, current[len(before):])
-                    else:
-                        report(key, current)
-                    previous[key] = current
-
-            values = run_job(node.client, self.offer, {}, self.scope or context.job.work.scope, self.request.encode(), stop,
-                             stage=lambda message: report("stage", message), progress=update)
-            if values is not None:
-                try:
-                    self.result = CompletionResult(**values)
-                except TypeError:
-                    raise VoiceError("The worker returned an invalid completion result.") from None
-                if self.result.text != previous.get("text", ""):
-                    raise VoiceError("The worker returned inconsistent completion text.")
+            self.result = run_remote_completion(node, self.offer, self.request,
+                                                self.scope or context.job.work.scope, stop, report)
         return self.result.status() if self.result is not None else f"{LABEL} stopped."

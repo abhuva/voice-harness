@@ -61,6 +61,8 @@ nav = [
         { "050 · Durable session receipts" = "adr/050-durable-session-receipts.md" },
         { "052 · Supernote notebook imports" = "adr/052-supernote-import.md" },
         { "054 · Desktop turn finish" = "adr/054-desktop-turn-finish.md" },
+        { "055 · Routed task planning" = "adr/055-routed-task-planning.md" },
+        { "056 · Markdown planning prompts" = "adr/056-markdown-planning-prompts.md" },
     ] },
 ]
 

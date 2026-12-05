@@ -1,0 +1,7 @@
+{
+  "id": "taskSettings",
+  "title": "Task Settings",
+  "category": "Planning",
+  "summary": "Choose a planning model, the approved repository and report files, and when workers may start.",
+  "tags": ["planning", "routing", "background work"]
+}

@@ -41,7 +41,7 @@ function section(root, title) {
   return contents;
 }
 
-export function tasksPanel(request, editors, openInbox) {
+export function tasksPanel(request, editors, openInbox, openSettings) {
   return {
     title: "Tasks", icon: "☷", singleton: true, minSize: { width: 375, height: 300 },
     mount(root, view) {
@@ -79,7 +79,6 @@ export function tasksPanel(request, editors, openInbox) {
       let selectionGeneration = 0, detailRequest = 0;
       let busy = false, refreshing = false, timer, actionError = "", refreshError = "", message = "", intake = "";
       const expanded = new Set(), rowNodes = new Map();
-      const { dialog, form } = formDialog(panel, "Task rules");
       const edit = formDialog(panel, "Edit task");
       const note = formDialog(panel, "Add a progress note");
       const addSubtask = formDialog(panel, "Add subtask");
@@ -91,7 +90,7 @@ export function tasksPanel(request, editors, openInbox) {
         const capture = result.added ? `Captured ${result.added} ${result.added === 1 ? "note" : "notes"}.` : "No new inbox notes.";
         return [capture, result.warning].filter(Boolean).join(" ");
       }));
-      button(toolbar, "Task rules", showRules);
+      button(toolbar, "Task Settings", openSettings);
       button(toolbar, "Refresh", () => void refresh());
       search.addEventListener("input", renderList);
       for (const control of [filter, project, sort]) control.addEventListener("change", renderList);
@@ -305,7 +304,7 @@ export function tasksPanel(request, editors, openInbox) {
               button(actions, task.kind === "report" ? "Run Office review" : "Run in Codex", () => change(task, "run"));
             if (!task.waiting.length) button(actions, "Accept", () => change(task, "accept"));
             if (task.source && rules.model && !task.children.length)
-              button(actions, "Plan with local model", () => change(task, "triage"));
+              button(actions, "Plan with selected model", () => change(task, "triage"));
           } else button(actions, "Reopen", () => change(task, "ready"));
         }
         details.replaceChildren(heading, actions);
@@ -395,24 +394,6 @@ export function tasksPanel(request, editors, openInbox) {
         container.dialog.showModal();
       }
 
-      function showRules() {
-        form.replaceChildren(element("h3", "", "Task rules"));
-        const fields = {
-          model: field(form, "Local planning model", "text", { value: rules.model ?? "", placeholder: "Model or backend/model" }),
-          project: field(form, "Project name", "text", { value: rules.project ?? "" }),
-          repository: field(form, "Approved repository folder", "text", { value: rules.repository ?? "" }),
-          officeConfig: field(form, "Office review configuration file", "text", { value: rules.officeConfig ?? "" }),
-          reportPaths: field(form, "Approved committed report files, one path per line", "textarea",
-            { value: (rules.reportPaths ?? []).join("\n"), rows: 4 }),
-          autoReports: field(form, "Run ready reports on the approved Office worker", "checkbox", { checked: rules.autoReports }),
-          autoFixes: field(form, "Send ready fixes to Codex in isolated worktrees", "checkbox", { checked: rules.autoFixes }),
-        };
-        form.append(element("p", "muted", "Codex receives the task brief and accepted prerequisite results under your signed-in account. Reports use only the selected committed files."));
-        dialogActions({ dialog, form }, () => send({ action: "rules", rules: Object.fromEntries(Object.entries(fields)
-          .map(([key, control]) => [key, key === "reportPaths" ? control.value.split("\n").map(line => line.trim())
-            .filter(Boolean) : control.type === "checkbox" ? control.checked : control.value])) }));
-      }
-
       function showEdit(task) {
         edit.form.replaceChildren(element("h3", "", "Edit task"));
         const title = field(edit.form, "Title", "text", { value: task.title, required: true, maxLength: 160 });
@@ -421,7 +402,7 @@ export function tasksPanel(request, editors, openInbox) {
         const projectName = field(edit.form, "Project", "text", { value: task.project, maxLength: 100 });
         const description = field(edit.form, "Description", "textarea", { value: task.description, rows: 5, maxLength: 16000 });
         const acceptance = field(edit.form, "Acceptance criteria", "textarea", { value: task.acceptance, rows: 3, maxLength: 4000 });
-        const automatic = field(edit.form, "Allow automatic work under Task rules", "checkbox", { checked: task.automatic });
+        const automatic = field(edit.form, "Allow automatic work under Task Settings", "checkbox", { checked: task.automatic });
         dialogActions(edit, () => send({ action: "edit", id: task.id, revision: task.revision, title: title.value,
           kind: kind.value, priority: Number(priority.value), project: projectName.value, description: description.value,
           acceptance: acceptance.value, automatic: automatic.checked }));
@@ -441,7 +422,7 @@ export function tasksPanel(request, editors, openInbox) {
       return () => {
         lifetime.abort();
         clearTimeout(timer);
-        for (const modal of [dialog, edit.dialog, note.dialog, addSubtask.dialog]) modal.close();
+        for (const modal of [edit.dialog, note.dialog, addSubtask.dialog]) modal.close();
       };
     },
   };
