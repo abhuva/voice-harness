@@ -152,8 +152,10 @@ class WorkspaceNavigation:
             if saved.keys() != keys or type(saved["revision"]) is not int or saved["revision"] < 1:
                 raise ValueError
             result = {"revision": saved["revision"], "groups": groups_from(saved["groups"], legacy=schema == 1)}
+            for group in result["groups"]:
+                group["shortcuts"] = [entry for entry in group["shortcuts"] if entry["panel"] != "desktopTile"]
             if schema == 3:
-                result["dock"] = dock_from(saved["dock"])
+                result["dock"] = [pin for pin in dock_from(saved["dock"]) if pin["panel"] != "desktopTile"]
             return result
         except FileNotFoundError:
             if self._default is None:

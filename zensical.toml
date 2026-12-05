@@ -65,6 +65,7 @@ nav = [
         { "056 · Markdown planning prompts" = "adr/056-markdown-planning-prompts.md" },
         { "057 · Resume the working Monitor layout" = "adr/057-resume-monitor-layout.md" },
         { "058 · Workspace presentation" = "adr/058-workspace-presentation.md" },
+        { "059 · Workspace desktop stage" = "adr/059-workspace-desktop-stage.md" },
     ] },
 ]
 

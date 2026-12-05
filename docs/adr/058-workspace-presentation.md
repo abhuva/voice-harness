@@ -44,6 +44,9 @@ Workspace and navigation JSON stay small and existing saved arrangements
 can be opened. Imported raster files can be reused by multiple saves.
 Image reads and imports use the authenticated Monitor connection.
 
+The Desktop Tile catalog panel was replaced by the Trellis stage in
+[ADR-059](059-workspace-desktop-stage.md).
+
 Related [ADR-030](030-trellis-workspace.md), [ADR-035](035-workspace-map.md),
 [ADR-036](036-explicit-workspace-saves.md),
 [ADR-041](041-shared-monitor-navigation.md), and

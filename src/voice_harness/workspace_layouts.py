@@ -27,6 +27,8 @@ def check_schema(layout):
         raise ValueError
     if "monitorWallpaper" in layout and not image_id(layout["monitorWallpaper"], "wallpaper"):
         raise ValueError
+    if "monitorDesktop" in layout and type(layout["monitorDesktop"]) is not bool:
+        raise ValueError
 
 
 def validate_layout(layout):

@@ -4,8 +4,8 @@ import json
 from time import monotonic
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QUrl, QUrlQuery
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl, QUrlQuery, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget
@@ -17,6 +17,8 @@ CLOSE_SAVE_TIMEOUT = 10
 
 
 class WorkspacePage(QWebEnginePage):
+    fullscreen_requested = pyqtSignal()
+
     def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None,
                  codex_directory=None):
         super().__init__(profile, parent)
@@ -72,7 +74,9 @@ class WorkspacePage(QWebEnginePage):
         url = request.requestedUrl()
         if not request.isUserInitiated():
             return
-        if url.path().startswith("/native/explorer/") and self.acceptNavigationRequest(url, None, False):
+        if url.path() == "/native/window/fullscreen" and self.acceptNavigationRequest(url, None, False):
+            self.fullscreen_requested.emit()
+        elif url.path().startswith("/native/explorer/") and self.acceptNavigationRequest(url, None, False):
             if self.explorer is not None:
                 self.explorer_action(url)
         elif url.path() == "/native/codex/open-folder" and self.acceptNavigationRequest(url, None, False):
@@ -128,6 +132,10 @@ class WorkspaceWindow(QMainWindow):
         self.web_view = QWebEngineView(self)
         self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
                                             explorer, codex_directory))
+        self.web_view.page().fullscreen_requested.connect(self.toggle_fullscreen)
+        fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
+        fullscreen_shortcut.setAutoRepeat(False)
+        fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
         self.url = QUrl(origin)
         self.url.setPath("/")
         self.url.setFragment(token)
@@ -162,6 +170,21 @@ class WorkspaceWindow(QMainWindow):
 
     def loaded(self, success):
         self.stack.setCurrentIndex(0 if success else 1)
+        if success:
+            self._update_fullscreen_control()
+
+    def toggle_fullscreen(self):
+        self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._update_fullscreen_control()
+
+    def _update_fullscreen_control(self):
+        pressed = json.dumps(self.isFullScreen())
+        self.web_view.page().runJavaScript(
+            f'document.querySelector("#workspace-fullscreen")?.setAttribute("aria-pressed", {pressed})')
 
     def closeEvent(self, event):
         pending = self._close_deadline is not None or self._close_confirming

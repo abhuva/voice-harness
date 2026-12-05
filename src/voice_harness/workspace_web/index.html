@@ -41,6 +41,10 @@
         <button id="theme" type="button" aria-label="Cycle color theme" disabled>Dark</button>
         <p id="theme-error" role="alert" hidden></p>
       </div>
+      <button id="workspace-fullscreen" class="masthead-icon" type="button" aria-label="Fullscreen"
+        aria-pressed="false" aria-keyshortcuts="F11" title="Toggle fullscreen (F11)">
+        <span aria-hidden="true">⛶</span>
+      </button>
     </div>
   </header>
   <dialog id="stop-harness" aria-labelledby="stop-harness-title" aria-describedby="stop-harness-detail">
@@ -74,6 +78,8 @@
         <button class="minimap-fit quiet" type="button" aria-label="Fit whole workspace">Fit</button>
       </header>
       <div class="minimap-board">
+        <button class="minimap-desktop" type="button" aria-label="Go to Desktop Tile"
+          title="Go to Desktop Tile" hidden></button>
         <div class="minimap-tiles"></div>
         <div class="minimap-camera" aria-hidden="true"></div>
       </div>
@@ -90,8 +96,12 @@
       <span id="workspace-save-status" role="status"></span>
     </div>
     <nav id="workspace-dock" aria-label="Dock shortcuts" hidden></nav>
-    <button id="workspace-minimap-toggle" class="quiet" type="button" aria-controls="workspace-minimap"
-      aria-expanded="false" disabled>Minimap</button>
+    <div class="workspace-status-end">
+      <button id="workspace-desktop-toggle" class="quiet" type="button" aria-controls="workspace"
+        aria-pressed="true" disabled>Desktop Tile</button>
+      <button id="workspace-minimap-toggle" class="quiet" type="button" aria-controls="workspace-minimap"
+        aria-expanded="false" disabled>Minimap</button>
+    </div>
   </footer>
   <nav id="saved-workspaces" popover aria-label="Saved workspaces">
     <div id="workspace-choices" class="action-list"></div>

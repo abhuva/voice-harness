@@ -1,13 +1,7 @@
 import { imageInput } from "./workspace_images.js";
 
-export const desktopTile = {
-  title: "Desktop Tile",
-  icon: "▧",
-  singleton: true,
-  minSize: { width: 120, height: 85 },
-};
-
 export function workspaceWallpaper(workspace, images, changed) {
+  const presentation = workspace.closest(".workspace-body");
   const choose = document.getElementById("choose-workspace-wallpaper");
   const remove = document.getElementById("remove-workspace-wallpaper");
   const message = document.getElementById("workspace-wallpaper-status");
@@ -27,12 +21,12 @@ export function workspaceWallpaper(workspace, images, changed) {
   }
 
   async function display(id, ticket) {
-    workspace.style.removeProperty("--workspace-wallpaper");
+    presentation.style.removeProperty("--workspace-wallpaper");
     delete workspace.dataset.wallpaper;
     if (!id) return;
     const url = await images.read(id);
     if (ticket !== generation) return;
-    workspace.style.setProperty("--workspace-wallpaper", `url("${url}")`);
+    presentation.style.setProperty("--workspace-wallpaper", `url("${url}")`);
     workspace.dataset.wallpaper = "";
   }
 
