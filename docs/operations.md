@@ -81,7 +81,7 @@ catalog and can be added to your sidebar from there.
 | Codex | New Codex panel, Session Manager |
 | Planning | Inbox, Tasks, Task Settings |
 | Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote |
-| UI | Monitor Settings, Color Themes |
+| UI | Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
 **Chat → Kindroid Hannah** contains the conversation and call controls. Your turns
@@ -961,39 +961,36 @@ the working layout.
 Click the workspace name in the bottom status bar. Choose **Save workspace**
 to update the current arrangement, or **Save workspace as…** to save it under
 a new name. The saved arrangement includes panels, nested groups, and focus.
-Click another workspace name to load that workspace's saved layout.
+Click any workspace name to load its saved layout. Choose the current name
+again to reset your working layout to the saved arrangement.
 
-Edits are temporary until you save. Switching to another workspace or
-closing Monitor discards unsaved layout changes. Monitor reopens the last
-selected workspace from its saved layout. Monitor keeps up to 24 workspaces
-and the saved map in `var/workspace-layout.json`. If another Monitor window
-saves a newer revision, the current window reloads the saved workspaces.
-Review the layout before retrying the save. [Explicit saves](adr/036-explicit-workspace-saves.md)
+Monitor automatically keeps your working arrangement and zoom focus as you
+rearrange panels. Closing and reopening Monitor resumes that working layout,
+including when you close from the Workspace Map. Named layouts, including
+**Default**, update through **Save workspace**. Loading a named layout
+replaces the working arrangement. File editors opened from an individual
+file stay scoped to the current Monitor session.
+
+Monitor keeps the working layout, up to 24 named workspaces, and the saved map
+in `var/workspace-layout.json`. If another Monitor window changes the active
+workspace, autosave pauses and keeps the local layout visible. Choose a saved
+workspace to continue. [Workspace persistence decision](adr/057-resume-monitor-layout.md)
 
 ### Workspace Map
 
-Click **Workspace Map** in the bottom status bar. You can also use
-**Ctrl + scroll down** or use a trackpad to zoom out to the full workspace,
-pause, then zoom out again. The map shows a tile for each saved
-workspace with a diagram of its docked panels.
+Click **Workspace Map** in the bottom status bar to see the entire map.
+It starts fully zoomed out each time you open it. Zoom gestures stay within
+the current workspace or map and zoom out as far as the full arrangement.
+Each map tile shows a saved workspace and a diagram of its docked panels.
 
-Drag a tile by its tab bar to dock, stack, or float it. Use the tile's
-button or double-click its body to enter that workspace. **Return to
-workspace** opens the workspace you last used.
+Drag a tile by its tab bar to dock, stack, or float it. Use the tile's button
+or double-click its body to load that saved workspace. **Return to workspace**
+restores the working arrangement and zoom focus you left.
 
-Open **UI → Monitor Settings** to choose how zoom opens a workspace:
-
-- **Stepped** is the default. Zoom to a full-size map tile, pause, then zoom
-  in again to enter. Zooming back out returns to the full-size tile if it
-  was framed when you entered.
-- **Direct** opens the workspace as soon as its tile fills the map. Zooming
-  back out returns to the next wider map frame when one exists.
-
-Click **Save map** in the bottom status bar to keep your tile arrangement and
-framing. You can move between the map and your current workspace during the
-same Monitor session and keep editing both. Calls and background work continue
-while you browse the map. Apply any pending form edits before you leave a
-workspace. See [ADR-035](adr/035-workspace-map.md).
+Click **Save map** in the bottom status bar to keep your tile arrangement
+across Monitor restarts. Calls and background work continue while you browse
+the map. Apply any pending form edits before you leave a workspace.
+[Workspace Map decision](adr/057-resume-monitor-layout.md)
 
 ### Color themes
 
@@ -1006,7 +1003,7 @@ Select **Include in the top-bar theme cycle** for each palette you want
 to cycle through. Newly included palettes go at the end of the displayed
 order. Dark and Light are included by default.
 
-The applied theme, customized colors, cycle list, and zoom mode are shared by
+The applied theme, customized colors, and cycle list are shared by
 all workspaces in this Monitor installation and saved in
 `var/monitor-settings.json`.
 
@@ -1770,14 +1767,16 @@ Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
 synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
 workspace adapter, its local access checks, one-use recording selections,
-headless lifecycle commands, settings forwarding, and saving and switching
-layouts while the host stays active. Explorer fixtures check the local root
+headless lifecycle commands, settings forwarding, and saving, switching, and
+resuming layouts while the host stays active. Explorer fixtures check the local root
 boundary, folder navigation, background discovery, paging, pane arrangement,
 exact-name file creation, and the file-open handoff. Editor fixtures check
 Markdown and plain-text editing, autosave, conflicts with external changes,
 concurrent Monitor saves, and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
+They also check that zoom stays within the current surface, the map opens at
+its overview, and closing from the map saves the working layout and focus.
 Sidebar fixtures cover older saved layouts, the top-bar Navigation button,
 repeated shortcuts, catalog search and panel launching, drag-and-drop ordering,
 keyboard controls, save failure and retry, and request timing during sidebar
@@ -1787,6 +1786,13 @@ twice, rename one shortcut, and move it to another group. Save, switch
 workspaces, and restart Monitor.
 Check that both shortcuts still open the module, and that removing one leaves
 the other shortcut and the module catalog entry available.
+
+For visible Windows workspace acceptance, save a named layout. Move or resize
+a panel, focus a group, and close Monitor with the map open. Reopen Monitor
+to check that the edits and focus return. Load the same named workspace to
+recover its saved arrangement. Zoom out to the full workspace, then use
+**Workspace Map**. Zoom in on a tile, return to the workspace, and open the
+map again to check that it fits the entire arrangement.
 
 For visible Windows acceptance, choose a disposable folder and resize the
 explorer panes. Create `hello.md` with the plus icon in the Files pane and

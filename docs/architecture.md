@@ -58,9 +58,9 @@ and Hermes gateway adapter. Closing Monitor leaves host-owned work running.
 Local Codex startup and remote Codex connections use their own service
 boundary. [Codex runtime](codex-runtime.md)
 
-The local adapter stores explicitly saved layouts and the Workspace Map in
-`var/workspace-layout.json`. Palette, color overrides, quick theme choices,
-and zoom behavior are shared across layouts in `var/monitor-settings.json`.
+The local adapter stores the working layout, named snapshots, and Workspace
+Map in `var/workspace-layout.json`. Palette, color overrides, and quick theme
+choices are shared across layouts in `var/monitor-settings.json`.
 The map uses saved docked panel geometry. Layout and navigation changes
 affect the client and leave runtime work with its owner. [Monitor operator guide](operations.md#monitor)
 

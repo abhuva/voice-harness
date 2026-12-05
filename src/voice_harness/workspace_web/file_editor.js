@@ -304,18 +304,6 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     };
   }
 
-  let closeAttempt, closeState;
-  window.monitorEditorClose = attempt => {
-    if (attempt !== closeAttempt) {
-      closeAttempt = attempt;
-      closeState = "saving";
-      void Promise.all([...documents.values()].map(save)).then(saved => {
-        if (attempt === closeAttempt) closeState = saved.every(Boolean) ? "ready" : "blocked";
-      });
-    }
-    return closeState;
-  };
-
   let inbox;
   return {
     type: { title: "File editor", icon: "▤", minSize: { width: 290, height: 220 },
@@ -353,6 +341,10 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     },
     async flushInbox() {
       if (inbox && !await save(inbox)) throw new Error("Save inbox.md before processing it.");
+    },
+    async flushDocuments() {
+      const saved = await Promise.all([...documents.values()].map(save));
+      return saved.every(Boolean);
     },
     async openTask(id, origin, signal) {
       const target = await request("/api/tasks", { action: "open-task", id }, false, signal);

@@ -23,8 +23,9 @@ synthesis, JevOS scoring, and local text completion.
 ## In Monitor
 
 - **Workspace.** Open panels from the sidebar, then dock, stack, or group
-  them. Use **Save workspace** to keep an arrangement and **Save map** to
-  keep the Workspace Map. Themes are shared across layouts. [Workspace layouts and themes](docs/operations.md#named-workspaces)
+  them. Monitor resumes your working layout when you reopen it. Use
+  **Save workspace** to update a named layout and **Save map** to keep the
+  Workspace Map arrangement. [Workspace layouts and themes](docs/operations.md#named-workspaces)
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)

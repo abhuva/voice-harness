@@ -64,7 +64,6 @@
     "id": "ui",
     "name": "UI",
     "panels": [
-      "monitorSettings",
       "colorThemes"
     ]
   }

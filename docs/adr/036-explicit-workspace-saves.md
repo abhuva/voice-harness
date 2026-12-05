@@ -7,6 +7,9 @@ reviewed: 2026-12-01
 
 # ADR-036 Save workspace layouts explicitly
 
+[ADR-057](057-resume-monitor-layout.md) superseded the restart policy and
+retained explicit saves for named layouts and the map arrangement.
+
 ## Context
 
 Marc uses named workspaces as predefined arrangements. Automatically

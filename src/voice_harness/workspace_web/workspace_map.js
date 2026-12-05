@@ -2,7 +2,11 @@ import { createDocument, createWorkspace, layout as L } from "./vendor/trellis.j
 import { element } from "./view.js";
 
 const tileId = name => "workspace-" + encodeURIComponent(name);
-const ZOOM_PAUSE_MS = 320;
+
+function mapOverview(document) {
+  const { frame, ...navigation } = document.navigation ?? {};
+  return { ...document, navigation };
+}
 
 function grid(names) {
   const rows = [];
@@ -47,15 +51,13 @@ function tile(name, preview, enter) {
   };
 }
 
-export function workspaceMap({ initial, open, scheme, direct, onVisible }) {
+export function workspaceMap({ initial, open, scheme, onVisible }) {
   const host = document.getElementById("workspace-map");
   const shell = host.parentElement;
   const toggle = document.getElementById("workspace-sidebar-toggle");
   const mapButton = document.getElementById("workspace-map-button");
   let documentLayout = initial;
   let board, opening = false;
-  let lastZoom = -Infinity;
-  let crossing = false;
 
   function setVisible(active) {
     shell.toggleAttribute("data-map-open", active);
@@ -66,41 +68,18 @@ export function workspaceMap({ initial, open, scheme, direct, onVisible }) {
     onVisible(active);
   }
 
-  function framedTile() {
-    const frame = board.getLayoutRects().get(board.navigation.framed)?.node;
-    return frame?.kind === "panel" ? frame.selected : null;
-  }
-
   async function enter(name) {
     if (!board || opening || board.getSnapshot().dragging) return;
     opening = true;
     try {
-      if (direct() && framedTile()) board.navigation.stepOut();
       if (!await open(name) && board) host.focus();
     } finally {
       opening = false;
     }
   }
 
-  function freshZoom(event, trellis, direction) {
-    if (!event.ctrlKey || event.shiftKey || event.metaKey ||
-        event.target.closest?.(".trellis") !== trellis.element ||
-        event.target.closest("input, select, textarea, [contenteditable], .trellis-menu")) return false;
-    const now = performance.now();
-    const fresh = now - lastZoom >= ZOOM_PAUSE_MS;
-    lastZoom = now;
-    if (fresh) crossing = false;
-    // Keep the rest of the same gesture from moving the newly visible canvas.
-    if (crossing) {
-      consumeZoom(event);
-      return false;
-    }
-    return fresh && Math.sign(event.deltaY) === direction && !trellis.getSnapshot().dragging;
-  }
-
-  function consumeZoom(event) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
+  function capture() {
+    return mapOverview(board.getDocument({ includeLiftedTab: true }));
   }
 
   return {
@@ -114,7 +93,7 @@ export function workspaceMap({ initial, open, scheme, direct, onVisible }) {
       };
       if (documentLayout) {
         try {
-          board = createWorkspace(host, { ...options, document: documentLayout });
+          board = createWorkspace(host, { ...options, document: mapOverview(documentLayout) });
         } catch {
           host.replaceChildren();
         }
@@ -129,48 +108,14 @@ export function workspaceMap({ initial, open, scheme, direct, onVisible }) {
           edge: largest.rect.w * host.clientWidth >= largest.rect.h * host.clientHeight ? "right" : "bottom" } : "side";
         board.open(id, { id, focus: false, placement });
       }
-      if (direct() && framedTile()) board.navigation.stepOut();
-      const current = board;
-      const workspacesByTile = new Map(names.map(name => [tileId(name), name]));
-      board.on("navigate", frame => {
-        const name = workspacesByTile.get(framedTile());
-        if (!direct() || !name || opening) return;
-        // Let Trellis finish its navigation event before moving back to the wider frame.
-        queueMicrotask(() => {
-          if (board !== current || current.navigation.framed !== frame) return;
-          crossing = performance.now() - lastZoom < ZOOM_PAUSE_MS;
-          void enter(name);
-        });
-      });
-      board.element.addEventListener("wheel", event => {
-        if (!freshZoom(event, board, -1)) return;
-        // A sole docked panel already fills the map in either mode.
-        const root = board.getDocument().root;
-        const selected = board.navigation.framed ? framedTile() : root?.selected;
-        const viewId = event.target.closest("[data-view]")?.dataset.view;
-        const name = workspacesByTile.get(viewId);
-        if (name && selected === viewId) {
-          crossing = true;
-          consumeZoom(event);
-          void enter(name);
-        }
-      }, { capture: true, passive: false });
       host.focus();
     },
     hide() {
-      documentLayout = board.getDocument();
+      documentLayout = capture();
       board.destroy();
       board = null;
       setVisible(false);
     },
-    capture() { return board.getDocument(); },
-    bindZoom(workspace, openMap) {
-      workspace.element.addEventListener("wheel", event => {
-        if (freshZoom(event, workspace, 1) && !workspace.navigation.framed && openMap()) {
-          crossing = true;
-          consumeZoom(event);
-        }
-      }, { capture: true, passive: false });
-    },
+    capture,
   };
 }
