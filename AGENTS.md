@@ -4,6 +4,8 @@ Read [README.md](README.md), then [docs/README.md](docs/README.md), the relevant
 decision record, and the source and tests before changing the workflow. Start with
 `git status --short`. Preserve user-owned changes and keep each task scoped.
 
+**Important** — Use CodeRabbit only when the user explicitly requests it.
+
 ## Architecture
 
 Use the [Harness design](docs/harness/README.md) as the design target and the
