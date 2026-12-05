@@ -409,6 +409,17 @@ from the laptop.
 .\scripts\start-codex.ps1 -Remote
 ```
 
+If Office PC also hosts the voice harness, you can give Codex a separate
+Git worktree at the revision used by the laptop. Register that worktree in
+`roots` and run its launcher with `-Root` pointing to the existing Office PC
+installation. The launcher loads code from the worktree and keeps session
+records, the project allowlist, and listener keys in the existing installation's
+`var` directory.
+
+```powershell
+& 'D:\Github\voice-harness-codex\scripts\start-codex.ps1' -Root 'D:\Github\voice-harness' -Remote
+```
+
 If Monitor already started a local-only Codex service on Office PC, wait for
 its active turns to finish. Close the local Codex panels so they leave the
 service stopped during the switch. In PowerShell, look up the listener on
@@ -423,8 +434,8 @@ Get-CimInstance Win32_Process -Filter 'ProcessId = <OwningProcess>' |
 
 Replace `<OwningProcess>` with the reported process ID. Confirm that the
 command line runs `voice_harness.codex_service` for the expected installation.
-Stop that process with `Stop-Process -Id <OwningProcess>`, then run
-`.\scripts\start-codex.ps1 -Remote`.
+Stop that process with `Stop-Process -Id <OwningProcess>`, then run the
+remote launcher command for your checkout.
 
 Publish the remote loopback listener on port 18774
 through private Tailscale Serve on a free HTTPS port and grant the operator's
@@ -451,10 +462,32 @@ Tailscale Serve and transfer the contents of Office PC's
 }
 ```
 
-Choose **Office PC** in the Codex panel. After deployment, start a read-only
-prompt in a disposable project on each machine. Verify the selected host's
-working directory and activity, then close and reopen the Office PC panel
-while its turn is active. [Offline Codex verification](codex-runtime.md#verification)
+Choose **Office PC** in the Codex panel. Use **Refresh hosts and models** if
+the panel was already open when you added the peer. Select the registered
+project and **Restricted** access. For live acceptance, ask Codex to report
+the computer name, working directory, and Git branch in a disposable project.
+Check those values against the Office PC checkout, then close and reopen the
+panel during a turn to verify reconnection. [Offline Codex verification](codex-runtime.md#verification)
+
+#### Run the service from Task Scheduler
+
+For an Office PC managed over SSH, create an on-demand task named
+**Voice Harness Codex Service**. Run it under the Windows account signed in
+to Codex and select **Run only when user is logged on**. Use
+`powershell.exe` as the action program and adapt these arguments to the
+Office PC paths.
+
+```text
+-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "D:\Github\voice-harness-codex\scripts\start-codex.ps1" -Root "D:\Github\voice-harness" -Remote
+```
+
+Leave the task without a trigger for on-demand operation and clear **Stop the
+task if it runs longer than**. After Office PC restarts, sign in and start
+the task before opening a remote Codex panel.
+
+```powershell
+Start-ScheduledTask -TaskName 'Voice Harness Codex Service'
+```
 
 See [Codex App Server](https://learn.chatgpt.com/docs/app-server),
 [Codex Windows sandbox setup](https://learn.chatgpt.com/docs/windows/windows-sandbox),
