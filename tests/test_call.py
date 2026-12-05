@@ -1,12 +1,12 @@
 from contextlib import nullcontext
 from dataclasses import replace
-from itertools import chain, repeat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import sleep
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import numpy as np
 
@@ -38,11 +38,11 @@ class CallTests(unittest.TestCase):
             self.played.append(piece)
             self.first_played.set()
 
-    def run_call(self, speaker=True, *, minimum_words=0):
+    def run_call(self, speaker=True, *, hands_free=False):
         provider = SimpleNamespace(send=lambda request, stop: reply_events(self.provider.send(request.text, stop), stop))
         run_call(self.microphone, lambda *_: nullcontext(self.recognizer), self.speaker if speaker else None, provider,
                  self.state, CallInput(chunk=0.2, paragraph=0.4), self.stop, Mock(),
-                 self.messages.append, Mock(), completed=self.completed.append, minimum_words=minimum_words)
+                 self.messages.append, Mock(), completed=self.completed.append, hands_free=hands_free)
 
     def capture_one(self, settings, stop, stage, accept, *, speech_started, reply_pending):
         self.assertEqual(settings.finish, 4.0)
@@ -107,55 +107,52 @@ class CallTests(unittest.TestCase):
         self.speaker.close.assert_not_called()
         self.assertIsNone(self.state.pending_delivery())
 
-    def test_large_mic_gap_abandons_the_draft_and_sends_only_the_next_utterance(self):
+    def test_large_mic_gap_preserves_the_draft_and_sends_it_on_the_same_turn(self):
         device, processor = Mock(), Mock()
         device.open.return_value = nullcontext()
         processor.clean.side_effect = lambda samples, at: (samples, 1.0, False)
         microphone = SpeechInput(device, processor, Mock())
         draft_ready = Event()
-        stages = []
-        # Two small losses and one more frame exceed the per-utterance budget.
-        pattern = ([(4000, 0)] * 20 + [(0, 0)] * 10 + [(4000, 5)] * 2 + [(5000, 1)] +
-                   [(5000, 0)] * 60 + [(0, 0)] * 40 + [(6200, 0)] * 20 + [(0, 0)] * 40)
+        pattern = ([(4000, 0)] * 20 + [(0, 0)] * 10 +
+                   [(6200, 65)] + [(6200, 0)] * 29 + [(0, 0)] * 90)
         frames = iter(enumerate(pattern))
 
         def read(stop):
+            if self.stop.wait(0.001) or stop.is_set():
+                return None
             item = next(frames, None)
             if item is None:
-                while not stop.is_set():
-                    self.stop.wait(0.01)
-                return None
+                self.fail("The recovered turn did not finish")
             index, (amplitude, missing) = item
             if index == 30:
                 self.assertTrue(draft_ready.wait(2))
             return np.full((FRAME_SAMPLES, 1), amplitude, dtype=np.int16), index / 100, missing
 
         def transcribe(samples):
-            return {4000: "Abandoned words", 6200: "Fresh turn"}[samples.max()]
+            return {4000: "Keep these words", 6200: "and these too"}.get(samples.max(), "")
 
         def update(message):
             self.messages.append(message)
-            if message.body == "Abandoned words" and message.status == "Dictating":
+            if message.body == "Keep these words" and message.status == "Dictating":
                 draft_ready.set()
-            if message.body == "Reply to fresh turn." and message.status == "":
+            if message.body == "Reply to recovered turn." and message.status == "":
                 self.stop.set()
 
         device.read.side_effect = read
         self.recognizer.transcribe.side_effect = transcribe
-        self.provider.send.return_value = (text for text in ["Reply to fresh turn."])
+        self.provider.send.return_value = (text for text in ["Reply to recovered turn."])
         provider = SimpleNamespace(send=lambda req, stop: reply_events(self.provider.send(req.text, stop), stop))
         run_call(microphone, lambda *_: nullcontext(self.recognizer), None, provider, self.state,
-                 CallInput(chunk=0.1, finish=0.4), self.stop, stages.append, update, Mock(),
-                 completed=self.completed.append)
+                 CallInput(chunk=0.1, finish=0.4), self.stop, Mock(), update, Mock(),
+                 completed=self.completed.append, hands_free=True)
 
-        self.provider.send.assert_called_once()
-        self.assertEqual(self.provider.send.call_args.args[0], "Fresh turn")
-        discarded = next(m for m in self.messages if m.status == "Not sent · microphone dropout")
+        recovered = "Keep these words [...] and these too"
+        self.provider.send.assert_called_once_with(recovered, ANY)
+        drafts = [m for m in self.messages if m.status == "Dictating"]
+        self.assertIn("Keep these words [...]", [m.body for m in drafts])
         sent = next(m for m in self.messages if m.status == "Sent")
-        self.assertEqual(discarded.body, "Abandoned words")
-        self.assertNotEqual(discarded.id, sent.id)
-        self.assertEqual([m.body for m in self.completed], ["Fresh turn", "Reply to fresh turn."])
-        self.assertIn("Microphone dropout · pause, then speak again", stages)
+        self.assertEqual({m.id for m in drafts}, {sent.id})
+        self.assertEqual([m.body for m in self.completed], [recovered, "Reply to recovered turn."])
         self.assertIsNone(self.state.pending_delivery())
         device.open.assert_called_once()
 
@@ -251,35 +248,44 @@ class CallTests(unittest.TestCase):
         # Two short phrases separated by a chunk pause, then a full finish pause.
         # The next attempt confirms at three words and keeps its one-word tail.
         opening = [700] * 20 + [0] * 50
-        pattern = (opening + [0] * 200 + [1000] * 20 + [0] * 30 + [2000] * 20 + [0] * 50
-                   + [3000] * 20 + [0] * 30 + [4000] * 20 + [0] * 50)
-        frames = iter(enumerate(pattern))
+        following = ([0] * 200 + [1000] * 20 + [0] * 30 + [2000] * 20 + [0] * 80
+                     + [3000] * 20 + [0] * 30 + [4000] * 20 + [0] * 90)
         listening_again = Event()
-        tail_buffered = Event()
         recognized = []
 
+        def levels():
+            yield from opening
+            for _ in range(2000):
+                if listening_again.is_set() or self.stop.wait(0.001):
+                    break
+                yield 0
+            else:
+                self.fail("The opening turn did not finish")
+            yield from following
+            for _ in range(2000):
+                if self.stop.wait(0.001):
+                    return
+                yield 0
+            self.fail("The confirmed turn did not finish")
+
+        frames = enumerate(levels())
+
         def read(stop):
+            if self.stop.wait(0.001) or stop.is_set():
+                return None
             for index, level in frames:
-                if index == len(opening):
-                    self.assertTrue(listening_again.wait(2))
-                if index == len(pattern) - 1:
-                    tail_buffered.set()
                 return np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), index / 100, 0
             while not stop.is_set():
                 self.stop.wait(0.01)
             return None
 
+        transcripts = {700: "Starting our call", 1000: "Yeah…", 2000: "Oh, mhm.",
+                       3000: "Hello from here", 4000: "Hannah"}
+
         def transcribe(samples):
-            level = samples.max()
-            transcripts = {700: "Starting our call", 1000: "Yeah…", 2000: "Oh, mhm.",
-                           3000: "Hello from here", 4000: "Hannah"}
-            transcript = transcripts[level]
-            recognized.append(transcript)
-            if level == 3000:
-                self.assertTrue(tail_buffered.wait(2))
-                self.assertEqual([m.body for m in self.messages if m.status == "Dictating"], ["Starting our call"])
-                self.provider.send.assert_called_once_with("Starting our call")
-                self.assertIsNone(self.state.pending_delivery())
+            transcript = transcripts.pop(int(samples.max()), "")
+            if transcript:
+                recognized.append(transcript)
             return transcript
 
         def send(request, token):
@@ -303,7 +309,7 @@ class CallTests(unittest.TestCase):
                 listening_again.set()
 
         run_call(microphone, lambda *_: nullcontext(self.recognizer), None, SimpleNamespace(send=send), self.state,
-                 CallInput(chunk=0.2, finish=0.5), self.stop, stage, publish, Mock(), minimum_words=3)
+                 CallInput(chunk=0.2, finish=0.5), self.stop, stage, publish, Mock(), hands_free=True)
 
         self.assertEqual(recognized, ["Starting our call", "Yeah…", "Oh, mhm.", "Hello from here", "Hannah"])
         self.assertEqual([call.args[0] for call in self.provider.send.call_args_list],
@@ -392,14 +398,26 @@ class CallTests(unittest.TestCase):
         ended = Event()
         voice = np.full((FRAME_SAMPLES, 1), 4000, dtype=np.int16)
         quiet = np.zeros_like(voice)
-        waveform = ([voice] * 25 + [quiet] * 35) * 5 + [voice] * 20 + [quiet] * 80
+        waveform = ([voice] * 25 + [quiet] * 35) * 5 + [voice] * 20 + [quiet] * 500
         device = Mock()
-        device.read.side_effect = [(pcm, i / 100, int(i in (65, 125, 180, 240)))
-                                   for i, pcm in enumerate(waveform)]
+        frames = enumerate(waveform)
+
+        def read(stop):
+            if stop.is_set():
+                return None
+            item = next(frames, None)
+            self.assertIsNotNone(item, "The interrupting turn did not finish")
+            index, pcm = item
+            if index % 10 == 0:
+                sleep(0.001)
+            return pcm, index / 100, int(index in (65, 125, 180, 240))
+
+        device.read.side_effect = read
         processor = Mock()
         processor.clean.side_effect = lambda samples, at: (samples, 0.8, True)
         self.interrupt_fixture(playing, overlap=SpeechInput(device, processor, Mock()))
-        self.recognizer.transcribe.side_effect = chain(("First fixture message", "", "New\n\nspeech"), repeat(""))
+        phrases = {1: "First fixture message", 4000: "New\n\nspeech"}
+        self.recognizer.transcribe.side_effect = lambda samples: phrases.pop(int(samples.max()), "")
 
         def play(take, token, stage):
             self.played.append(take(token))
@@ -428,7 +446,7 @@ class CallTests(unittest.TestCase):
 
         self.speaker.speak.side_effect = play
         self.provider.send.side_effect = send
-        self.run_call(minimum_words=3)
+        self.run_call(hands_free=True)
         self.assertEqual(self.played, ["First audio.", "Second answer."])
         self.assertEqual(self.provider.send.call_count, 2)
         self.microphone.open.assert_called_once()

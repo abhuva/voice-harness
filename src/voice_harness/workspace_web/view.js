@@ -115,6 +115,23 @@ export function localPanel(title, icon, mount, { minSize = { width: 300, height:
   };
 }
 
+function focusPanel({ workspace, panelId }) {
+  if (workspace.navigation.toggle(panelId)) return;
+  const layout = workspace.getDocument();
+  const floating = layout.floating.find(entry => entry.panel.id === panelId);
+  if (!floating) return;
+  if (floating.layer === "stage") {
+    const stage = [...workspace.getLayoutRects().values()].find(({ node }) => node.kind === "stage")?.node;
+    if (stage && (layout.navigation?.area || stage.id !== (workspace.navigation.framed ?? layout.root?.id))) {
+      workspace.navigation.frame("stage");
+      return;
+    }
+  }
+  const rect = { x: 0.02, y: 0.02, w: 0.96, h: 0.96 };
+  workspace.setDocument({ ...layout, floating: layout.floating.map(entry =>
+    entry === floating ? { ...entry, rect } : entry) });
+}
+
 export function viewType(spec, store, selectInputs) {
   return {
     title: spec.title,
@@ -127,7 +144,7 @@ export function viewType(spec, store, selectInputs) {
       const contents = element("div");
       const focus = element("button", "quiet focus-view", "Focus view");
       const icon = element("span", "panel-icon", spec.icon);
-      focus.addEventListener("click", () => view.workspace.navigation.toggle(view.panelId));
+      focus.addEventListener("click", () => focusPanel(view));
       compact.append(contents, focus, icon);
       root.classList.add("monitor-view");
       root.append(full, compact);

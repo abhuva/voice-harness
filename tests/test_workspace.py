@@ -1374,6 +1374,9 @@ class WorkspaceTests(unittest.TestCase):
             document.querySelector('[data-focus="dock:dbMeters"]').click();
             navButton('Move up').click();""")
         self.assertTrue(javascript("document.querySelector('#workspace-dock').hidden"))
+        bar_heights = """[...document.querySelectorAll('.masthead, .workspace-status-bar')]
+            .map(bar => bar.getBoundingClientRect().height)"""
+        self.assertEqual(javascript(bar_heights), [32, 32])
         javascript("""document.querySelector('[data-focus="dock:dbMeters"]').click()""")
         file = self.fixture_image("desktop-fixture.png")
         with patch("voice_harness.workspace_window.QFileDialog.getOpenFileName", return_value=(str(file), "")) as chooser:
@@ -1382,6 +1385,23 @@ class WorkspaceTests(unittest.TestCase):
             chooser.assert_called_once()
         javascript("navButton('Save navigation').click()")
         wait_for("document.querySelector('#workspace-dock [data-panel=dbMeters] img')?.naturalWidth === 24")
+        self.assertEqual(javascript(bar_heights), [32, 32])
+        self.assertEqual(javascript("""(() => {
+            const dock = document.querySelector('#workspace-dock');
+            const footer = dock.parentElement.getBoundingClientRect();
+            dock.style.maxWidth = '34px';
+            try {
+                const shortcut = dock.firstElementChild.getBoundingClientRect();
+                const dockBox = dock.getBoundingClientRect();
+                return {
+                    scrollable: dock.scrollWidth > dock.clientWidth,
+                    fits: dockBox.top >= footer.top && dockBox.bottom <= footer.bottom,
+                    shortcutVisible: shortcut.bottom <= dockBox.top + dock.clientHeight,
+                };
+            } finally {
+                dock.style.removeProperty('max-width');
+            }
+        })()"""), {"scrollable": True, "fits": True, "shortcutVisible": True})
         self.assertEqual(javascript("[...document.querySelector('#workspace-dock').children].map(node => node.dataset.panel)"),
                          ["dbMeters", "nodes"])
 
@@ -1441,13 +1461,96 @@ class WorkspaceTests(unittest.TestCase):
         minimap = "document.querySelector('#workspace-minimap')"
         miniature = f"{minimap}.querySelector('.minimap-desktop')"
         wait_for(f"!{minimap}.hidden && !{miniature}.hidden && getComputedStyle({miniature}).backgroundImage !== 'none'")
+        workspace = "document.querySelector('#workspace > .trellis')"
         self.assertTrue(javascript(f"getComputedStyle({miniature}).backgroundImage === "
-                                   f"getComputedStyle({desktop}).backgroundImage"))
+                                   f"getComputedStyle({workspace}).backgroundImage && "
+                                   f"getComputedStyle({desktop}).backgroundImage === 'none'"))
+        desktop_width = javascript(f"{desktop}.getBoundingClientRect().width")
         javascript(f"{miniature}.click()")
         camera = f"parseFloat({minimap}.querySelector('.minimap-camera').style.width)"
-        wait_for(f"{camera} < 85")
+        wait_for(f"{camera} < 85 && {desktop}.getBoundingClientRect().width > {desktop_width} * 2")
+        self.assertTrue(javascript(f"getComputedStyle({miniature}).backgroundImage === "
+                                   f"getComputedStyle({workspace}).backgroundImage"))
         javascript(f"{minimap}.querySelector('.minimap-fit').click()")
         wait_for(f"{camera} > 99")
+        wait_for(f"Math.abs({desktop}.getBoundingClientRect().width - {desktop_width}) < 2")
+        # Reverse a live camera transition and sample the next direction at paint time.
+        javascript(f"""(() => {{
+            const fit = {minimap}.querySelector('.minimap-fit');
+            {miniature}.click();
+            const deadline = performance.now() + 1200;
+            function reverse(now) {{
+                const width = {camera};
+                if (width > 85 && now < deadline) return requestAnimationFrame(reverse);
+                const widths = [width];
+                fit.click();
+                function record(time) {{
+                    widths.push({camera});
+                    if (widths.at(-1) >= 100 || time >= deadline) window.cameraReturnWidths = widths;
+                    else requestAnimationFrame(record);
+                }}
+                requestAnimationFrame(record);
+            }}
+            requestAnimationFrame(reverse);
+        }})()""")
+        wait_for("!!window.cameraReturnWidths")
+        widths = javascript("window.cameraReturnWidths")
+        self.assertLess(widths[0], 85)
+        self.assertAlmostEqual(widths[-1], 100, delta=.01)
+        self.assertTrue(all(new >= previous - .01 for previous, new in zip(widths, widths[1:])), widths)
+
+        javascript("document.querySelector('#workspace-dock [data-panel=dbMeters]').click()")
+        meters = f"{minimap}.querySelector('.minimap-tile[data-view=dbMeters]')"
+        meters_tab = "document.querySelector('#workspace [role=tab][data-type=dbMeters]')"
+        wait_for(f"{meters}?.hasAttribute('data-floating') && !{workspace}.hasAttribute('data-framed')")
+
+        # A window floating on the desktop can serve as the end of a minimap selection.
+        nav_tile = f"{minimap}.querySelector('.minimap-tile[data-view=navigation]')"
+        selection = f"{minimap}.querySelector('.minimap-selection')"
+        QTest.mousePress(browser, mouse, pos=point_for(nav_tile))
+        end = point_for(meters)
+        QTest.mouseMove(browser, end, 30)
+        wait_for(f"!{selection}.hidden")
+        selected_width = javascript(f"parseFloat({selection}.style.width)")
+        self.assertGreater(selected_width, javascript(f"parseFloat({nav_tile}.style.width)"))
+        QTest.mouseRelease(browser, mouse, pos=end)
+        wait_for(f"{selection}.hidden && Math.abs({camera} - {selected_width}) < 0.02")
+        javascript(f"{minimap}.querySelector('.minimap-fit').click()")
+        wait_for(f"{camera} === 100")
+
+        def drag_meters_to(destination, drop):
+            QTest.mousePress(browser, mouse, pos=point_for(meters_tab))
+            QTest.mouseMove(browser, destination, 30)
+            wait_for(f"{workspace}.getAttribute('data-drop') === '{drop}'")
+            QTest.qWait(170)
+            QTest.mouseRelease(browser, mouse, pos=destination)
+            wait_for(f"!{workspace}.hasAttribute('data-dragging')")
+
+        drag_meters_to(point_for(desktop), "float")
+        self.assertTrue(javascript(f"{meters}.hasAttribute('data-floating') && "
+                                   f"{workspace}.hasAttribute('data-stage-empty')"))
+        desktop_top = javascript(f"{desktop}.getBoundingClientRect().top")
+        edge = QPoint(point_for(desktop).x(), round(desktop_top) + 10)
+        drag_meters_to(edge, "dock")
+        wait_for(f"!{meters}.hasAttribute('data-floating') && "
+                 f"{desktop}.getBoundingClientRect().top > {desktop_top + 20}")
+        self.assertTrue(javascript(f"{workspace}.hasAttribute('data-stage-empty') && "
+                                   f"getComputedStyle({miniature}).backgroundImage === "
+                                   f"getComputedStyle({workspace}).backgroundImage"))
+
+        nodes_pin = "document.querySelector('#workspace-dock [data-panel=nodes]')"
+        nodes_focus = "document.querySelector('#workspace [data-view=nodes] .focus-view:not([hidden])')"
+        javascript(f"{nodes_pin}.click()")
+        wait_for(f"!!{nodes_focus}")
+        javascript(f"{nodes_focus}.click()")
+        wait_for(f"{workspace}.hasAttribute('data-framed') && "
+                 "!!document.querySelector('.minimap-tile[data-view=nodes][data-floating]')")
+        javascript("""document.querySelector('#workspace [role=tab][data-type=nodes] [data-trellis-part=tab-close]')
+            .click()""")
+        wait_for("!document.querySelector('#workspace [role=tab][data-type=nodes]')")
+        javascript(f"{minimap}.querySelector('.minimap-fit').click()")
+        wait_for(f"{camera} > 99")
+
         javascript(f"{desktop_toggle}.click()")
         wait_for(f"!{desktop} && {miniature}.hidden && {desktop_toggle}.getAttribute('aria-pressed') === 'false'")
         javascript("document.querySelector('#workspace-map-button').click()")
@@ -1455,6 +1558,8 @@ class WorkspaceTests(unittest.TestCase):
         javascript("document.querySelector('#workspace-dock [data-panel=nodes]').click()")
         wait_for(f"!{minimap}.hidden && document.querySelector('#workspace-map').hidden && "
                  "!!document.querySelector('[role=tab][data-type=nodes][data-focused]')")
+        self.assertTrue(javascript(f"!{workspace}.hasAttribute('data-framed') && "
+                                   "!!document.querySelector('.minimap-tile[data-view=nodes][data-floating]')"))
         javascript("document.querySelector('#workspace-dock [data-panel=nodes]').click()")
         self.assertEqual(javascript("document.querySelectorAll('[role=tab][data-type=nodes]').length"), 1)
         wait_for(f"""{{
@@ -1485,6 +1590,153 @@ class WorkspaceTests(unittest.TestCase):
         close(reopened)
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_minimap_drag_frames_the_rectangle_between_panels(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+
+        def panel(view):
+            return {"kind": "panel", "id": view, "views": [view], "selected": view}
+
+        def row(name, left, right, weights):
+            return {"kind": "split", "id": name, "axis": "x", "weights": weights,
+                    "children": [panel(left), panel(right)]}
+
+        layout = {
+            "schema": 1, "version": 1, "floating": [], "hidden": [],
+            "root": {"kind": "split", "id": "rows", "axis": "y", "weights": [1, 1, 1], "children": [
+                {"kind": "split", "id": "top", "axis": "x", "weights": [8, 3, 9], "children": [
+                    panel("nodes"), {"kind": "stage", "id": "monitor-desktop"}, panel("timeline"),
+                ]},
+                panel("dbMeters"),
+                row("bottom", "log", "profile", [3, 2]),
+            ]},
+            "views": {name: {"type": name} for name in ("nodes", "timeline", "dbMeters", "log", "profile")},
+        }
+        endpoint = "/api/workspaces"
+        self.assertEqual(self.request("PUT", endpoint, {"revision": 0, "layout": layout})[0], 200)
+        self.assertEqual(self.request("PUT", "/api/ui-settings", {"minimap": True})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+        browser = window.web_view.focusProxy()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        def center(target):
+            x, y = javascript(f"""{{ const box = document.querySelector('{target}').getBoundingClientRect();
+                [box.left + box.width / 2, box.top + box.height / 2]; }}""")
+            return QPoint(round(x), round(y))
+
+        camera = "parseFloat(document.querySelector('.minimap-camera')?.style.width)"
+        outline = "document.querySelector('.minimap-selection')"
+        wait_for("!!document.querySelector('.minimap-tile[data-view=log]')")
+        first = center(".minimap-tile[data-view=nodes]")
+        last = center(".minimap-tile[data-view=log]")
+        mouse = Qt.MouseButton.LeftButton
+        QTest.mouseClick(browser, mouse, pos=first)
+        wait_for(f"Math.abs({camera} - 40) < 0.02")
+        javascript("document.querySelector('.minimap-fit').click()")
+        wait_for(f"{camera} === 100")
+
+        desktop_tile = center(".minimap-desktop")
+        for start, end in ((first, desktop_tile), (desktop_tile, first)):
+            QTest.mousePress(browser, mouse, pos=start)
+            QTest.mouseMove(browser, end, 30)
+            wait_for(f"!{outline}.hidden && Math.abs(parseFloat({outline}.style.width) - 55) < 0.02")
+            self.assertAlmostEqual(javascript(f"parseFloat({outline}.style.height)"), 100 / 3, delta=.02)
+            QTest.mouseRelease(browser, mouse, pos=end)
+            wait_for(f"{outline}.hidden && Math.abs({camera} - 55) < 0.02")
+            javascript("document.querySelector('.minimap-fit').click()")
+            wait_for(f"{camera} === 100")
+
+        def select():
+            QTest.mousePress(browser, mouse, pos=first)
+            self.assertEqual(javascript(camera), 100)
+            QTest.mouseMove(browser, last, 30)
+            wait_for(f"!{outline}.hidden && Math.abs(parseFloat({outline}.style.width) - 60) < 0.02")
+            self.assertAlmostEqual(javascript(f"parseFloat({outline}.style.height)"), 100, delta=.02)
+            self.assertEqual(javascript(camera), 100)
+
+        select()
+        QTest.keyClick(browser, Qt.Key.Key_Escape)
+        QTest.mouseRelease(browser, mouse, pos=last)
+        wait_for(f"{outline}.hidden && {camera} === 100")
+
+        select()
+        # The pointer capture keeps the last panel as the endpoint when released outside the board.
+        outside = QPoint(first.x(), last.y() + 35)
+        QTest.mouseMove(browser, outside, 30)
+        QTest.mouseRelease(browser, mouse, pos=outside)
+        selected = f"{outline}?.hidden && Math.abs({camera} - 60) < 0.02"
+        wait_for(selected)
+        self.assertTrue(javascript("""(() => {
+            const root = document.querySelector('#workspace > .trellis').getBoundingClientRect();
+            const panel = document.querySelector('#workspace [data-trellis-part=surface][data-view=timeline]')
+                .getBoundingClientRect();
+            return panel.left < root.right && panel.right > root.right;
+        })()"""))
+
+        deadline = monotonic() + 6
+        while True:
+            resume = self.request("GET", endpoint)[1]["resume"] or {}
+            area = resume.get("navigation", {}).get("area")
+            if area and abs(area["w"] - .6) < 1e-6 and abs(area["h"] - 1) < 1e-6:
+                break
+            self.assertLess(monotonic(), deadline, "The minimap selection did not resume.")
+            QTest.qWait(20)
+        javascript("window.beforeSelectionReload = true")
+        window.web_view.reload()
+        wait_for(f"!window.beforeSelectionReload && ({selected})")
+        javascript("document.querySelector('.minimap-fit').click()")
+        wait_for(f"{camera} === 100")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_focus_view_exits_area_frame_before_enlarging_a_desktop_window(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        layout = {
+            "schema": 1, "version": 1, "root": {"kind": "stage", "id": "monitor-desktop"}, "hidden": [],
+            "floating": [{"layer": "stage", "z": 1, "rect": {"x": .15, "y": .15, "w": .2, "h": .24},
+                          "panel": {"kind": "panel", "id": "nodes", "views": ["nodes"], "selected": "nodes"}}],
+            "views": {"nodes": {"type": "nodes"}},
+            "navigation": {"area": {"x": .1, "y": .1, "w": .7, "h": .7}},
+        }
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        self.assertEqual(self.request("PUT", "/api/ui-settings", {"minimap": True})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.resize(900, 650)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+        focus = "document.querySelector('#workspace [data-view=nodes] .focus-view:not([hidden])')"
+        camera = "parseFloat(document.querySelector('.minimap-camera')?.style.width)"
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not run_javascript(page, source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for(f"!!{focus} && {camera} === 70")
+        run_javascript(page, f"{focus}.click()")
+        wait_for(f"{camera} === 100")
+        self.assertEqual(run_javascript(page, "parseFloat(document.querySelector('.minimap-tile').style.width)"), 20)
+
+        wait_for(f"!!{focus}")
+        run_javascript(page, f"{focus}.click()")
+        wait_for("parseFloat(document.querySelector('.minimap-tile').style.width) === 96")
+        self.assertEqual(run_javascript(page, camera), 100)
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_monitor_toggles_fullscreen_and_keeps_a_compact_top_bar(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
@@ -1508,15 +1760,19 @@ class WorkspaceTests(unittest.TestCase):
             pressed = json.dumps(str(active).lower())
             wait_until(lambda: window.isFullScreen() == active
                        and run_javascript(page, f"{toggle}.getAttribute('aria-pressed') === {pressed}"))
+            self.assertEqual(run_javascript(page, bar_heights), [32, 32])
 
         def click_fullscreen():
+            wait_until(lambda: run_javascript(page, "innerWidth") == browser.width())
             x, y = run_javascript(page, f"""{{ const box = {toggle}.getBoundingClientRect();
                 [box.x + box.width / 2, box.y + box.height / 2]; }}""")
             QTest.mouseClick(browser, Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
 
+        bar_heights = """[...document.querySelectorAll('.masthead, .workspace-status-bar')]
+            .map(bar => bar.getBoundingClientRect().height)"""
         wait_until(lambda: run_javascript(page, "!document.querySelector('#open-navigation')?.disabled "
                                                "&& !!document.querySelector('#workspace > .trellis')"))
-        self.assertEqual(run_javascript(page, "document.querySelector('.masthead').getBoundingClientRect().height"), 32)
+        self.assertEqual(run_javascript(page, bar_heights), [32, 32])
         run_javascript(page, "window.fullscreenFixture = document.querySelector('#workspace > .trellis');")
         normal_size = window.size()
         browser.setFocus()
@@ -1680,6 +1936,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(javascript("window.fixtureCard === document.querySelector('.machine')"))
 
         self.assertTrue(open_panel("Timeline"))
+        javascript("""document.querySelector('#workspace [role=tab][data-type=timeline]')
+            .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));""")
         wait_for("!!document.querySelector('.timeline-bar')")
         javascript("window.fixtureBar = document.querySelector('.timeline-bar'); window.fixtureBar.focus(); true")
         self.monitor.snapshot["at"] = 1001
@@ -1916,9 +2174,14 @@ class WorkspaceTests(unittest.TestCase):
         wait_for(f"!!document.querySelector({json.dumps(tab)})")
 
         open_panel("Diagnostics")
-        framed_diagnostics = ("document.querySelector('#workspace-map')?.hidden === true && "
-                              "!!document.querySelector('#workspace .trellis[data-framed]') && "
-                              "!!document.querySelector('#workspace [data-view=diagnostics]')")
+        floating_diagnostics = ("document.querySelector('#workspace-map')?.hidden === true && "
+                                "!!document.querySelector('#workspace [data-trellis-part=panel][data-floating] "
+                                "[role=tab][data-view=diagnostics]')")
+        wait_for(floating_diagnostics)
+        self.assertTrue(javascript("!document.querySelector('#workspace > .trellis[data-framed]')"))
+        javascript("""document.querySelector('#workspace [data-trellis-part=tabbar][data-panel=nodes-room]')
+            .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));""")
+        framed_diagnostics = floating_diagnostics + " && !!document.querySelector('#workspace > .trellis[data-framed]')"
         wait_for(framed_diagnostics)
         javascript(toggle_map)
         wait_for(map_is_fit)
@@ -1960,7 +2223,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("diagnostics", self.request("GET", endpoint)[1]["layout"]["views"])
         javascript("window.beforeWorkspaceReload = true")
         window.web_view.reload()
-        wait_for(f"!window.beforeWorkspaceReload && ({framed_diagnostics}) && "
+        wait_for(f"!window.beforeWorkspaceReload && ({floating_diagnostics}) && "
                  "document.querySelector('#workspace-name span').textContent === 'Custom'")
         load_workspace("Default")
         wait_for("document.querySelector('#workspace-name span').textContent === 'Default'")

@@ -23,10 +23,18 @@ geometry and backdrop without adding a view to Navigation, tab stacks, or
 the Dock. The minimap uses that geometry and the imported wallpaper for
 its desktop preview.
 
+Monitor uses the stage as a desktop surface for floating windows. Trellis
+splits the stage at its four edges and floats windows dropped in its open
+center. Monitor considered keeping the launcher's dock-and-frame behavior,
+which took the operator away from the surrounding workspace on every launch.
+The workspace paints the wallpaper at a fixed position while the camera
+and docking dividers move.
+
 ## Consequences
 
 An existing standalone, docked Desktop Tile becomes a stage in the same
 position. Layouts without one gain a stage beside their panels unless
-desktop visibility was saved as off. Docked panels inside a stage remain
-in the workspace when the operator hides it. Wallpaper stays available for
-the next time the stage is shown.
+desktop visibility was saved as off. Panels previously docked inside the
+stage migrate to a neighboring split. When the operator hides the desktop,
+its floating windows stay open over the workspace. Wallpaper stays available
+for the next time the stage is shown.

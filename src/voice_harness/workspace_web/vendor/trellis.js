@@ -896,10 +896,25 @@ function rectangleCamera(a, b, viewport, camera) {
 }
 function recordVisit(visits, index, visit) {
   const previous = visits[index];
-  if (previous && previous.id === visit.id && previous.leaves.join("|") === visit.leaves.join("|"))
+  if (previous && previous.id === visit.id && previous.leaves.join("|") === visit.leaves.join("|") &&
+      sameArea(previous.area, visit.area))
     return { visits, index };
   const next = [...visits.slice(0, index + 1), visit];
   return { visits: next, index: next.length - 1 };
+}
+function sameArea(a, b) {
+  return a && b ? sameRect2(a, b) : !a && !b;
+}
+function workspaceArea(rect) {
+  if (!rect || ![rect.x, rect.y, rect.w, rect.h].every(Number.isFinite)) return null;
+  const x = Math.max(0, rect.x);
+  const y = Math.max(0, rect.y);
+  const w = Math.min(1, rect.x + rect.w) - x;
+  const h = Math.min(1, rect.y + rect.h) - y;
+  return w > 1e-6 && h > 1e-6 ? { x, y, w, h } : null;
+}
+function relativeRect(rect, base) {
+  return { x: base.x + rect.x * base.w, y: base.y + rect.y * base.h, w: rect.w * base.w, h: rect.h * base.h };
 }
 function savedFrameDestination(root, leaves) {
   const entries = layoutRects(root);
@@ -932,29 +947,6 @@ function dropEdge(point, rect) {
   ];
   edges.sort((a, b) => a[1] - b[1]);
   return edges[0][1] <= 0.28 ? edges[0][0] : null;
-}
-function dropRects(rect, edge) {
-  const slot = { ...rect };
-  const remaining = { ...rect };
-  const collapsed = { ...rect };
-  if (edge === "left" || edge === "right") {
-    slot.w = remaining.w = rect.w / 2;
-    collapsed.w = 0;
-    if (edge === "left") remaining.x += slot.w;
-    else {
-      slot.x += slot.w;
-      collapsed.x += rect.w;
-    }
-  } else {
-    slot.h = remaining.h = rect.h / 2;
-    collapsed.h = 0;
-    if (edge === "top") remaining.y += slot.h;
-    else {
-      slot.y += slot.h;
-      collapsed.y += rect.h;
-    }
-  }
-  return { slot, remaining, collapsed };
 }
 function seamTarget(group, boundary) {
   return {
@@ -1426,7 +1418,7 @@ function createDragController(host) {
       host.render();
     }, SETTLE_MS);
   }
-  function seamOrigin(d, preview, slot) {
+  function slotOrigin(d, preview, slot) {
     const parentId = preview.get(DROP_SLOT)?.parent;
     const parent = parentId ? preview.get(parentId)?.node : null;
     const collapsedAtCenter = parent?.kind === "split" && parent.axis === "y" ? { ...slot, y: slot.y + slot.h / 2, h: 0 } : { ...slot, x: slot.x + slot.w / 2, w: 0 };
@@ -1518,20 +1510,12 @@ function createDragController(host) {
         views: [DROP_SLOT],
         selected: DROP_SLOT
       };
-      const spec = next.spec;
-      if (spec.seam || !d.dropBase.get(spec.id)) {
-        const previewRoot = applyDockTarget(d.pdoc.root, spec, placeholder, "__trellis-seam-preview");
-        const preview = layoutRects(previewRoot, host.layoutMetrics());
-        for (const [id, entry] of preview) d.layoutTargets.set(id, entry.rect);
-        const slot = preview.get(DROP_SLOT)?.rect;
-        if (slot) setSlotFrom(seamOrigin(d, preview, slot));
-      } else {
-        const r = dropRects(d.dropBase.get(spec.id).rect, spec.edge);
-        d.layoutTargets.set(spec.id, r.remaining);
-        d.layoutTargets.set(DROP_SLOT, r.slot);
-        const current = currentWorld(d, spec.id);
-        setSlotFrom(current ? dropRects(current, spec.edge).collapsed : r.collapsed);
-      }
+      // Monitor: use the committed layout rules, including minimum sizes, in every docking preview.
+      const previewRoot = applyDockTarget(d.pdoc.root, next.spec, placeholder, "__trellis-dock-preview");
+      const preview = layoutRects(previewRoot, host.layoutMetrics());
+      for (const [id, entry] of preview) d.layoutTargets.set(id, entry.rect);
+      const slot = preview.get(DROP_SLOT)?.rect;
+      if (slot) setSlotFrom(slotOrigin(d, preview, slot));
     } else if (!next && d.target && d.target.kind !== "float") {
       const slot = previous.get(DROP_SLOT);
       const world = slot ? host.fromScreenRect(slot) : null;
@@ -1567,8 +1551,7 @@ function createDragController(host) {
       d.compactTo = compactTo;
       d.pickupAt = now;
     }
-    const progress = host.reduced() ? 1 : Math.min(1, (now - d.pickupAt) / PICKUP_MS);
-    const eased = 1 - (1 - progress) ** 3;
+    const eased = host.reduced() ? 1 : easeOutCubic((now - d.pickupAt) / PICKUP_MS);
     d.compactAmount = d.compactFrom + (d.compactTo - d.compactFrom) * eased;
     const targetScale = Math.min(1, COMPACT.w / Math.max(1, original.w), COMPACT.h / Math.max(1, original.h));
     const scale = 1 + (targetScale - 1) * d.compactAmount;
@@ -1900,12 +1883,12 @@ function isNotchedWheel(e) {
 
 // src/runtime/motion.ts
 var MOTION = {
-  spring: { stiffness: 210, damping: 29, maxStep: 0.032, epsilon: 1e-4 },
-  layoutMs: 460,
+  cameraMs: 300,
+  layoutMs: 260,
   pickupMs: 280,
   appearMs: 220
 };
-var easeOutQuint = (t) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 5;
+var easeOutCubic = (t) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
 function lerpRect(a, b, t) {
   return {
     x: a.x + (b.x - a.x) * t,
@@ -1914,36 +1897,35 @@ function lerpRect(a, b, t) {
     h: a.h + (b.h - a.h) * t
   };
 }
-var RectSpring = class {
+// Monitor: retarget from the displayed rectangle with a bounded ease-out.
+var RectTransition = class {
   value;
   target;
-  velocity = { x: 0, y: 0, w: 0, h: 0 };
+  from;
+  start = 0;
   constructor(initial) {
-    this.value = { ...initial };
-    this.target = { ...initial };
+    this.jump(initial);
   }
   get moving() {
-    return !sameRect2(this.value, this.target) || !isZero(this.velocity);
+    return !sameRect2(this.value, this.target);
+  }
+  retarget(rect) {
+    this.from = this.value;
+    this.target = { ...rect };
+    this.start = performance.now();
   }
   /** Returns true while still moving. */
-  step(dt) {
-    const { stiffness, damping, maxStep, epsilon } = MOTION.spring;
-    dt = Math.min(dt || 0.016, maxStep);
-    let error = 0;
-    for (const key of ["x", "y", "w", "h"]) {
-      this.velocity[key] += ((this.target[key] - this.value[key]) * stiffness - this.velocity[key] * damping) * dt;
-      this.value[key] += this.velocity[key] * dt;
-      error += Math.abs(this.target[key] - this.value[key]) + Math.abs(this.velocity[key]) * 0.1;
-    }
-    if (error <= epsilon) {
+  step(now) {
+    const elapsed = (now - this.start) / MOTION.cameraMs;
+    if (elapsed >= 1) {
       this.finish();
       return false;
     }
+    this.value = lerpRect(this.from, this.target, easeOutCubic(elapsed));
     return true;
   }
   finish() {
     this.value = { ...this.target };
-    this.velocity = { x: 0, y: 0, w: 0, h: 0 };
   }
   jump(rect) {
     this.target = { ...rect };
@@ -1952,9 +1934,6 @@ var RectSpring = class {
 };
 function sameRect2(a, b, epsilon = 1e-9) {
   return Math.abs(a.x - b.x) < epsilon && Math.abs(a.y - b.y) < epsilon && Math.abs(a.w - b.w) < epsilon && Math.abs(a.h - b.h) < epsilon;
-}
-function isZero(r) {
-  return sameRect2(r, { x: 0, y: 0, w: 0, h: 0 });
 }
 var LayoutTween = class {
   from = /* @__PURE__ */ new Map();
@@ -1967,7 +1946,7 @@ var LayoutTween = class {
   }
   step(now, duration = MOTION.layoutMs) {
     const elapsed = duration > 0 ? (now - this.start) / duration : 1;
-    this.progress = easeOutQuint(elapsed);
+    this.progress = easeOutCubic(elapsed);
     if (elapsed >= 1) this.stop();
     return this.progress < 1;
   }
@@ -2010,6 +1989,7 @@ function createNavigator(host) {
   let entries = /* @__PURE__ */ new Map();
   let framed = null;
   let framedLeaves = [];
+  let area = null;
   let visits = [{ id: "", leaves: [] }];
   let visitIndex = 0;
   let session = null;
@@ -2036,16 +2016,19 @@ function createNavigator(host) {
     return id && entries.get(id)?.rect || UNIT;
   }
   function retarget() {
-    const target = rectOf(framed);
+    const target = area ?? rectOf(framed);
     if (!sameRect2(host.camera.target, target)) {
-      host.camera.target = { ...target };
+      host.camera.retarget(target);
       if (host.reduced()) host.camera.finish();
       host.schedule();
     }
-    host.root.toggleAttribute("data-framed", !!framed);
+    host.root.toggleAttribute("data-framed", !!(framed || area));
   }
-  function focus(id, record = true, notify = true) {
-    if (!on()) id = null;
+  function focus(id, record = true, notify = true, nextArea = null) {
+    if (!on()) {
+      id = null;
+      nextArea = null;
+    }
     const doc = host.doc();
     if (id && doc.floating.some((f) => f.panel.id === id)) id = findStage(doc.root)?.id ?? null;
     if (id && !entries.has(id)) id = null;
@@ -2053,7 +2036,7 @@ function createNavigator(host) {
     if (id === rootId()) id = null;
     if (session && session.id !== id) session = null;
     if (record) {
-      const visit = { id: id ?? rootId(), leaves: leafIds(id ? entries.get(id).node : doc.root) };
+      const visit = { id: id ?? rootId(), leaves: leafIds(id ? entries.get(id).node : doc.root), area: nextArea };
       ({ visits, index: visitIndex } = recordVisit(visits, visitIndex, visit));
       if (visits.length > MAX_HISTORY) {
         visits = visits.slice(-MAX_HISTORY);
@@ -2061,9 +2044,10 @@ function createNavigator(host) {
       }
     }
     endGesture();
-    const changed = framed !== id;
+    const changed = framed !== id || !sameArea(area, nextArea);
     framed = id;
     framedLeaves = id ? leafIds(entries.get(id).node) : [];
+    area = nextArea;
     retarget();
     if (changed && notify) host.changed();
   }
@@ -2087,8 +2071,7 @@ function createNavigator(host) {
     return true;
   }
   function stepOut() {
-    if (!framed) return;
-    focus(navParent(entries, framed) ?? null);
+    if (framed || area) focus(framed ? navParent(entries, framed) ?? null : null);
   }
   function stepIn(point) {
     const p = point ?? host.fromScreen({ x: host.viewport().w / 2, y: host.viewport().h / 2 });
@@ -2099,18 +2082,21 @@ function createNavigator(host) {
     if (next < 0 || next >= visits.length) return;
     visitIndex = next;
     session = null;
-    const destination = savedFrameDestination(host.doc().root, visits[next].leaves);
-    focus(destination ?? findStage(host.doc().root)?.id ?? null, false);
+    const visit = visits[next];
+    const root = host.doc().root;
+    const destination = visit.area ? null : savedFrameDestination(root, visit.leaves) ?? findStage(root)?.id ?? null;
+    focus(destination, false, true, visit.area ?? null);
+  }
+  function overview() {
+    if (framed || area) overviewReturn = { leaves: framedLeaves, area };
+    focus(null);
   }
   function toggleOverview() {
-    if (!framed && overviewReturn) {
-      const leaves = overviewReturn;
+    if (!framed && !area && overviewReturn) {
+      const { leaves, area: previousArea } = overviewReturn;
       overviewReturn = null;
-      focus(savedFrameDestination(host.doc().root, leaves));
-    } else if (framed) {
-      overviewReturn = [...framedLeaves];
-      focus(null);
-    }
+      focus(savedFrameDestination(host.doc().root, leaves), true, true, previousArea);
+    } else if (framed || area) overview();
   }
   function frame(target) {
     if (target === "all") return focus(null);
@@ -2121,6 +2107,12 @@ function createNavigator(host) {
     if (!ids.length) return;
     focus(frameLeaves(host.doc().root, ids));
   }
+  function frameArea(bounds) {
+    const next = workspaceArea(bounds);
+    if (!next || !free()) return false;
+    focus(null, true, true, sameRect2(next, UNIT) ? null : next);
+    return true;
+  }
   function panelOf(viewId) {
     const doc = host.doc();
     for (const id of leafIds(doc.root)) {
@@ -2130,14 +2122,21 @@ function createNavigator(host) {
     return null;
   }
   function ensureVisible(panelId) {
-    if (!framed) return;
+    if (!framed && !area) return;
     const doc = host.doc();
+    const float = doc.floating.find((f) => f.panel.id === panelId);
+    if (float?.layer === "overlay") return;
+    const stage = float ? findStage(doc.root) : null;
+    if (area) {
+      const rect = float ? relativeRect(float.rect, entries.get(stage?.id)?.rect ?? UNIT) : entries.get(panelId)?.rect;
+      if (rect && (rect.x < area.x - 1e-9 || rect.y < area.y - 1e-9 ||
+          rect.x + rect.w > area.x + area.w + 1e-9 || rect.y + rect.h > area.y + area.h + 1e-9))
+        focus(float ? stage?.id ?? null : panelId);
+      return;
+    }
     const node = entries.get(framed)?.node;
     if (!node) return;
-    const float = doc.floating.find((f) => f.panel.id === panelId);
     if (float) {
-      if (float.layer === "overlay") return;
-      const stage = findStage(doc.root);
       if (stage && leafIds(node).includes(stage.id)) return;
       if (stage && (node.id === stage.id || contains(node, stage.id))) return;
       focus(stage?.id ?? null);
@@ -2154,7 +2153,6 @@ function createNavigator(host) {
       gesture = true;
       host.setGesture(true);
     }
-    host.camera.velocity = { x: 0, y: 0, w: 0, h: 0 };
     const b = bounds();
     const c = host.camera.value;
     const px = (clientX - b.left) / b.width;
@@ -2463,6 +2461,7 @@ function createNavigator(host) {
   function serialize() {
     return {
       ...framed ? { frame: [...framedLeaves] } : {},
+      ...area ? { area: { ...area } } : {},
       ...framings.length ? { framings } : {}
     };
   }
@@ -2476,7 +2475,10 @@ function createNavigator(host) {
     overviewReturn = null;
     framed = null;
     framedLeaves = [];
-    if (destination && on()) focus(destination, true, notify);
+    area = null;
+    const savedArea = free() ? workspaceArea(nav?.area) : null;
+    if (savedArea && !sameRect2(savedArea, UNIT)) focus(null, true, notify, savedArea);
+    else if (destination && on()) focus(destination, true, notify);
     else retarget();
   }
   return {
@@ -2487,15 +2489,17 @@ function createNavigator(host) {
     stepIn,
     back: () => historyGo(-1),
     forward: () => historyGo(1),
-    overview: () => {
-      if (framed) overviewReturn = [...framedLeaves];
-      focus(null);
-    },
+    overview,
     toggleOverview,
     frame,
+    frameArea,
     ensureVisible,
     /** Widen the framing to include these nodes (after a move). */
     include(ids) {
+      if (area) {
+        for (const id of ids) ensureVisible(id);
+        return;
+      }
       if (!framed) return;
       focus(frameLeaves(host.doc().root, [...framedLeaves.filter((id) => entries.has(id)), ...ids]));
     },
@@ -2510,6 +2514,9 @@ function createNavigator(host) {
     },
     get framed() {
       return framed;
+    },
+    get hasFrame() {
+      return !!(framed || area);
     },
     get framedNode() {
       return framed ? entries.get(framed)?.node ?? null : null;
@@ -2532,6 +2539,7 @@ function createNavigator(host) {
         const framing = {
           id: uid("framing"),
           name: name.trim(),
+          ...(area ? { area: { ...area } } : {}),
           frame: framed ? [...framedLeaves] : leafIds(host.doc().root)
         };
         framings = [...framings, framing];
@@ -2541,7 +2549,7 @@ function createNavigator(host) {
       go(id) {
         const framing = framings.find((f) => f.id === id);
         if (!framing) return;
-        focus(savedFrameDestination(host.doc().root, framing.frame));
+        if (!framing.area || !frameArea(framing.area)) focus(savedFrameDestination(host.doc().root, framing.frame));
       },
       remove(id) {
         framings = framings.filter((f) => f.id !== id);
@@ -3015,7 +3023,7 @@ function createWorkspace(host, initialOptions) {
   let gap = 6;
   let tabbarHeight = 34;
   const tween = new LayoutTween();
-  const camera = new RectSpring(UNIT);
+  const camera = new RectTransition(UNIT);
   let nav;
   let dragger;
   const lifted = () => dragger?.session?.active ? dragger.session.lifted : null;
@@ -3023,7 +3031,6 @@ function createWorkspace(host, initialOptions) {
   let gesture = false;
   let zooming = false;
   let frame = 0;
-  let lastTime = 0;
   let snapshot = null;
   let persistTimer;
   let openCounter = 0;
@@ -3714,12 +3721,10 @@ function createWorkspace(host, initialOptions) {
   }
   function tick(time) {
     frame = 0;
-    const dt = lastTime ? (time - lastTime) / 1e3 : 0.016;
-    lastTime = time;
     let moving2 = false;
     if (camera.moving && !gesture) {
       if (reduced()) camera.finish();
-      else moving2 = camera.step(dt) || moving2;
+      else moving2 = camera.step(time) || moving2;
     }
     cameraChanged();
     if (tween.active) moving2 = tween.step(time) || moving2;
@@ -3734,10 +3739,7 @@ function createWorkspace(host, initialOptions) {
     if (entering.size) moving2 = true;
     render(time);
     if (moving2) schedule();
-    else {
-      lastTime = 0;
-      settle();
-    }
+    else settle();
   }
   function syncSilently() {
     const list = [...records.values()].map((r) => r.surface);
@@ -3903,16 +3905,16 @@ function createWorkspace(host, initialOptions) {
     if (moving()) settledState = false;
     const stage = findStage(doc.root);
     const stagePreview = stage ? dragger?.layoutTargets()?.get(stage.id) : void 0;
-    const sScreen = stagePreview ? inset(toScreen(stagePreview), pad()) : stageScreen();
+    const stageTarget = stagePreview ? inset(toScreen(stagePreview), pad()) : stageScreen();
+    const sScreen = stageTarget ? tween.apply(stage.id, stageTarget) : null;
     if (sScreen) {
-      const r = tween.apply(stage.id, sScreen);
-      setStyle(root, "--trellis-stage-x", `${r.x}px`);
-      setStyle(root, "--trellis-stage-y", `${r.y}px`);
-      setStyle(root, "--trellis-stage-w", `${r.w}px`);
-      setStyle(root, "--trellis-stage-h", `${r.h}px`);
-      place(backdrop, r, round);
-      place(stageEmpty, r, round);
-      lastRects.set(stage.id, r);
+      setStyle(root, "--trellis-stage-x", `${sScreen.x}px`);
+      setStyle(root, "--trellis-stage-y", `${sScreen.y}px`);
+      setStyle(root, "--trellis-stage-w", `${sScreen.w}px`);
+      setStyle(root, "--trellis-stage-h", `${sScreen.h}px`);
+      place(backdrop, sScreen, round);
+      place(stageEmpty, sScreen, round);
+      lastRects.set(stage.id, sScreen);
       setStyle(backdrop, "display", "");
       setStyle(stageEmpty, "display", stage.child ? "none" : "");
     } else {
@@ -4787,7 +4789,7 @@ function createWorkspace(host, initialOptions) {
     const inContent = !!e.target.closest?.("[data-trellis-part=content]");
     for (const [command, combo] of Object.entries(keymap)) {
       if (typing && combo && !e.ctrlKey && !e.metaKey && !e.altKey) continue;
-      if (command === "navigation.stepOut" && (!framed() || inContent)) continue;
+      if (command === "navigation.stepOut" && (!nav.hasFrame || inContent)) continue;
       if (combo && matches(e, combo)) {
         e.preventDefault();
         run(command);
@@ -5067,13 +5069,7 @@ function createWorkspace(host, initialOptions) {
     floatWorld(panelId) {
       const float2 = doc.floating.find((f) => f.panel.id === panelId);
       if (!float2 || float2.layer !== "stage") return null;
-      const s = stageWorld();
-      return {
-        x: s.x + float2.rect.x * s.w,
-        y: s.y + float2.rect.y * s.h,
-        w: float2.rect.w * s.w,
-        h: float2.rect.h * s.h
-      };
+      return relativeRect(float2.rect, stageWorld());
     },
     floatingLayer,
     externalDrop(panel, sourceId, event) {
@@ -5208,6 +5204,7 @@ function createWorkspace(host, initialOptions) {
     setParams,
     navigation: {
       frame: (target) => nav.frame(target),
+      frameArea: (bounds) => nav.frameArea(bounds),
       toggle: (id) => {
         const target = id ?? focusedPanel;
         return target ? nav.toggle(resolvePanel(target)?.id ?? target) : false;

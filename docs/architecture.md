@@ -73,21 +73,22 @@ Turn and reply IDs
 keep incremental text in the same bubble. Pending dictation is capped at 32 chunks
 during capture, plus the final flush. Each decode chunk is at most eight seconds.
 The dictation worker borrows STT on acoustic activity and keeps recording
-through model preparation. A new desktop turn that begins while listening stays
+through model preparation. A new hands-free turn that begins while listening stays
 provisional until STT finds three words in one phrase. The same decoded chunks
 carry the qualifying phrase and its continuation into the draft.
 [Desktop turn confirmation](adr/044-desktop-turn-confirmation.md)
-Desktop dictation decides when to finish using the three latest recognized words
+Hands-free dictation decides when to finish using the three latest recognized words
 and audio time covered by completed decoding. Capture keeps supplying bounded
 chunks while recognition runs, even through sustained noise or a pause. The
 recognizer returns text per chunk, so word positions are estimated from that
-chunk's captured audio. [Desktop turn finish](adr/054-desktop-turn-finish.md)
+chunk's captured audio. [Shared hands-free turns](adr/060-shared-hands-free-turns.md)
 Capture buffers overlap audio until the speaking span
 has enough sustained speech to interrupt, or the reply ends with speech still active.
-Brief desktop capture losses use a bounded silence fill. Larger losses discard
-the current turn and keep the capture stream
-open. The next attempt waits for a full pause and gets a fresh turn ID. Any prior
-delivery retains its original claim and confirmation path.
+Hands-free capture fills brief losses with silence within a rolling budget.
+A larger gap sets a phrase boundary, marks a confirmed draft with `[...]`, and
+starts a fresh finish window on the same turn. The finish clock measures
+received frames. Any prior delivery retains its original claim and
+confirmation path.
 Live replies are limited to 512 KiB at the provider boundary and eight queued
 speech segments of at most 480 characters in the player. Backpressure slows reply
 consumption when playback falls behind. The playback worker owns render-ahead

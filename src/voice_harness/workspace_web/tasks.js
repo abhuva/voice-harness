@@ -1,6 +1,7 @@
 import { button, field, status } from "./operator_forms.js";
 import { renderMarkdown } from "./session_markdown.js";
 import { choiceList, element, localTime, reconcile, setText } from "./view.js";
+import { openFloatingPanel } from "./workspace_desktop.js";
 
 const states = {
   draft: "Draft", untriaged: "Awaiting planning", ready: "Ready", blocked: "Blocked", paused: "Paused",
@@ -342,10 +343,7 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
           }
         }
         if (task.attempt?.session) {
-          const openSession = id => {
-            const session = view.workspace.open("codex", { placement: "side", params: { host: "local", session: id } });
-            if (session) view.workspace.navigation.frame(session.panelId);
-          };
+          const openSession = id => openFloatingPanel(view.workspace, "codex", { params: { host: "local", session: id } });
           button(details, "Open Codex session", () => openSession(task.attempt.id));
           const previous = task.sessions?.filter(id => id !== task.attempt.id) ?? [];
           if (previous.length) {

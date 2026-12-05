@@ -4,6 +4,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from time import sleep
 from types import SimpleNamespace
 from uuid import uuid4
 import asyncio
@@ -53,7 +54,7 @@ class PhoneCaptureTests(unittest.TestCase):
 
                 def capture():
                     return mic.capture(CallInput(finish=0.25), stop, lambda *_: None,
-                                       lambda block, _: blocks.append(block),
+                                       lambda block, _, **__: blocks.append(block),
                                        speech_started=lambda _: None, reply_pending=lambda: False)
 
                 with mic.open():
@@ -68,11 +69,11 @@ class PhoneCaptureTests(unittest.TestCase):
 
     def test_gap_preserves_confirmed_draft_and_requires_a_new_finish_pause(self):
         for first, last, pause, expected in (
-                ("Include both sides", "second half", 25, "Include both sides [...] second half"),
-                ("Include both sides", "", 24, ""),
-                ("Include both sides", "", 25, "Include both sides [...]"),
-                ("Two words", "two more", 25, ""),
-                ("Two words", "Start over now", 25, "Start over now")):
+                ("Include both sides", "second half", 90, "Include both sides [...] second half"),
+                ("Include both sides", "", 59, ""),
+                ("Include both sides", "", 90, "Include both sides [...]"),
+                ("Two words", "two more", 90, ""),
+                ("Two words", "Start over now", 90, "Start over now")):
             with self.subTest(first=first, last=last, pause=pause):
                 audio = PhoneAudio("rtc")
                 mic = audio.microphone(lambda *_: None)
@@ -87,25 +88,32 @@ class PhoneCaptureTests(unittest.TestCase):
 
                 def transcribe(block):
                     levels = set(np.unique(block)) - {0}
-                    self.assertIn(levels, ({4000}, {5000}))
-                    return first if 4000 in levels else last
+                    self.assertIn(levels, (set(), {4000}, {5000}))
+                    return first if 4000 in levels else last if 5000 in levels else ""
 
                 recognizer = SimpleNamespace(transcribe=transcribe)
                 before_gap = [4000] * 30 + [0] * 20
                 after_gap = ([5000] * 30 if last else []) + [0] * pause
-                with mic.open(), ThreadPoolExecutor(1) as pool:
+                receive_frame = audio.read
+
+                def paced_read(token):
+                    sleep(0.001)
+                    return receive_frame(token)
+
+                with mic.open(), patch.object(audio, "read", side_effect=paced_read), ThreadPoolExecutor(1) as pool:
                     for index, level in enumerate(before_gap + after_gap):
                         frame = np.full(FRAME_SAMPLES, level, dtype="<i2").tobytes()
                         audio.feed((frame, index * FRAME_SECONDS, 65 if index == len(before_gap) else 0))
                     capture = pool.submit(capture_turn, mic, lambda *_: nullcontext(recognizer),
-                                          CallInput(finish=0.25), stop, lambda *_: None, draft,
+                                          CallInput(chunk=0.1, finish=0.6), stop, lambda *_: None, draft,
                                           capture_started=lambda: None, speech_started=lambda: None,
-                                          reply_pending=lambda: False, minimum_words=3)
+                                          reply_pending=lambda: False, hands_free=True)
                     try:
-                        if pause < 25:
+                        if pause < 60:
                             self.assertTrue(gap_shown.wait(2))
                             self.assertFalse(capture.done())
-                        audio.feed(None)
+                        if not expected:
+                            audio.feed(None)
                         self.assertEqual(capture.result(2), expected)
                     finally:
                         stop.set()
@@ -166,14 +174,24 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         speaker = SynthesizedSpeech(synth, (self.receiver or phone).playback(preferences, meter))
         provider = SimpleNamespace(send=self.send)
         mic = phone.microphone(meter)
-        recognizer = SimpleNamespace(transcribe=lambda _: self.recognized)
+        def recognize(*_):
+            spoken = False
+
+            def transcribe(samples):
+                nonlocal spoken
+                if spoken or np.max(np.abs(samples.astype(np.int32))) <= 100:
+                    return ""
+                spoken = True
+                return self.recognized
+
+            return nullcontext(SimpleNamespace(transcribe=transcribe))
 
         def call():
             try:
-                run_call(mic, lambda *_: nullcontext(recognizer), speaker, provider, self.state,
+                run_call(mic, recognize, speaker, provider, self.state,
                          CallInput(finish=0.25), stop, phone.say, phone.message, lambda: None,
                          continue_after_failure=True, record_reply=phone.record_reply,
-                         minimum_words=3 if phone.mode == "rtc" else 0,
+                         hands_free=phone.mode == "rtc",
                          issue=lambda label, text: phone.event("issue", label=label, text=text))
             except Exception as exc:
                 self.errors.append(exc)
