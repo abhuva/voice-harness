@@ -21,6 +21,7 @@ from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
 from .workspace_documents import DocumentChanged, DocumentVersion, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
+from .workspace_images import IMAGE_REQUEST_LIMIT, WorkspaceImages
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
@@ -48,6 +49,9 @@ ASSETS = {
     "/supernote.js": ("supernote.js", "text/javascript"),
     "/supernote.css": ("supernote.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
+    "/workspace_desktop.js": ("workspace_desktop.js", "text/javascript"),
+    "/workspace_images.js": ("workspace_images.js", "text/javascript"),
+    "/workspace_minimap.js": ("workspace_minimap.js", "text/javascript"),
     "/workspace_navigation.js": ("workspace_navigation.js", "text/javascript"),
     "/navigation_panels.js": ("navigation_panels.js", "text/javascript"),
     "/workspace_navigation.css": ("workspace_navigation.css", "text/css"),
@@ -123,6 +127,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.token = token_urlsafe(32)
         self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
         self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json")
+        self.images = WorkspaceImages(root / "var" / "monitor-images")
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
@@ -230,12 +235,20 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(400, {"error": "Invalid Supernote page request."})
             except (OSError, sqlite3.Error):
                 return self.json(500, {"error": "Could not read the local Supernote inbox."})
-        if self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
+        image_request = self.path.startswith("/api/workspace-images/")
+        if not image_request and self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
-                             "/api/module-catalog", "/api/tasks"):
+                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+        if image_request:
+            try:
+                return self.json(200, self.server.images.read(self.path.removeprefix("/api/workspace-images/")))
+            except (FileNotFoundError, ValueError):
+                return self.json(404, {"error": "The saved image is unavailable."})
+            except OSError:
+                return self.json(500, {"error": "Could not read the saved image."})
         if self.path == "/api/tasks":
             try:
                 self.server.tasks.prepare()
@@ -247,9 +260,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.navigation.catalog())
             except (OSError, ValueError):
                 return self.json(500, {"error": "Could not load the Modules catalog."})
-        if self.path == "/api/navigation":
+        if self.path in ("/api/navigation", "/api/navigation/dock"):
             try:
-                return self.json(200, self.server.navigation.read())
+                navigation = self.server.navigation
+                return self.json(200, navigation.read_dock() if self.path.endswith("/dock") else navigation.read())
             except VoiceError as exc:
                 return self.json(409, {"error": str(exc)})
             except OSError:
@@ -294,7 +308,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/tasks", "/api/supernote")
+                                      "/api/tasks", "/api/supernote", "/api/workspace-images")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -305,6 +319,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             limit = EDITOR_REQUEST_LIMIT
         elif self.path == "/api/navigation":
             limit = NAVIGATION_LIMIT
+        elif self.path == "/api/workspace-images":
+            limit = IMAGE_REQUEST_LIMIT
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
@@ -321,6 +337,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.preferences.change(data))
             if self.path == "/api/navigation":
                 return self.json(200, self.server.navigation.save(data))
+            if self.path == "/api/workspace-images":
+                return self.json(200, self.server.images.save(data))
             if self.path == "/api/explorer":
                 return self.json(200, self.server.explorer.change(data))
             if self.path == "/api/tasks":

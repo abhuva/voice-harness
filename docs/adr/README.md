@@ -64,3 +64,4 @@ reviewed: 2026-12-02
 | [ADR-055 Route task planning over approved completion workers](055-routed-task-planning.md) | Accepted |
 | [ADR-056 Activate versioned Markdown planning prompts](056-markdown-planning-prompts.md) | Accepted |
 | [ADR-057 Resume the working Monitor layout](057-resume-monitor-layout.md) | Accepted |
+| [ADR-058 Save desktop presentation at the workspace and Monitor boundaries](058-workspace-presentation.md) | Accepted |

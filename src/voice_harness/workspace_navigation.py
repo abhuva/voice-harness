@@ -10,12 +10,14 @@ from uuid import uuid4
 from PyQt6.QtCore import QLockFile
 
 from .contracts import VoiceError
+from .workspace_images import image_id
 
 
 CATALOG = Path(__file__).with_name("workspace_web") / "panel_catalog"
 ID = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,47}")
 MAX_GROUPS = 32
 MAX_SHORTCUTS = 128
+MAX_DOCK_PINS = 16
 NAVIGATION_LIMIT = 128 * 1024
 
 
@@ -89,6 +91,21 @@ def groups_from(groups, *, legacy=False):
     return result
 
 
+def dock_from(pins):
+    if not isinstance(pins, list) or len(pins) > MAX_DOCK_PINS:
+        raise ValueError
+    panels = set()
+    for pin in pins:
+        if (not isinstance(pin, dict) or pin.keys() not in ({"panel"}, {"panel", "icon"})
+                or not valid_id(pin["panel"])
+                or ("icon" in pin and not image_id(pin["icon"], "icon"))):
+            raise ValueError
+        if pin["panel"] in panels:
+            raise VoiceError("Each module can be pinned to the Dock once.")
+        panels.add(pin["panel"])
+    return pins
+
+
 class NavigationChanged(VoiceError):
     pass
 
@@ -129,11 +146,15 @@ class WorkspaceNavigation:
             if len(data) > NAVIGATION_LIMIT:
                 raise ValueError
             saved = json.loads(data)
-            if (not isinstance(saved, dict) or saved.keys() != {"schema", "revision", "groups"}
-                    or type(saved["schema"]) is not int or saved["schema"] not in (1, 2)
-                    or type(saved["revision"]) is not int or saved["revision"] < 1):
+            if not isinstance(saved, dict) or type(schema := saved.get("schema")) is not int or schema not in (1, 2, 3):
                 raise ValueError
-            return {"revision": saved["revision"], "groups": groups_from(saved["groups"], legacy=saved["schema"] == 1)}
+            keys = {"schema", "revision", "groups"} | ({"dock"} if schema == 3 else set())
+            if saved.keys() != keys or type(saved["revision"]) is not int or saved["revision"] < 1:
+                raise ValueError
+            result = {"revision": saved["revision"], "groups": groups_from(saved["groups"], legacy=schema == 1)}
+            if schema == 3:
+                result["dock"] = dock_from(saved["dock"])
+            return result
         except FileNotFoundError:
             if self._default is None:
                 self._default = groups_from(catalog_json("default"), legacy=True)
@@ -145,15 +166,21 @@ class WorkspaceNavigation:
         # Writers replace the complete document atomically.
         return self._read()
 
+    def read_dock(self):
+        return {"dock": self._read().get("dock", [])}
+
     def save(self, request):
-        if (not isinstance(request, dict) or request.keys() != {"revision", "groups"}
+        if (not isinstance(request, dict) or request.keys() not in ({"revision", "groups"}, {"revision", "groups", "dock"})
                 or type(request["revision"]) is not int or request["revision"] < 0):
             raise ValueError
         groups = groups_from(request["groups"])
+        requested_dock = dock_from(request["dock"]) if "dock" in request else None
         available = {panel["id"] for panel in self.catalog() if not (panel.get("fixed") or panel.get("openFrom"))}
         with self._locked():
             current = self._read()
-            if groups == current["groups"]:
+            previous_dock = current.get("dock", [])
+            dock = previous_dock if requested_dock is None else requested_dock
+            if groups == current["groups"] and dock == previous_dock:
                 return current
             if request["revision"] != current["revision"]:
                 raise NavigationChanged("Navigation changed in another Monitor window.")
@@ -162,9 +189,15 @@ class WorkspaceNavigation:
                    for group in groups for entry in group["shortcuts"]):
                 raise VoiceError("Choose shortcuts from the Modules catalog.")
             saved = {"revision": current["revision"] + 1, "groups": groups}
+            existing_pins = {pin["panel"] for pin in previous_dock}
+            if any(pin["panel"] not in available and pin["panel"] not in existing_pins for pin in dock):
+                raise VoiceError("Choose Dock pins from the Modules catalog.")
+            if dock or "dock" in current:
+                saved["dock"] = dock
             temporary = self.path.with_name(f".monitor-navigation-{uuid4().hex}.tmp")
             try:
-                temporary.write_text(json.dumps({"schema": 2, **saved}, ensure_ascii=False), encoding="utf-8")
+                temporary.write_text(json.dumps({"schema": 3 if "dock" in saved else 2, **saved},
+                                                ensure_ascii=False), encoding="utf-8")
                 temporary.replace(self.path)
             finally:
                 temporary.unlink(missing_ok=True)

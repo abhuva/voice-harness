@@ -9,6 +9,33 @@ export function launcherIcon(icon) {
   return node;
 }
 
+export function updateDockIcon(node, pin, fallback, images) {
+  setText(node.firstChild, fallback ?? "");
+  const picture = node.lastChild;
+  const reference = pin.icon ?? "";
+  if ((picture.dataset.reference ?? "") === reference) return;
+  picture.hidden = true;
+  node.firstChild.hidden = false;
+  picture.removeAttribute("src");
+  picture.dataset.reference = reference;
+  if (reference) void images.read(reference).then(url => {
+    if (picture.dataset.reference === reference) picture.src = url;
+  }).catch(() => {
+    if (picture.dataset.reference === reference) delete picture.dataset.reference;
+  });
+}
+
+export function dockIcon() {
+  const icon = element("span", "dock-icon");
+  icon.setAttribute("aria-hidden", "true");
+  const picture = element("img");
+  picture.alt = "";
+  picture.hidden = true;
+  picture.addEventListener("load", () => { picture.hidden = false; icon.firstChild.hidden = true; });
+  icon.append(element("span"), picture);
+  return icon;
+}
+
 export function navigationClient(request) {
   const events = new EventTarget();
   let catalog;
@@ -23,6 +50,7 @@ export function navigationClient(request) {
       return catalog;
     },
     read: () => request("/api/navigation"),
+    readDock: () => request("/api/navigation/dock"),
     async save(draft) {
       const saved = await request("/api/navigation", draft);
       events.dispatchEvent(new CustomEvent("saved", { detail: saved }));
@@ -32,6 +60,40 @@ export function navigationClient(request) {
       events.addEventListener("saved", event => listener(event.detail));
     },
   };
+}
+
+export function bindDock(navigation, types, openPanel, images, feedback) {
+  const dock = document.getElementById("workspace-dock");
+  const nodes = new Map();
+  let generation = 0;
+
+  async function show(ticket, saved) {
+    try {
+      const { dock: pins = [] } = await saved;
+      const catalog = pins.length ? await navigation.catalog() : new Map();
+      if (ticket !== generation) return;
+      const entries = pins.filter(pin => Object.hasOwn(types, pin.panel) && canAddShortcut(catalog.get(pin.panel)));
+      reconcile(dock, entries, nodes, pin => pin.panel, () => {
+        const button = element("button", "dock-shortcut");
+        button.type = "button";
+        button.append(dockIcon());
+        button.addEventListener("click", () => openPanel(button.dataset.panel));
+        return button;
+      }, (button, pin) => {
+        button.dataset.panel = pin.panel;
+        const label = shortcutLabel(pin, catalog.get(pin.panel));
+        button.title = label;
+        button.setAttribute("aria-label", `Open ${label}`);
+        updateDockIcon(button.firstChild, pin, types[pin.panel].icon, images);
+      });
+      dock.hidden = !entries.length;
+    } catch (error) {
+      if (ticket === generation) feedback(error.message || "Could not load Dock shortcuts.", true);
+    }
+  }
+
+  navigation.onSaved(saved => { void show(++generation, saved); });
+  void show(++generation, navigation.readDock());
 }
 
 export function bindSidebar(navigation, types, openPanel) {

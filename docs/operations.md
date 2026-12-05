@@ -45,8 +45,10 @@ control and visible panel.
 ### Sidebar navigation
 
 Click **Open Navigation** in the top bar next to the sidebar toggle. The
-Navigation panel shows the preview of the shared sidebar on the left and the
-module catalog on the right. Search names, descriptions, categories, or tags
+Navigation panel shows the shared Sidebar and Dock on the left and the
+module catalog on the right. The divider starts at 30% from the left in a
+wide panel. Drag it with the mouse or focus it and use the Left and Right
+arrow keys. Monitor remembers its position. Search names, descriptions, categories, or tags
 and use **Category** to narrow the results. For example, searching
 **microphone** finds **dB Meters**. Use **Open** to open or focus a panel.
 The file editor entry opens **File Explorer**, where you can choose a
@@ -64,9 +66,17 @@ shortcut or group name to open its actions. Use **Move up**, **Move down**, or
 label for that shortcut. **Use module name** restores its default label.
 **Delete group** removes the group and all its shortcuts from the draft.
 
-Click **Save navigation** to apply the draft. The open sidebar refreshes once
-after a successful save, and Monitor reads the saved navigation once each time
-you open the sidebar. **Discard changes** restores the last loaded arrangement.
+Use **Pin to Dock** in the catalog to add a larger shortcut to the center of
+the status bar. Each module has one Dock pin. In the **Dock** section of
+Navigation, drag pins to reorder them or use **Move up** and **Move down**.
+Choose **Change icon…** to select a local PNG, JPEG, or WebP image,
+**Use module icon** to restore the default, or **Remove from Dock**.
+Click a Dock icon to open or focus its module.
+
+Click **Save navigation** to apply the Sidebar and Dock draft across
+workspaces. The open sidebar refreshes once after a successful save, and
+Monitor reads the saved sidebar each time you open it. **Discard changes**
+restores the last loaded arrangement.
 A failed save keeps the draft available. If another window saved a newer
 arrangement, **Reload saved navigation** replaces the draft with that version.
 
@@ -976,6 +986,26 @@ in `var/workspace-layout.json`. If another Monitor window changes the active
 workspace, autosave pauses and keeps the local layout visible. Choose a saved
 workspace to continue. [Workspace persistence decision](adr/057-resume-monitor-layout.md)
 
+### Desktop Tile and Minimap
+
+Open **Desktop Tile** from Navigation to give the workspace an open area.
+The tile reveals the workspace background. Hover over the tile or focus
+its tab to reveal its controls. Drag the tab to move the tile and drag the
+docking divider to resize it.
+
+Open the workspace name menu and choose **Choose wallpaper…** to set a local
+PNG, JPEG, or WebP image behind the workspace. The same image stays in place
+as you move or zoom the panels. Choose **Remove wallpaper** to return to the
+theme background. The wallpaper follows the working layout across restarts.
+Use **Save workspace** or **Save workspace as…** to include the wallpaper
+and tile placement in a named layout.
+
+Click **Minimap** in the bottom-right corner to show the current layout and
+its viewport outline. Select a tile to jump to that panel. Select **Fit**
+or click the empty part of the minimap to frame the whole layout. Monitor
+remembers the minimap setting when you restart. Use **Workspace Map** to open
+the collection of named layouts.
+
 ### Workspace Map
 
 Click **Workspace Map** in the bottom status bar to see the entire map.
@@ -1793,6 +1823,15 @@ to check that the edits and focus return. Load the same named workspace to
 recover its saved arrangement. Zoom out to the full workspace, then use
 **Workspace Map**. Zoom in on a tile, return to the workspace, and open the
 map again to check that it fits the entire arrangement.
+
+Desktop fixtures cover image imports with synthetic raster files, wallpaper
+and Dock persistence, the minimap camera, and resizing Navigation with a mouse
+and the keyboard. For visible Windows acceptance, dock **Desktop Tile**, choose
+a test wallpaper, and save the workspace. Zoom into a panel using the minimap
+and use **Fit** to return. Drag the Navigation divider, pin two modules, and
+give one a test icon. Save navigation, switch workspaces, and restart Monitor.
+Check the workspace wallpaper, Dock images and order, minimap visibility,
+and divider position.
 
 For visible Windows acceptance, choose a disposable folder and resize the
 explorer panes. Create `hello.md` with the plus icon in the Files pane and

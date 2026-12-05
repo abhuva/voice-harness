@@ -5,7 +5,10 @@ import { timeline, log } from "./activity.js";
 import { diagnostics } from "./diagnostics.js";
 import { routing, settings } from "./configuration.js";
 import { workspaceControls } from "./workspace_controls.js";
-import { bindSidebar, navigationClient } from "./workspace_navigation.js";
+import { bindDock, bindSidebar, navigationClient } from "./workspace_navigation.js";
+import { desktopTile, workspaceWallpaper } from "./workspace_desktop.js";
+import { workspaceImages } from "./workspace_images.js";
+import { bindMinimap } from "./workspace_minimap.js";
 import { navigationPanel } from "./navigation_panels.js";
 import { workspaceMap } from "./workspace_map.js";
 import { workspaceSwitcher } from "./workspace_switcher.js";
@@ -282,11 +285,13 @@ async function start() {
     jevos, hermesChat, hermesSettings, sessions, dbMeters, profile, soundControl, localModel, cloudModel };
   const editors = fileEditors(request, { windows: () => groups.windows() });
   const navigation = navigationClient(request);
+  const images = workspaceImages(request);
   const launchers = {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
-    navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon),
+    navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon, images, preferences),
+    desktopTile,
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
     fileExplorer: fileExplorer(request, editors.open),
@@ -317,6 +322,15 @@ async function start() {
     }
   }
   workspace ??= createWorkspace(host, options);
+  const wallpaper = workspaceWallpaper(workspace.element, images, () => switcher?.layoutChanged());
+  wallpaper.restore(restored?.monitorWallpaper);
+  function reportPresentation(text, failed) {
+    const feedback = document.getElementById("workspace-save-status");
+    feedback.textContent = text;
+    if (failed) feedback.dataset.kind = "error";
+    else delete feedback.dataset.kind;
+  }
+  const setMinimapMapOpen = bindMinimap(workspace, preferences, reportPresentation);
   let suspended;
   const capture = () => suspended ??
     { ...workspace.getDocument({ includeLiftedTab: true }), monitorGroups: groups.serialize() };
@@ -324,8 +338,11 @@ async function start() {
     const layout = capture();
     const omitEditors = document => Object.values(document.views).some(view => view.type === FILE_EDITOR) ?
       sanitize(document, type => type !== FILE_EDITOR) : document;
-    return { ...omitEditors(layout), monitorGroups: Object.fromEntries(
+    const snapshot = { ...omitEditors(layout), monitorGroups: Object.fromEntries(
       Object.entries(layout.monitorGroups).map(([id, document]) => [id, omitEditors(document)])) };
+    if (wallpaper.reference) snapshot.monitorWallpaper = wallpaper.reference;
+    else delete snapshot.monitorWallpaper;
+    return snapshot;
   }
   function restore(document) {
     groups.restore(document ?? initial, document?.monitorGroups);
@@ -339,13 +356,17 @@ async function start() {
   switcher = workspaceSwitcher(request, saved, {
     captureSaved,
     captureMap: () => map.capture(),
-    restore: layout => restore(savedDocument(layout)),
+    restore(layout) {
+      wallpaper.restore(layout?.monitorWallpaper);
+      restore(savedDocument(layout));
+    },
   });
   const map = workspaceMap({ initial: saved?.map, open: switcher.select,
     scheme: () => themes.scheme,
     onVisible(open) {
       switcher.setMapOpen(open);
       themes.setMapOpen(open);
+      setMinimapMapOpen(open);
     },
   });
   const defaultPreview = [...layoutRects(initial.root).values()].filter(entry => entry.node.kind === "panel")
@@ -386,14 +407,16 @@ async function start() {
   }));
   store.openPanel = workspaceControls(workspace, launchers, groups);
   bindSidebar(navigation, launchers, store.openPanel);
-  const navigationButton = document.getElementById("open-navigation");
-  navigationButton.addEventListener("click", () => {
+  function openInWorkspace(id) {
     if (suspended) {
       if (switcher.busy) return;
       restore(suspended);
     }
-    store.openPanel("navigation");
-  });
+    store.openPanel(id);
+  }
+  bindDock(navigation, launchers, openInWorkspace, images, reportPresentation);
+  const navigationButton = document.getElementById("open-navigation");
+  navigationButton.addEventListener("click", () => openInWorkspace("navigation"));
   navigationButton.disabled = false;
   document.addEventListener("visibilitychange", () => store.refresh());
   store.refresh();

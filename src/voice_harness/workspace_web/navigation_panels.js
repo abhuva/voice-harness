@@ -1,9 +1,11 @@
 import { button, field, status } from "./operator_forms.js";
 import { choiceList, element, localPanel } from "./view.js";
-import { canAddShortcut, launcherIcon, shortcutLabel } from "./workspace_navigation.js";
+import { canAddShortcut, dockIcon, launcherIcon, shortcutLabel, updateDockIcon } from "./workspace_navigation.js";
+import { imageInput } from "./workspace_images.js";
 
 const groupLimit = 32;
 const shortcutLimit = 128;
+const dockLimit = 16;
 const searchText = value => value.toLocaleLowerCase().replace(/[-_]/g, " ");
 
 function report(message, text, error = false) {
@@ -181,17 +183,98 @@ function actionPopover(root) {
   return { show, close, bind };
 }
 
-export function navigationPanel(navigation, openPanel, icon) {
+function bindDivider(panes, divider, preferences, message, signal) {
+  let preferred = preferences.state.navigationSplit ?? 30;
+  let drag;
+
+  function range() {
+    const width = panes.clientWidth;
+    if (!width) return [10, 90];
+    return [Math.max(10, Math.ceil(100 * Math.min(120, .4 * width) / width)),
+      Math.min(90, Math.floor(100 * (width - Math.min(150, .45 * width) - 10) / width))];
+  }
+
+  function clamp(value) {
+    const [min, max] = range();
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function draw() {
+    const [min, max] = range();
+    const value = clamp(preferred);
+    panes.style.setProperty("--navigation-split", `${preferred}%`);
+    divider.setAttribute("aria-valuemin", String(min));
+    divider.setAttribute("aria-valuemax", String(max));
+    divider.setAttribute("aria-valuenow", String(value));
+    divider.setAttribute("aria-valuetext", `${value}% for Sidebar and Dock`);
+  }
+
+  async function save(previous) {
+    if (previous === preferred) return;
+    if (!await preferences.change({ navigationSplit: preferred }) && !signal.aborted)
+      report(message, preferences.error || "Could not save the Navigation divider.", true);
+    else report(message, "");
+  }
+
+  divider.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || drag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    divider.focus({ preventScroll: true });
+    divider.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, start: event.clientX, width: panes.getBoundingClientRect().width,
+      visible: clamp(preferred), previous: preferred };
+    divider.dataset.dragging = "";
+  });
+  divider.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId || !drag.width || event.clientX === drag.start && preferred === drag.previous) return;
+    preferred = clamp(Math.round(drag.visible + 100 * (event.clientX - drag.start) / drag.width));
+    draw();
+  });
+  divider.addEventListener("pointercancel", event => {
+    if (drag?.id !== event.pointerId) return;
+    preferred = drag.previous;
+    draw();
+  });
+  divider.addEventListener("lostpointercapture", event => {
+    if (drag?.id !== event.pointerId) return;
+    const { previous } = drag;
+    drag = undefined;
+    delete divider.dataset.dragging;
+    void save(previous);
+  });
+  divider.addEventListener("keydown", event => {
+    const [min, max] = range();
+    const current = clamp(preferred);
+    const next = { ArrowLeft: current - 3, ArrowRight: current + 3, Home: min, End: max }[event.key];
+    if (next === undefined || drag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (clamp(next) === current) return;
+    const previous = preferred;
+    preferred = clamp(next);
+    draw();
+    void save(previous);
+  });
+  const observer = new ResizeObserver(draw);
+  observer.observe(panes);
+  signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  draw();
+}
+
+export function navigationPanel(navigation, openPanel, icon, images, preferences) {
   const events = new EventTarget();
   const collapsed = new Set();
-  let base, draft, catalog, pending;
+  let base, draft, draftDock, catalog, pending;
   let notice = "", error = "", reload = false;
   const changed = () => events.dispatchEvent(new Event("change"));
-  const dirty = () => draft && JSON.stringify(draft) !== JSON.stringify(base.groups);
+  const dirty = () => draft && (JSON.stringify(draft) !== JSON.stringify(base.groups) ||
+    JSON.stringify(draftDock) !== JSON.stringify(base.dock ?? []));
 
   function setDraft(saved) {
     base = saved;
     draft = structuredClone(saved.groups);
+    draftDock = structuredClone(saved.dock ?? []);
   }
 
   async function load() {
@@ -218,7 +301,7 @@ export function navigationPanel(navigation, openPanel, icon) {
     pending = "Saving navigation…";
     changed();
     try {
-      setDraft(await navigation.save({ revision: base.revision, groups: draft }));
+      setDraft(await navigation.save({ revision: base.revision, groups: draft, dock: draftDock }));
       notice = "Navigation saved.";
       error = "";
     } catch (failure) {
@@ -242,9 +325,17 @@ export function navigationPanel(navigation, openPanel, icon) {
     });
     const retry = button(toolbar, "Reload saved navigation", load);
     const message = status(root);
+    const splitStatus = status(root);
     const panes = element("fieldset", "navigation-panes");
-    panes.setAttribute("aria-label", "Edit sidebar navigation");
+    panes.setAttribute("aria-label", "Edit navigation");
     const preview = element("section", "navigation-preview");
+    preview.id = "navigation-preview";
+    const divider = element("div", "navigation-divider");
+    divider.tabIndex = 0;
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-label", "Resize Sidebar and Dock");
+    divider.setAttribute("aria-controls", preview.id);
     const heading = element("div", "navigation-preview-heading");
     heading.append(element("h3", "", "Sidebar"));
     preview.append(heading);
@@ -257,18 +348,48 @@ export function navigationPanel(navigation, openPanel, icon) {
         edited(`Created ${name}.`, groupFocus(id));
       }));
     const groupList = element("div", "navigation-edit-groups");
-    preview.append(groupList);
+    const dock = element("section", "navigation-dock");
+    const dockList = element("ul", "action-list navigation-shortcuts");
+    dockList.setAttribute("aria-label", "Dock pins");
+    dock.append(element("h3", "", "Dock"), dockList);
+    const pickerInput = imageInput();
+    preview.append(groupList, dock, pickerInput);
     const picker = element("section", "navigation-catalog");
     picker.append(element("h3", "", "Modules"));
-    panes.append(preview, picker);
+    panes.append(preview, divider, picker);
     root.append(panes);
+    bindDivider(panes, divider, preferences, splitStatus, signal);
     const actions = actionPopover(root);
     const dnd = dragAndDrop();
     const groupFocus = id => `group:${id}`;
     const entryFocus = id => `shortcut:${id}`;
+    const pinFocus = id => `dock:${id}`;
     const count = () => draft?.reduce((total, group) => total + group.shortcuts.length, 0) ?? 0;
     const canAdd = () => !pending && Boolean(draft?.length) && count() < shortcutLimit;
     const nameOf = entry => shortcutLabel(entry, catalog.get(entry.panel));
+    const canPin = id => !pending && draftDock && draftDock.length < dockLimit && !draftDock.some(pin => pin.panel === id);
+    let choosingIcon;
+
+    pickerInput.addEventListener("change", async () => {
+      const [file] = pickerInput.files;
+      pickerInput.value = "";
+      const pin = choosingIcon;
+      choosingIcon = undefined;
+      if (!file || pending || !draftDock.includes(pin)) return;
+      pending = "Importing Dock icon…";
+      changed();
+      try {
+        pin.icon = await images.import(file, "icon");
+        notice = `Icon updated for ${nameOf(pin)}.`;
+        error = "";
+      } catch (failure) {
+        error = failure.message || "Could not import the Dock icon.";
+      } finally {
+        pending = "";
+        changed();
+        focusEntry(pinFocus(pin.panel));
+      }
+    });
 
     moduleBrowser(picker, signal, navigation, (row, panel, modules) => {
       if (panel.fixed) {
@@ -288,15 +409,33 @@ export function navigationPanel(navigation, openPanel, icon) {
         actions.bind(add, `Add ${panel.title} to group`, menu =>
           groupForm(menu, "Add shortcut", draft, group => place({ kind: "module", panel: panel.id }, group)));
         dnd.source(row, { kind: "module", panel: panel.id }, canAdd);
+        const pin = button(controls, "Pin to Dock", () => {
+          if (!canPin(panel.id)) return;
+          draftDock.push({ panel: panel.id });
+          edited(`${nameOf(draftDock.at(-1))} pinned to the Dock draft.`, pinFocus(panel.id));
+        });
+        pin.classList.add("pin-to-dock");
+        pin.dataset.panel = panel.id;
+        pin.setAttribute("aria-label", `Pin ${panel.title} to Dock`);
+        updatePinButton(pin);
       }
       row.append(controls);
     });
+
+    function updatePinButton(button) {
+      button.disabled = !canPin(button.dataset.panel);
+      button.textContent = draftDock?.some(pin => pin.panel === button.dataset.panel) ? "Pinned" : "Pin to Dock";
+    }
+
+    function focusEntry(focus) {
+      if (focus) preview.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+    }
 
     function edited(text = "", focus) {
       notice = text;
       if (!reload) error = "";
       changed();
-      if (focus) groupList.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+      focusEntry(focus);
     }
 
     function duplicateGroupName(name, ownId) {
@@ -363,6 +502,46 @@ export function navigationPanel(navigation, openPanel, icon) {
     function orderButtons(menu, items, index, focus) {
       button(menu, "Move up", () => reorder(items, index, index - 1, focus)).disabled = index === 0;
       button(menu, "Move down", () => reorder(items, index, index + 1, focus)).disabled = index === items.length - 1;
+    }
+
+    function renderPin(pin, index) {
+      const name = nameOf(pin);
+      const focus = pinFocus(pin.panel);
+      const row = element("li");
+      const trigger = button(row, name);
+      trigger.classList.add("launcher", "navigation-item");
+      trigger.dataset.focus = focus;
+      trigger.title = `Actions for ${name}`;
+      const image = dockIcon();
+      updateDockIcon(image, pin, icon(pin.panel), images);
+      trigger.prepend(image);
+      if (!canAddShortcut(catalog.get(pin.panel))) trigger.append(element("span", "muted", " (unavailable)"));
+      dnd.source(trigger, { kind: "dock", pin }, () => !pending);
+      dnd.target(row, source => !pending && source.kind === "dock", () => "between", (source, position) => {
+        if (source.pin === pin) return;
+        const from = draftDock.indexOf(source.pin);
+        const to = index + Number(position === "after") - Number(from < index);
+        reorder(draftDock, from, to, pinFocus(source.pin.panel));
+      });
+      actions.bind(trigger, `Actions for ${name}`, menu => {
+        button(menu, "Change icon…", () => {
+          choosingIcon = pin;
+          actions.close();
+          pickerInput.click();
+        });
+        if (pin.icon) button(menu, "Use module icon", () => {
+          delete pin.icon;
+          edited(`Default icon restored for ${name}.`, focus);
+        });
+        orderButtons(menu, draftDock, index, focus);
+        button(menu, "Remove from Dock", () => {
+          draftDock.splice(index, 1);
+          const next = draftDock[index] ?? draftDock[index - 1];
+          edited(`${name} removed from the Dock draft.`, next && pinFocus(next.panel));
+          if (!next) picker.querySelector(`.pin-to-dock[data-panel="${CSS.escape(pin.panel)}"]`)?.focus();
+        });
+      });
+      return row;
     }
 
     function renderShortcut(group, entry, index) {
@@ -470,22 +649,26 @@ export function navigationPanel(navigation, openPanel, icon) {
       actions.close();
       dnd.clear();
       panes.disabled = Boolean(pending);
-      preview.hidden = !draft;
+      divider.hidden = preview.hidden = !draft;
       apply.disabled = !dirty() || Boolean(pending) || reload;
       discard.disabled = !dirty() || Boolean(pending) || reload;
       retry.hidden = !reload;
       retry.disabled = Boolean(pending);
       report(message, pending || error || [notice, dirty() && "Unsaved changes.",
         draft?.length >= groupLimit && `Group limit reached (${groupLimit}).`,
-        count() >= shortcutLimit && `Shortcut limit reached (${shortcutLimit}).`].filter(Boolean).join(" "),
+        count() >= shortcutLimit && `Shortcut limit reached (${shortcutLimit}).`,
+        draftDock?.length >= dockLimit && `Dock limit reached (${dockLimit}).`].filter(Boolean).join(" "),
       Boolean(error && !pending));
       if (!draft || pending) return;
       const focus = document.activeElement?.dataset.focus;
       create.disabled = draft.length >= groupLimit;
       for (const add of picker.querySelectorAll(".add-shortcut")) add.disabled = !canAdd();
+      for (const pin of picker.querySelectorAll(".pin-to-dock")) updatePinButton(pin);
       groupList.replaceChildren(...draft.map(renderGroup));
       if (!draft.length) groupList.append(element("p", "muted", "Create a group to add shortcuts."));
-      if (focus) groupList.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+      dockList.replaceChildren(...draftDock.map(renderPin));
+      if (!draftDock.length) dockList.append(element("li", "muted", "No pinned modules"));
+      focusEntry(focus);
     }
 
     events.addEventListener("change", render, { signal });

@@ -33,11 +33,14 @@ class WorkspacePage(QWebEnginePage):
             self.origin.scheme(), self.origin.host(), self.origin.port(), "")
 
     def chooseFiles(self, mode, old_files, mime_types):
-        if mode == self.FileSelectionMode.FileSelectOpenMultiple and mime_types and all(
-                mime in ("image/png", "image/jpeg", "image/webp") for mime in mime_types):
-            paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Attach images to Codex", "",
-                                                    "Images (*.png *.jpg *.jpeg *.webp)")
-            return paths
+        if mime_types and all(mime in ("image/png", "image/jpeg", "image/webp") for mime in mime_types):
+            image_filter = "Images (*.png *.jpg *.jpeg *.webp)"
+            if mode == self.FileSelectionMode.FileSelectOpenMultiple:
+                paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Attach images to Codex", "", image_filter)
+                return paths
+            if mode == self.FileSelectionMode.FileSelectOpen:
+                path, _ = QFileDialog.getOpenFileName(self.parent(), "Choose a workspace image", "", image_filter)
+                return [path] if path else []
         if mode == self.FileSelectionMode.FileSelectUploadFolder:
             path = QFileDialog.getExistingDirectory(self.parent(), "Choose the Jevos installation")
             self.publish_selection("jevos-folder", {"path": path})
