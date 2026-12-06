@@ -86,6 +86,12 @@ class CodexRpcError(VoiceError):
         self.code = error.get("code")
 
 
+def reject_unsolicited(rpc, message):
+    if "id" in message:
+        rpc.write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported client request."}},
+                  wait=False)
+
+
 class CodexRpc:
     def __init__(self, command, cwd, event, disconnected):
         self.event, self.disconnected = event, disconnected

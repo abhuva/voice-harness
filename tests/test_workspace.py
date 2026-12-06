@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import shutil
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
@@ -18,6 +19,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from voice_harness.contracts import VoiceError
 from voice_harness.code_graph import git
+from voice_harness.codex_service import CodexServer
 from voice_harness.monitor_ipc import MonitorServer
 from voice_harness.supernote_device import DeviceEntry
 from voice_harness.supernote_render import RenderedPage
@@ -120,6 +122,59 @@ class WorkspaceTests(unittest.TestCase):
         path = self.root / name
         self.assertTrue(image.save(str(path)))
         return path
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_agent_skills_panel_opens_a_definition_in_the_right_pane(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        for name in ("fixture-skill", "disabled-skill"):
+            directory = self.root / ".agents" / "skills" / name
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Fixture skill.\nlicense: MIT\n---\n\nUse the **fixture**. <img src=x>\n",
+                encoding="utf-8")
+        fixture = Path(__file__).with_name("fixtures") / "codex_app_server.py"
+        codex = self.enterContext(CodexServer(("127.0.0.1", 0), self.root, [sys.executable, str(fixture.resolve())]))
+        Thread(target=codex.serve_forever, kwargs={"poll_interval": .025}, daemon=True).start()
+        self.addCleanup(codex.shutdown)
+        self.enterContext(patch("voice_harness.codex_bridge.PORT", codex.server_port))
+        self.enterContext(patch.object(self.server.codex.startup, "ensure", return_value={"ready": True}))
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        launcher = "[...document.querySelectorAll('#workspace-sidebar .launcher')]" \
+                   ".find(button => button.lastChild.textContent === 'Agent Skills')"
+        wait_for(f"Boolean({launcher})")
+        javascript(f"{launcher}.click()")
+        wait_for("document.querySelectorAll('.agent-skills-list button').length === 2")
+        javascript("""const search = document.querySelector('.agent-skills input');
+            search.value = 'disabled';
+            search.dispatchEvent(new Event('input'));
+            document.querySelector('.agent-skills-list button').click();""")
+        wait_for("document.querySelector('.agent-skills-detail h3')?.textContent === 'Fixture skill display name'")
+        self.assertTrue(javascript("""(() => {
+            const list = document.querySelector('.agent-skills-list');
+            const detail = document.querySelector('.agent-skills-detail');
+            return list.children.length === 1 && list.querySelector('[aria-pressed=true]') !== null
+              && list.getBoundingClientRect().right <= detail.getBoundingClientRect().left
+              && detail.querySelector('pre').textContent.includes('license: MIT')
+              && detail.querySelector('.message-markdown strong').textContent === 'fixture'
+              && detail.querySelector('.message-markdown').textContent.includes('<img src=x>')
+              && !detail.querySelector('img');
+        })()"""))
 
     @unittest.skipUnless(shutil.which("git"), "Git is required for the code graph fixture.")
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")

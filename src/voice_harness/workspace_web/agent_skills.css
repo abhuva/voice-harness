@@ -1,0 +1,66 @@
+.agent-skills {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: .45rem;
+}
+
+.agent-skills-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .5rem;
+}
+
+.agent-skills-toolbar .field, .agent-skills-browser .field { margin: 0; min-width: 0; }
+.agent-skills-toolbar select { max-width: 16rem; }
+.agent-skills p:empty { display: none; }
+.agent-skills-location, .agent-skills-errors { overflow-wrap: anywhere; }
+.agent-skills-errors { max-height: 7rem; overflow: auto; }
+
+.agent-skills-split {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr);
+  gap: .65rem;
+  flex: 1;
+  min-height: 12rem;
+}
+
+.agent-skills-browser, .agent-skills-detail {
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--page);
+  padding: .6rem;
+}
+
+.agent-skills-browser { display: flex; flex-direction: column; gap: .4rem; }
+.agent-skills-browser input { width: 100%; }
+.agent-skills-list { margin: 0; padding: 0; list-style: none; overflow: auto; }
+.agent-skills-list li + li { margin-top: .2rem; }
+.agent-skills-list button {
+  width: 100%;
+  min-width: 0;
+  padding: .4rem .5rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.agent-skills-list button[aria-pressed="true"] { border-color: var(--mint); background: var(--raised); }
+.agent-skill-source { display: block; color: var(--muted); font-size: .82em; }
+
+.agent-skills-detail { overflow: auto; overflow-wrap: anywhere; }
+.agent-skills-detail h3 { margin: 0 0 .4rem; }
+.agent-skills-detail h4, .agent-skills-detail details { margin: .65rem 0 .2rem; }
+.agent-skills-detail summary { cursor: pointer; }
+.agent-skills-detail pre { margin: .35rem 0; padding: .35rem; background: var(--raised); overflow: auto; }
+.agent-skill-properties {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: .25rem .55rem;
+  margin: .6rem 0;
+  padding: .5rem 0;
+  border-block: 1px solid var(--line);
+}
+.agent-skill-properties dt { color: var(--muted); }
+.agent-skill-properties dd { margin: 0; }

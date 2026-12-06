@@ -27,6 +27,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Save workspaces, navigate the map, and customize themes](operations.md#named-workspaces).
 - [Connect and monitor Hermes chat](operations.md#hermes-chat).
 - [Run Codex sessions on this machine or Office PC](operations.md#codex-sessions).
+- [Browse discovered Agent Skills](operations.md#agent-skills).
 - [Choose a TTS model or clone a voice](operations.md#tts-and-voice-cloning) using local recordings.
 - [Adjust voice interruption](operations.md#during-a-call) or recover an uncertain delivery.
 - [Monitor nodes, resources, and live work](operations.md#monitor) or [configure Jevos](operations.md#jevos).

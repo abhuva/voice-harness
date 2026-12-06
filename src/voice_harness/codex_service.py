@@ -186,6 +186,10 @@ class CodexHandler(BaseHTTPRequestHandler):
             sessions = self.server.sessions
             if self.path == "/v1/manager" or self.path.startswith("/v1/manager/"):
                 return self.manage(sessions.management, scope)
+            if self.path == "/v1/skills":
+                result = (sessions.skills.targets(scope) if self.command == "GET"
+                          else sessions.skills.read(scope, self.read_body()))
+                return self.json(200, result)
             if self.command == "GET":
                 if self.path == "/v1/catalog":
                     return self.json(200, sessions.catalog(scope))

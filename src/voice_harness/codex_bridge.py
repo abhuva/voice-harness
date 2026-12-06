@@ -12,6 +12,7 @@ from .codex_service import (
     FRAME_LIMIT, KEY, LOCAL_PROOF, MANAGER_ROUTE, NONCE, PORT, SESSION_ROUTE, local_proof, read_key,
 )
 from .codex_sessions import CATALOG_RPC_SECONDS, IDENT
+from .codex_skills import SKILLS_SECONDS
 from .codex_startup import CodexStartup
 from .codex_worktrees import WORKTREE_SECONDS
 from .contracts import VoiceError
@@ -136,6 +137,7 @@ class CodexBridge:
         watch = bool(route and route[2] == "events")
         allowed = (endpoint in ("/v1/catalog", "/v1/sessions", "/v1/usage") or watch) if handler.command == "GET" else (
             endpoint == "/v1/sessions" or route and route[2] not in ("events", "location", "task-result"))
+        allowed = allowed or (endpoint == "/v1/skills" and handler.command in ("GET", "PUT"))
         if ident == "local":
             allowed = allowed or (handler.command == "GET" and (
                 endpoint == "/v1/manager" or management and management[2] == "worktree")) or (
@@ -146,6 +148,8 @@ class CodexBridge:
         streaming = False
         timeout = CATALOG_RPC_SECONDS + 12 if endpoint == "/v1/catalog" or route and route[2] in (
             "send", "send-media") else 16
+        if endpoint == "/v1/skills" and handler.command == "PUT":
+            timeout = SKILLS_SECONDS + 12
         if endpoint == "/v1/sessions" and handler.command == "PUT" and (
                 data.get("worktree") is True or data.keys() == {"id"}):
             timeout = CATALOG_RPC_SECONDS + WORKTREE_SECONDS + 24

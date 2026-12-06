@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from .codex_activity import DELTAS, MAX_TEXT, MAX_TURNS, bounded, put_item, turn_snapshot, turn_view, update_delta, update_item
 from .codex_media import MAX_IMAGE_BYTES, MAX_IMAGES, image_inputs
-from .codex_rpc import CodexRpc, NO_WINDOW
+from .codex_rpc import CodexRpc, NO_WINDOW, reject_unsolicited
+from .codex_skills import CodexSkills
 from . import codex_worktrees
 from .codex_management import CodexManagement
 from .contracts import VoiceError
@@ -66,6 +67,7 @@ class CodexSessions:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 self.sessions[path.stem] = CodexSession(self, path.stem, record)
         self.management = CodexManagement(self)
+        self.skills = CodexSkills(self)
 
     def root_for(self, scope, value):
         raw = self.roots.get(value) if scope == "remote" else value
@@ -241,12 +243,6 @@ class CodexSessions:
             sessions = list(self.sessions.values())
         for session in sessions:
             session.close()
-
-
-def reject_unsolicited(rpc, message):
-    if "id" in message:
-        rpc.write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported client request."}},
-                  wait=False)
 
 
 class CodexSession:

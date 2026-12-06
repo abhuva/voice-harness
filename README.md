@@ -33,8 +33,9 @@ synthesis, JevOS scoring, and local text completion.
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)
 - **Agent sessions.** **Codex → New Codex panel** creates a session on this
   machine or a configured Office PC. Use **Codex → Session Manager** to reopen
-  sessions and review local worktree cleanup. **Hermes → Hermes Chat** connects to a configured
-  Hermes gateway. [Codex sessions](docs/operations.md#codex-sessions) · [Hermes chat](docs/operations.md#hermes-chat)
+  sessions and review local worktree cleanup. **Codex → Agent Skills** shows
+  discovered skills and their instructions. **Hermes → Hermes Chat** connects
+  to a configured Hermes gateway. [Codex sessions](docs/operations.md#codex-sessions) · [Hermes chat](docs/operations.md#hermes-chat)
 - **Planning.** Write ideas and requests in **Planning → Inbox**. Open **Tasks**
   to manage priorities, dependencies, and results. Use **Task Settings** to choose
   a planning model and prompt, and enable background work for a scoped project.

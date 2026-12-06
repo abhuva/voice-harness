@@ -1,27 +1,10 @@
 import { button, status } from "./operator_forms.js";
-import { headingSlug, renderMarkdown } from "./session_markdown.js";
+import { headingSlug, renderMarkdown, splitFrontmatter } from "./session_markdown.js";
 import { element, setHidden, setText } from "./view.js";
 import { openFloatingPanel } from "./workspace_desktop.js";
 
 export const FILE_EDITOR = "fileEditor";
 const AUTOSAVE_DELAY = 450;
-
-function splitFrontmatter(text) {
-  const opening = /^---[ \t]*\n/.exec(text);
-  if (!opening) return { body: text, frontmatter: null };
-  const contents = text.slice(opening[0].length);
-  const closing = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(contents);
-  if (!closing) return { body: text, frontmatter: null };
-  const frontmatter = contents.slice(0, closing.index).replace(/\n$/, "");
-  const firstProperty = frontmatter.split("\n").map(line => line.trim())
-    .find(line => line && !line.startsWith("#"));
-  if (frontmatter.trim() && !/^(?:[^:]+:(?:[ \t]|$)|\{)/.test(firstProperty ?? ""))
-    return { body: text, frontmatter: null };
-  return {
-    body: contents.slice(closing.index + closing[0].length),
-    frontmatter,
-  };
-}
 
 function iconToggle(toolbar, label, icon, change) {
   const control = button(toolbar, "", change);
