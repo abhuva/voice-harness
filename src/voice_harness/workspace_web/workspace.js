@@ -18,6 +18,7 @@ import { workspaceThemes } from "./workspace_themes.js";
 import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
 import { codexManager } from "./codex_manager.js";
+import { agentSkills } from "./agent_skills.js";
 import { fileExplorer } from "./file_explorer.js";
 import { codeGraphPanel } from "./code_graph.js";
 import { supernotePanel } from "./supernote.js";
@@ -298,6 +299,7 @@ async function start() {
     navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon, images, preferences),
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
+    agentSkills: agentSkills(request),
     fileExplorer: fileExplorer(request, editors.open, async (entry, signal) => {
       const { path } = await request("/api/code-graph", { action: "explorer", entry }, false, signal);
       if (!signal.aborted) {

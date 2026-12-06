@@ -80,6 +80,15 @@ The usage route reads the signed-in account's Codex rate-limit windows on the
 execution host and shares a short-lived cache across that host's panels.
 The response carries window lengths, remaining percentages, and reset times.
 
+Agent Skills uses `GET /v1/skills` for available checkout targets and
+`PUT /v1/skills` for discovery or a selected definition. The service runs
+App Server's `skills/list` for the target working directory without opening
+a Codex thread. List results carry skill metadata. A detail request resolves
+the skill ID from current discovery and reads that skill's `SKILL.md`. The
+remote listener serves repository skills confined to a configured checkout or
+an authorized session worktree. The pane presents the document as read-only
+Markdown and displays its YAML frontmatter as text.
+
 ## Persistence and lifecycle
 
 A panel holds a reference to its service and session. Saving a Monitor
@@ -139,6 +148,11 @@ The cleanup fixture covers active and dirty checkout rejection, branch
 integration, interrupted removal, read-only history, and conversation deletion.
 For visible Windows acceptance, use a disposable task to preview removal,
 confirm it, and verify that the folder disappears and the history still opens.
+The skills fixture checks checkout-scoped discovery, deferred definition
+reads, and remote scope limits. The native workspace fixture checks the
+two-column pane. For visible Windows acceptance, open **Agent Skills**,
+inspect a skill's instructions and metadata, then select a disposable worktree
+and refresh its catalog.
 For live Tailnet acceptance, use the Office PC setup and read-only prompt
 procedure. Check that the selected host's allowance matches its signed-in
 Codex account. [Office PC setup and acceptance](operations.md#run-codex-on-office-pc)

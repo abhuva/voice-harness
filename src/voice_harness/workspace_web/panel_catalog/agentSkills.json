@@ -1,0 +1,7 @@
+{
+  "id": "agentSkills",
+  "title": "Agent Skills",
+  "category": "Codex",
+  "summary": "Browse the skills Codex discovers for a checkout and inspect their metadata and instructions.",
+  "tags": ["skills", "coding", "repository", "worktrees"]
+}

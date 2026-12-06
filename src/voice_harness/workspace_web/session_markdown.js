@@ -248,6 +248,23 @@ function readTable(lines, index, { titles, rules }, links) {
   return [wrapper, next];
 }
 
+export function splitFrontmatter(text) {
+  const opening = /^---[ \t]*\n/.exec(text);
+  if (!opening) return { body: text, frontmatter: null };
+  const contents = text.slice(opening[0].length);
+  const closing = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(contents);
+  if (!closing) return { body: text, frontmatter: null };
+  const frontmatter = contents.slice(0, closing.index).replace(/\n$/, "");
+  const firstProperty = frontmatter.split("\n").map(line => line.trim())
+    .find(line => line && !line.startsWith("#"));
+  if (frontmatter.trim() && !/^(?:[^:]+:(?:[ \t]|$)|\{)/.test(firstProperty ?? ""))
+    return { body: text, frontmatter: null };
+  return {
+    body: contents.slice(closing.index + closing[0].length),
+    frontmatter,
+  };
+}
+
 export function renderMarkdown(target, body, { tables = false, links = false } = {}) {
   const text = body ?? "";
   const previous = rendered.get(target);

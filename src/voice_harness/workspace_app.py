@@ -40,6 +40,8 @@ ASSETS = {
     "/codex_panel.js": ("codex_panel.js", "text/javascript"),
     "/codex.css": ("codex.css", "text/css"),
     "/codex_manager.js": ("codex_manager.js", "text/javascript"),
+    "/agent_skills.js": ("agent_skills.js", "text/javascript"),
+    "/agent_skills.css": ("agent_skills.css", "text/css"),
     "/file_explorer.js": ("file_explorer.js", "text/javascript"),
     "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/code_graph.js": ("code_graph.js", "text/javascript"),

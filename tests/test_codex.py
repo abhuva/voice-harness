@@ -241,6 +241,92 @@ class CodexTests(unittest.TestCase):
         return {"id": uuid4().hex, "root": root or str(self.project), "worktree": True,
                 "model": "fixture", "effort": "low", "access": "restricted"}
 
+    def skill_fixture(self, directory, name):
+        skill = directory / name / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        text = (f"---\nname: {name}\ndescription: Fixture skill for browsing.\nlicense: MIT\n---\n\n"
+                "## Fixture instructions\n\nUse the **fixture**. <img src=x>\n")
+        skill.write_text(text, encoding="utf-8")
+        return text
+
+    def test_agent_skills_scope_discovery_and_load_only_the_selected_definition(self):
+        self.init_project_git()
+        endpoint = "/api/codex/local/skills"
+        _, local_id = self.create("/api/codex/local/sessions")
+        worktree = self.isolated_settings()
+        status, response = self.request("PUT", "/api/codex/local/sessions", worktree)
+        self.assertEqual(status, 200, response)
+        committed_checkout = f"session:{worktree['id']}"
+        local_checkout = f"session:{local_id}"
+        code, targets = self.request("GET", endpoint)
+        self.assertEqual(code, 200)
+        self.assertIn(committed_checkout, [target["id"] for target in targets["sessions"] if target["worktree"]])
+
+        text = self.skill_fixture(self.project / ".agents" / "skills", "disabled-skill")
+        self.skill_fixture(self.history / "skills", "personal-skill")
+        code, catalog = self.request("PUT", endpoint, {"target": local_checkout})
+        self.assertEqual(code, 200, catalog)
+        self.assertEqual(Path(catalog["root"]), self.project.resolve())
+        skills = {skill["name"]: skill for skill in catalog["skills"]}
+        self.assertEqual(set(skills), {"disabled-skill", "personal-skill"})
+        self.assertFalse(skills["disabled-skill"]["enabled"])
+        self.assertNotIn("text", skills["disabled-skill"])
+        selection = {"target": local_checkout, "skill": skills["disabled-skill"]["id"]}
+        code, result = self.request("PUT", endpoint, selection)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["skill"]["text"], text)
+        self.assertEqual(result["skill"]["dependencies"]["tools"][0]["value"], "fixture")
+        self.assertEqual(self.request("PUT", endpoint, {**selection, "skill": str(self.project)})[0], 400)
+        self.assertEqual(self.request("PUT", endpoint, {**selection, "target": committed_checkout})[0], 409)
+        code, result = self.request("PUT", endpoint, {"target": committed_checkout})
+        self.assertEqual(code, 200, result)
+        self.assertEqual([skill["name"] for skill in result["skills"]], ["personal-skill"])
+        self.assertEqual(self.request("GET", endpoint, key="x" * 43)[0], 403)
+
+        remote = self.service.remote
+        key = remote.key
+        self.assertEqual(self.request("PUT", "/v1/skills", {"target": local_checkout}, key, remote)[0], 409)
+        self.assertEqual(self.request("PUT", "/v1/skills", {"target": "default"}, key, remote)[0], 409)
+        remote_project = {"target": "project:Project"}
+        code, listing = self.request("PUT", "/v1/skills", remote_project, key, remote)
+        self.assertEqual(code, 200, listing)
+        self.assertEqual([skill["name"] for skill in listing["skills"]], ["disabled-skill"])
+        self.assertEqual(self.request("PUT", "/v1/skills", {**remote_project, "skill": skills["personal-skill"]["id"]},
+                                      key, remote)[0], 409)
+        code, result = self.request("PUT", "/v1/skills", {**remote_project, "skill": skills["disabled-skill"]["id"]},
+                                    key, remote)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["skill"]["text"], text)
+        self.assertEqual(list(self.history.glob("*.json")), [])
+
+    def test_remote_skill_definition_refuses_link_outside_the_checkout(self):
+        skills = self.project / ".agents" / "skills"
+        self.skill_fixture(skills, "project-skill")
+        outside = self.root / "outside" / "SKILL.md"
+        outside.parent.mkdir()
+        outside.write_text("Outside checkout fixture.\n", encoding="utf-8")
+        remote = self.service.remote
+        endpoint = "/v1/skills"
+        target = {"target": "project:Project"}
+        code, result = self.request("PUT", endpoint, target, remote.key, remote)
+        self.assertEqual(code, 200, result)
+        self.assertEqual([skill["name"] for skill in result["skills"]], ["project-skill"])
+        selection = {**target, "skill": result["skills"][0]["id"]}
+
+        definition = skills / "project-skill" / "SKILL.md"
+        definition.unlink()
+        try:
+            definition.symlink_to(outside)
+        except OSError as exc:
+            if sys.platform == "win32" and exc.winerror == 1314:
+                self.skipTest("Creating a file symlink requires Windows Developer Mode or elevated privileges")
+            raise
+
+        code, result = self.request("PUT", endpoint, target, remote.key, remote)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["skills"], [])
+        self.assertEqual(self.request("PUT", endpoint, selection, remote.key, remote)[0], 409)
+
     def restart(self):
         self.service.remote.shutdown()
         self.service.shutdown()

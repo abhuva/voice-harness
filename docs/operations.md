@@ -91,7 +91,7 @@ catalog and can be added to your sidebar from there.
 | Chat | Kindroid Hannah, dB Meters, Profile, Sound Control, Local Model, Cloud Model |
 | Voice | SST, TTS, Voice cloning |
 | Hermes | Hermes Chat, Hermes Settings |
-| Codex | New Codex panel, Session Manager |
+| Codex | New Codex panel, Session Manager, Agent Skills |
 | Planning | Inbox, Tasks, Task Settings |
 | Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote |
 | UI | Color Themes |
@@ -381,6 +381,26 @@ stopped during a turn, reopen the saved session and check its outcome before
 sending again. The service records interrupted submissions and never replays
 a prompt automatically. Keep the service's session references and keys in
 the ignored `var` directory private. [Codex runtime](codex-runtime.md)
+
+### Agent Skills
+
+Open **Codex → Agent Skills** in Monitor. If you use a custom sidebar, open
+**Modules** and choose **Agent Skills**. Pick a machine and checkout to see the
+skills Codex discovers there. You can choose the Monitor project, an Office PC
+project registered with the Codex service, or a checkout from a saved session.
+
+Filter the list on the left by name, description, or source. Select a skill to
+see its status, location, `SKILL.md` metadata and instructions, and any Codex
+interface or dependency metadata on the right. **Refresh** discovers skills
+again. On this machine the list includes all scopes returned by Codex. The
+Office PC list is limited to repository skills inside the authorized checkout.
+
+Keep shared project skills in `.agents/skills/<name>/SKILL.md`. The YAML
+frontmatter gives Codex the skill name and a description of when to use it.
+Codex can choose a skill when a request matches that description, or you can
+name it explicitly in a Codex prompt with `$<name>`. Commit the skill with the
+project so new isolated worktrees based on that commit can discover it.
+[Agent Skills specification](https://agentskills.io/specification)
 
 ### Codex tasks in isolated worktrees
 

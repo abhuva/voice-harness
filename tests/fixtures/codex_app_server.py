@@ -60,6 +60,18 @@ for line in sys.stdin:
                             "defaultReasoningEffort": "high"}]}
     elif method == "account/read":
         result = {"account": {"type": "fixture"}, "requiresOpenaiAuth": True}
+    elif method == "skills/list":
+        assert params["forceReload"] is True and len(params["cwds"]) == 1
+        root = Path(params["cwds"][0])
+        assert root.resolve() == Path.cwd().resolve()
+        skills = []
+        for directory, scope in ((root / ".agents" / "skills", "repo"), (history_root / "skills", "user")):
+            for path in sorted(directory.glob("*/SKILL.md")):
+                skills.append({"name": path.parent.name, "description": "Fixture skill for browsing.",
+                               "path": str(path), "scope": scope, "enabled": path.parent.name != "disabled-skill",
+                               "interface": {"displayName": "Fixture skill display name"},
+                               "dependencies": {"tools": [{"type": "mcp", "value": "fixture"}]}})
+        result = {"data": [{"cwd": str(root), "skills": skills, "errors": []}]}
     elif method == "account/rateLimits/read":
         assert params is None
         result = {"rateLimitsByLimitId": {"codex": {
