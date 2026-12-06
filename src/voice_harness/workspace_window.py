@@ -1,10 +1,12 @@
 """Host the Trellis workspace in an independent Qt window."""
 
 import json
+from pathlib import Path
+from threading import Thread
 from time import monotonic
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt, QTimer, QUrl, QUrlQuery, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, QUrlQuery, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -16,17 +18,27 @@ from .contracts import VoiceError
 CLOSE_SAVE_TIMEOUT = 10
 
 
+class CodexFolderResult(QObject):
+    ready = pyqtSignal(object, object, str, str)
+
+
 class WorkspacePage(QWebEnginePage):
     fullscreen_requested = pyqtSignal()
 
     def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None,
-                 codex_directory=None):
+                 codex_directory=None, codex_session_directory=None):
         super().__init__(profile, parent)
         self.origin = origin
         self.choose_recordings = choose_recordings
         self.choose_prompt = choose_prompt
         self.explorer = explorer
         self.codex_directory = codex_directory
+        self.codex_session_directory = codex_session_directory
+        self._codex_folders = {}
+        self._codex_folder_result = CodexFolderResult()
+        self._codex_folder_result.ready.connect(self.finish_codex_folder, Qt.ConnectionType.QueuedConnection)
+        self.loadStarted.connect(self.cancel_codex_folders)
+        self.renderProcessTerminated.connect(self.cancel_codex_folders)
         self.newWindowRequested.connect(self.open_link)
         self.settings().setAttribute(QWebEngineSettings.WebAttribute.NavigateOnDropEnabled, False)
 
@@ -79,19 +91,57 @@ class WorkspacePage(QWebEnginePage):
         elif url.path().startswith("/native/explorer/") and self.acceptNavigationRequest(url, None, False):
             if self.explorer is not None:
                 self.explorer_action(url)
-        elif url.path() == "/native/codex/open-folder" and self.acceptNavigationRequest(url, None, False):
-            if self.codex_directory:
-                try:
-                    path = self.codex_directory(QUrlQuery(url).queryItemValue("session"))
-                    if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
-                        raise VoiceError("Windows could not open the worktree folder.")
-                except (VoiceError, OSError) as exc:
-                    self.publish_selection("codex-folder", {"error": str(exc)})
+        elif (url.path() in ("/native/codex/open-folder", "/native/codex/open-session-folder")
+              and self.acceptNavigationRequest(url, None, False)):
+            self.open_codex_folder(url)
         elif url.path() in ("/native/tasks/choose-repository", "/native/tasks/choose-office-config"):
             if self.acceptNavigationRequest(url, None, False):
                 self.choose_task_path(url)
         elif url.scheme() in ("http", "https") and url.host() and not url.userInfo():
             QDesktopServices.openUrl(url)
+
+    def open_codex_folder(self, url):
+        query = QUrlQuery(url)
+        ident = query.queryItemValue("session")
+        from_panel = url.path() == "/native/codex/open-session-folder"
+        worktree = not from_panel or query.queryItemValue("worktree") == "1"
+        directory = self.codex_directory if worktree else self.codex_session_directory
+        request = ("codex-session-folder" if from_panel else "codex-folder", ident)
+        if request in self._codex_folders:
+            return
+        ticket = self._codex_folders[request] = object()
+        result = self._codex_folder_result
+
+        def resolve():
+            try:
+                if directory is None:
+                    raise VoiceError("The local Codex folder is unavailable.")
+                path = Path(directory(ident))
+                if not path.is_absolute() or not path.is_dir():
+                    raise VoiceError("The local Codex folder is unavailable.")
+            except (VoiceError, OSError, ValueError) as exc:
+                result.ready.emit(request, ticket, "", str(exc))
+            else:
+                result.ready.emit(request, ticket, str(path), "")
+
+        Thread(target=resolve, name="codex-folder-lookup", daemon=True).start()
+
+    @pyqtSlot(object, object, str, str)
+    def finish_codex_folder(self, request, ticket, path, error):
+        if self._codex_folders.get(request) is not ticket:
+            return
+        del self._codex_folders[request]
+        event, ident = request
+        try:
+            if path and not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                error = "Windows could not open the Codex folder."
+        except OSError as exc:
+            error = str(exc)
+        self.publish_selection(event, {"session": ident, "error": error})
+
+    @pyqtSlot()
+    def cancel_codex_folders(self):
+        self._codex_folders.clear()
 
     def choose_task_path(self, url):
         action = url.path().rsplit("/", 1)[-1]
@@ -124,14 +174,14 @@ class WorkspacePage(QWebEnginePage):
 
 class WorkspaceWindow(QMainWindow):
     def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None,
-                 codex_directory=None):
+                 codex_directory=None, codex_session_directory=None):
         super().__init__()
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1240, 800)
         self.profile = QWebEngineProfile(app)
         self.web_view = QWebEngineView(self)
         self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
-                                            explorer, codex_directory))
+                                            explorer, codex_directory, codex_session_directory))
         self.web_view.page().fullscreen_requested.connect(self.toggle_fullscreen)
         fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
         fullscreen_shortcut.setAutoRepeat(False)
@@ -189,6 +239,7 @@ class WorkspaceWindow(QMainWindow):
     def closeEvent(self, event):
         pending = self._close_deadline is not None or self._close_confirming
         if self._allow_close or (self.stack.currentIndex() != 0 and not pending):
+            self.web_view.page().cancel_codex_folders()
             super().closeEvent(event)
             return
         event.ignore()

@@ -62,6 +62,7 @@ export function codexManager(request, openCodex) {
       const cancel = button(maintenance, "Cancel remaining", () => { cancelBatch = true; cancel.disabled = true; });
       panel.append(maintenance);
       const message = status(panel, "Loading saved Codex sessions…");
+      const folderStatus = status(panel);
       const count = status(panel);
       const rows = element("ul", "codex-manager-list");
       const unmatched = element("section", "codex-manager-unmatched");
@@ -86,6 +87,7 @@ export function codexManager(request, openCodex) {
       let sessions = [], unknown = [], mode = "sessions", loaded = false, loading = false;
       let busy = false, batch = false, cancelBatch = false, scanning, checked = 0, toCheck = 0, confirmation;
       let generation = 0;
+      let openingFolder;
       const observations = new Map(), nodes = new Map();
       const call = (path, data, abort = signal) => request(path, data, false, abort);
       const route = (session, action) => `${local}/${encodeURIComponent(session.id)}/${action}`;
@@ -183,8 +185,12 @@ export function codexManager(request, openCodex) {
         row.done = button(controls, "Mark done", () => void edit(row.session, { done: !row.session.done }));
         row.archive = button(controls, "Archive", () => void edit(row.session, { archived: !row.session.archived }));
         row.delete = button(controls, "Delete conversation", () => confirmDelete(row.session));
-        row.folder = button(controls, "Open folder", () =>
-          window.open(`/native/codex/open-folder?session=${encodeURIComponent(row.session.id)}`, "_blank"));
+        row.folder = button(controls, "Open folder", () => {
+          openingFolder = row.session.id;
+          setText(folderStatus, "Opening folder…");
+          render();
+          window.open(`/native/codex/open-folder?session=${encodeURIComponent(openingFolder)}`, "_blank");
+        });
         row.removeWorktree = button(controls, "Remove worktree", () => preview([row.session]));
         return row;
       }
@@ -220,7 +226,7 @@ export function codexManager(request, openCodex) {
         setText(row.delete, session.deletionPending ? "Resolve deletion" : "Delete conversation");
         row.delete.disabled = busy || session.active || session.maintaining || Boolean(session.worktree?.removalPending);
         row.folder.hidden = !worktrees;
-        row.folder.disabled = Boolean(session.maintaining || session.worktree?.removed || state?.state === "missing");
+        row.folder.disabled = Boolean(openingFolder || session.maintaining || session.worktree?.removed || state?.state === "missing");
         row.removeWorktree.hidden = !worktrees;
         row.removeWorktree.disabled = busy || !eligible(session);
       }
@@ -422,7 +428,12 @@ export function codexManager(request, openCodex) {
         void load(true);
       });
       for (const control of [search, project, filter, sort]) control.addEventListener("input", render);
-      window.addEventListener("codex-folder", event => setText(message, event.detail.error), { signal });
+      window.addEventListener("codex-folder", event => {
+        if (event.detail.session !== openingFolder) return;
+        openingFolder = undefined;
+        setText(folderStatus, event.detail.error);
+        render();
+      }, { signal });
       selectMode("sessions");
       void load(true);
       void call(`${api}/hosts`).then(result => {

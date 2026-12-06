@@ -8,7 +8,7 @@ from socket import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Thread, current_thread
 from time import monotonic, sleep, time
 import unittest
 from unittest.mock import Mock, patch
@@ -1276,7 +1276,17 @@ class CodexTests(unittest.TestCase):
         self.enterContext(patch.object(self.service.sessions, "usage", return_value={"windows": [
             {"durationMinutes": 10080, "remainingPercent": 72, "resetsAt": reset_at},
         ]}))
-        window = WorkspaceWindow(self.monitor.origin, self.monitor.token, self.app)
+        lookup_started, release_lookup = Event(), Event()
+
+        def delayed_worktree(ident):
+            lookup_started.set()
+            if not release_lookup.wait(8):
+                raise VoiceError("The fixture did not release its folder lookup.")
+            return self.monitor.codex.local_worktree_root(ident)
+
+        window = WorkspaceWindow(self.monitor.origin, self.monitor.token, self.app,
+                                 codex_directory=delayed_worktree,
+                                 codex_session_directory=self.monitor.codex.local_session_root)
         self.addCleanup(sip.delete, window)
         window.show()
         window.load_workspace()
@@ -1314,9 +1324,49 @@ class CodexTests(unittest.TestCase):
         javascript(f"document.querySelector('.codex-setup input[type=text]').value = {json.dumps(str(self.project))};"
                    f"({isolate}).click()")
         wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')", 15)
-        self.assertIn("codex-worktrees", javascript("document.querySelector('.codex-location').textContent"))
-        self.assertIn(base_commit, javascript("document.querySelector('.codex-meta').title"))
-        self.assertIn("Isolated worktree · codex/task-", javascript("document.querySelector('.codex-meta').textContent"))
+        host = "document.querySelector('.codex-host')"
+        worktree = "document.querySelector('.codex-path')"
+        folder = "document.querySelector('.codex-open-folder')"
+        stage = "document.querySelector('.codex-stage')"
+        self.assertEqual(javascript(f"{host}.textContent"), "This machine")
+        self.assertIn("locally", javascript(f"{host}.title"))
+        local_icon = javascript(f"{host}.querySelector('path').getAttribute('d')")
+        path, kind, branch, base, source = javascript(f"{worktree}.title").splitlines()
+        self.assertIn("codex-worktrees", path)
+        self.assertEqual(kind, "Isolated worktree")
+        self.assertTrue(branch.startswith("codex/task-"))
+        self.assertEqual((base, source), (f"Base {base_commit}", f"Source {self.project.resolve()}"))
+        self.assertEqual(javascript(f"{worktree}.textContent"), f"Worktree {Path(path).name[:8]}")
+        javascript(f"{host}.click()")
+        self.assertEqual(javascript("document.querySelector(':popover-open')?.textContent"), javascript(f"{host}.title"))
+        javascript(f"{worktree}.click()")
+        self.assertEqual(javascript("document.querySelector(':popover-open')?.textContent"), javascript(f"{worktree}.title"))
+        javascript("document.querySelector(':popover-open').hidePopover()")
+        handoff_threads = []
+
+        def open_folder(_url):
+            handoff_threads.append(current_thread())
+            return True
+
+        folder_status = "document.querySelector('.codex-folder-status')"
+        with patch("PyQt6.QtGui.QDesktopServices.openUrl", side_effect=open_folder) as open_url:
+            try:
+                javascript(f"{folder}.focus()")
+                QTest.keyClick(window.web_view.focusProxy(), Qt.Key.Key_Return)
+                wait_for(f"{folder_status}.textContent === 'Opening folder…' && {folder}.disabled")
+                self.assertTrue(lookup_started.wait(1))
+                open_url.assert_not_called()
+            finally:
+                release_lookup.set()
+            wait_for(f"!{folder_status}.textContent && !{folder}.disabled")
+            open_url.assert_called_once_with(QUrl.fromLocalFile(path))
+            self.assertEqual(handoff_threads, [current_thread()])
+        self.assertTrue(javascript(f"{stage}.textContent === 'Ready' && {stage}.dataset.tone === 'good'"))
+        self.assertTrue(javascript(f"""(() => {{
+            const rect = {stage}.getBoundingClientRect();
+            return rect.top >= document.querySelector('.codex-transcript').getBoundingClientRect().bottom
+                && rect.bottom <= document.querySelector('.codex-composer').getBoundingClientRect().top;
+        }})()"""))
         usage = "document.querySelector('.codex-usage')"
         wait_for(f"{usage}.querySelector('progress:not([hidden])')?.value === 72")
         self.assertTrue(javascript(f"{usage}.textContent === 'Weekly 72% left · 5d 20h' && {usage}.title.includes('Resets')"))
@@ -1329,6 +1379,7 @@ class CodexTests(unittest.TestCase):
                          ["fixture-next", "high", "full"])
         self.assertEqual(javascript(f"{badge}.title"), "Ready")
         self.assertEqual(javascript(f"{badge}.dataset.tone"), "good")
+        self.assertTrue(javascript(f"{badge}.offsetWidth === {badge}.offsetHeight"))
         ready_color = javascript(f"getComputedStyle({badge}).backgroundColor")
         prompt = ("Switch to full fixture (https://example.test/pull/10). "
                   "(https://example.test/wiki/Topic_(example)).")
@@ -1338,6 +1389,19 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(javascript(f"{badge}.title"), "Working")
         self.assertEqual(javascript(f"{badge}.dataset.tone"), "warn")
         self.assertNotEqual(javascript(f"getComputedStyle({badge}).backgroundColor"), ready_color)
+        self.assertTrue(javascript(f"{badge}.offsetWidth > {badge}.offsetHeight * 2"))
+        self.assertTrue(javascript(f"{stage}.textContent === 'Waiting for approval' && {stage}.dataset.tone === 'warn'"))
+        self.assertTrue(javascript(f"""(() => {{
+            const chat = document.querySelector('.codex-chat');
+            chat.style.width = '330px';
+            chat.style.height = '290px';
+            const bounds = chat.getBoundingClientRect();
+            const visible = {folder}.getBoundingClientRect().right <= bounds.right
+                && {stage}.getBoundingClientRect().bottom <= bounds.bottom;
+            chat.style.removeProperty('width');
+            chat.style.removeProperty('height');
+            return visible;
+        }})()"""))
         detail = "document.querySelector('.codex-activity-detail')"
         summaries = "[...document.querySelectorAll('.codex-activity summary')]"
         visible_activity = "[...document.querySelectorAll('.codex-activity')].some(row => row.getClientRects().length)"
@@ -1410,15 +1474,35 @@ class CodexTests(unittest.TestCase):
         _, saved = self.request("GET", "/api/workspaces")
         first = next(view for view in saved["layout"]["views"].values() if view["type"] == "codex")
         second_path, second_id = self.create("/api/codex/local/sessions")
+        remote = self.service.remote
+        _, remote_id = self.create("/v1/sessions", root="Project", key=remote.key, server=remote)
+        (self.var / "codex-peers.json").write_text(json.dumps({
+            "office": {"name": "Office PC", "url": "https://office.example.ts.net", "key": remote.key}
+        }))
+        self.enterContext(patch("voice_harness.codex_bridge.HTTPSConnection",
+                                side_effect=lambda _host, _port, timeout: http.client.HTTPConnection(
+                                    "127.0.0.1", remote.server_port, timeout=timeout)))
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
-                  "root": {"kind": "panel", "id": "codex-tabs", "views": ["first", "second"], "selected": "first"},
-                  "views": {"first": first, "second": {"type": "codex", "params": {"host": "local", "session": second_id}}}}
+                  "root": {"kind": "panel", "id": "codex-tabs", "views": ["first", "second", "remote"],
+                           "selected": "first"},
+                  "views": {"first": first, "second": {"type": "codex", "params": {"host": "local", "session": second_id}},
+                            "remote": {"type": "codex", "params": {"host": "office", "session": remote_id,
+                                                                   "machine": "Office PC"}}}}
         self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": saved["revision"], "layout": layout})[0], 200)
         javascript("window.codexFixtureBeforeReload = true")
         window.web_view.reload()
         wait_for(f"!window.codexFixtureBeforeReload && {detail}?.textContent === 'Detail · Simplified'"
                  " && !!document.querySelector('.codex-assistant .message-markdown strong')", 10)
-        self.assertIn(base_commit, javascript("document.querySelector('.codex-meta').title"))
+        self.assertIn(base_commit, javascript(f"{worktree}.title"))
+        remote_view = "document.querySelector('[data-trellis-part=surface][data-view=remote]')"
+        wait_for(f"{remote_view}?.querySelector('.codex-stage').textContent === 'Ready'")
+        remote_host = f"{remote_view}.querySelector('.codex-host')"
+        self.assertEqual(javascript(f"{remote_host}.textContent"), "Office PC")
+        self.assertIn("over Tailscale", javascript(f"{remote_host}.title"))
+        self.assertNotEqual(javascript(f"{remote_host}.querySelector('path').getAttribute('d')"), local_icon)
+        self.assertTrue(javascript(f"{remote_view}.querySelector('.codex-open-folder').hidden"))
+        self.assertEqual(javascript(f"{remote_view}.querySelector('.codex-path').title").splitlines(),
+                         [str(self.project.resolve()), "main"])
         wait_for(f"!{settings}[0].disabled")
         self.assertEqual(javascript(f"Array.from({settings}, field => field.value)"),
                          ["fixture-next", "high", "full"])
@@ -1426,6 +1510,16 @@ class CodexTests(unittest.TestCase):
         first_badge = "document.querySelector('[role=tab][data-view=first] [data-trellis-part=tab-badge]')"
         second_badge = "document.querySelector('[role=tab][data-view=second] [data-trellis-part=tab-badge]')"
         wait_for(f"{first_badge}?.title === 'Ready' && {second_badge}?.title === 'Ready'")
+        second_view = "document.querySelector('[data-trellis-part=surface][data-view=second]')"
+        second_folder = f"{second_view}.querySelector('.codex-open-folder')"
+        javascript(f"{second_badge}.closest('[role=tab]').click()")
+        wait_for(f"{second_folder}.offsetWidth > 0")
+        with patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=False) as open_url:
+            javascript(f"{second_folder}.focus()")
+            QTest.keyClick(window.web_view.focusProxy(), Qt.Key.Key_Return)
+            wait_for(f"{second_view}.querySelector('.codex-folder-status').textContent.includes('Windows could not open')")
+            open_url.assert_called_once_with(QUrl.fromLocalFile(str(self.project.resolve())))
+        javascript(f"{first_badge}.closest('[role=tab]').click()")
         wait_for(f"{usage}.querySelector('progress:not([hidden])')?.value === 72")
         self.assertEqual(javascript("""Array.from(document.querySelector('.codex-actions').children, control =>
             control.matches('.codex-activity-detail') ? 'Detail' :

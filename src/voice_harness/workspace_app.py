@@ -473,7 +473,8 @@ def main():
     with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
                                  choose_prompt=server.select_prompt_file, explorer=server.explorer,
-                                 codex_directory=server.codex.local_worktree_root)
+                                 codex_directory=server.codex.local_worktree_root,
+                                 codex_session_directory=server.codex.local_session_root)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:
