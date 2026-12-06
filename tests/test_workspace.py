@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
@@ -16,6 +17,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from voice_harness.contracts import VoiceError
+from voice_harness.code_graph import git
 from voice_harness.monitor_ipc import MonitorServer
 from voice_harness.supernote_device import DeviceEntry
 from voice_harness.supernote_render import RenderedPage
@@ -118,6 +120,61 @@ class WorkspaceTests(unittest.TestCase):
         path = self.root / name
         self.assertTrue(image.save(str(path)))
         return path
+
+    @unittest.skipUnless(shutil.which("git"), "Git is required for the code graph fixture.")
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_code_graph_indexes_commit_and_reads_import_site(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        git(self.root, "init", "-q")
+        module = self.root / "src" / "voice_harness"
+        module.mkdir(parents=True)
+        caller = module / "call.py"
+        caller.write_text("from .helper import reply\nreply()\n", encoding="utf-8")
+        (module / "helper.py").write_text("def reply(): pass\n", encoding="utf-8")
+        git(self.root, "add", "--", "src")
+        git(self.root, "-c", "user.name=Graph Fixture", "-c", "user.email=graph@example.invalid",
+            "-c", "core.hooksPath=" + str(self.root / "no-hooks"), "commit", "-qm", "Synthetic source")
+        caller.write_text("raise RuntimeError('uncommitted source')\n", encoding="utf-8")
+        self.assertEqual(self.request("GET", "/api/code-graph", auth=False)[0], 403)
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "graph", "views": ["graph-view"], "selected": "graph-view"},
+                  "views": {"graph-view": {"type": "codeGraph"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("Boolean(document.querySelector('.code-graph-controls button[type=submit]'))")
+        javascript("document.querySelector('.code-graph-controls button[type=submit]').click()")
+        wait_for("!document.querySelector('.code-graph input[type=search]')?.disabled && "
+                 "document.querySelector('.code-graph select')?.value?.length === 40")
+        wait_for("""(() => {
+            const canvas = document.querySelector('.code-graph canvas');
+            const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            return pixels.some((value, index) => index % 4 === 3 && value > 0);
+        })()""")
+        javascript("""document.querySelector('.code-graph input[type=search]').value = 'voice_harness.call';
+                      document.querySelectorAll('.code-graph button[type=submit]')[1].click()""")
+        wait_for("document.querySelector('.code-graph-items button')?.textContent === 'voice_harness.call'")
+        javascript("document.querySelector('.code-graph-items button').click()")
+        wait_for("Boolean(document.querySelector('.code-graph-items button[title=\"Show source locations\"]'))")
+        javascript("document.querySelector('.code-graph-items button[title=\"Show source locations\"]').click()")
+        wait_for("document.querySelector('.code-graph-items button')?.textContent.endsWith('call.py:1')")
+        javascript("document.querySelector('.code-graph-items button').click()")
+        wait_for("document.querySelector('.code-graph-source mark')?.textContent.includes('from .helper import reply')")
+        self.assertEqual(javascript("document.querySelectorAll('.code-graph canvas').length"), 1)
+        self.assertFalse(javascript("document.querySelector('.code-graph-source').textContent.includes('uncommitted')"))
 
     def test_task_inbox_and_managed_documents_use_local_workspace_contract(self):
         endpoint = "/api/tasks"
@@ -1969,7 +2026,8 @@ class WorkspaceTests(unittest.TestCase):
                  " && document.querySelector('#host-control-error').hidden")
         self.assertEqual(javascript("Array.from(document.querySelectorAll('[data-navigation-group=voice] button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
-        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer", "Supernote",
+        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
+                    "Code Graph", "Supernote",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Inbox", "Tasks", "Task Settings",

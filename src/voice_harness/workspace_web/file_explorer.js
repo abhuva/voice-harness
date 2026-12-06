@@ -39,7 +39,7 @@ function pager(label, change) {
   };
 }
 
-export function fileExplorer(request, openEditor) {
+export function fileExplorer(request, openEditor, openGraph) {
   return {
     title: "File Explorer", icon: "▱", minSize: { width: 240, height: 260 },
     mount(root, view) {
@@ -70,6 +70,21 @@ export function fileExplorer(request, openEditor) {
       fileHeader.append(location);
       const create = iconButton(fileHeader, "Create file", icon("create", "+"), promptForFile);
       create.disabled = true;
+      const graph = button(fileHeader, "Show in code graph", async () => {
+        if (!selectedFile || graph.disabled) return;
+        const opening = "Opening Code Graph…";
+        graph.disabled = true;
+        setText(feedback, opening);
+        try {
+          await openGraph(entry(selectedFile.title), signal);
+          if (!signal.aborted && feedback.textContent === opening) setText(feedback, "");
+        } catch (error) {
+          report(error);
+        } finally {
+          if (!signal.aborted) graph.disabled = false;
+        }
+      });
+      graph.hidden = true;
       files.append(fileHeader);
       const created = status(files);
       const empty = status(files);
@@ -228,6 +243,7 @@ export function fileExplorer(request, openEditor) {
             selectedFile?.removeAttribute("aria-current");
             selectedFile = file;
             file.setAttribute("aria-current", "true");
+            graph.hidden = !name.endsWith(".py");
           };
           file.addEventListener("focus", highlight);
           file.addEventListener("click", () => {
@@ -247,6 +263,10 @@ export function fileExplorer(request, openEditor) {
           item.append(file);
           return item;
         }, () => {});
+        if (selectedFile && !list.contains(selectedFile)) {
+          selectedFile = undefined;
+          graph.hidden = true;
+        }
         filePager.render(result.page);
         setText(empty, result.status);
       }
@@ -264,6 +284,7 @@ export function fileExplorer(request, openEditor) {
         if (!context || result.root !== context.root || result.location !== context.location) {
           selectedFile?.removeAttribute("aria-current");
           selectedFile = undefined;
+          graph.hidden = true;
           setText(created, "");
         }
         context = result;

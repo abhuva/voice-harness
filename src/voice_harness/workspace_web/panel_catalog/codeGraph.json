@@ -1,0 +1,7 @@
+{
+  "id": "codeGraph",
+  "title": "Code Graph",
+  "category": "Files",
+  "summary": "Explore committed Python modules, imports and calls, and compare indexed Git revisions.",
+  "tags": ["architecture", "git", "dependencies", "source"]
+}

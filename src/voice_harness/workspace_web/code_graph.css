@@ -1,0 +1,59 @@
+.code-graph {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: .25rem;
+  overflow: auto;
+}
+
+.code-graph-controls, .code-graph-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .35rem;
+}
+
+.code-graph-controls .field { margin: 0; max-width: 100%; }
+.code-graph-controls input { width: 10rem; }
+.code-graph-controls select { max-width: 15rem; }
+.code-graph .notice { padding: .12rem 0; }
+.code-graph .notice:empty { display: none; }
+
+.code-graph-body {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(11rem, 2fr);
+  flex: 1;
+  min-height: 220px;
+  gap: .45rem;
+}
+
+.code-graph-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--page);
+  border-radius: 6px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.code-graph-canvas:active { cursor: grabbing; }
+.code-graph-detail { overflow: auto; min-width: 0; }
+.code-graph-detail h3 { overflow-wrap: anywhere; }
+.code-graph-items { margin: .35rem 0; padding: 0; list-style: none; }
+.code-graph-items li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: .3rem;
+  margin-bottom: .25rem;
+  overflow-wrap: anywhere;
+}
+.code-graph-items button { text-align: left; min-width: 0; padding: .15rem .35rem; }
+.code-graph-source { margin-top: .55rem; }
+.code-graph-source pre { overflow: auto; max-height: 16rem; padding: .35rem; background: var(--page); }
+.code-graph-source mark { background: var(--mint-fill); color: var(--mint-ink); }
