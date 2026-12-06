@@ -19,6 +19,7 @@ import { monitorPreferences, monitorUiPanels } from "./workspace_ui.js";
 import { codexPanel } from "./codex_panel.js";
 import { codexManager } from "./codex_manager.js";
 import { fileExplorer } from "./file_explorer.js";
+import { codeGraphPanel } from "./code_graph.js";
 import { supernotePanel } from "./supernote.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { tasksPanel } from "./tasks.js";
@@ -289,6 +290,7 @@ async function start() {
   const editors = fileEditors(request, { windows: () => groups.windows() });
   const navigation = navigationClient(request);
   const images = workspaceImages(request);
+  const graph = codeGraphPanel(request);
   const launchers = {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
@@ -296,7 +298,14 @@ async function start() {
     navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon, images, preferences),
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
-    fileExplorer: fileExplorer(request, editors.open),
+    fileExplorer: fileExplorer(request, editors.open, async (entry, signal) => {
+      const { path } = await request("/api/code-graph", { action: "explorer", entry }, false, signal);
+      if (!signal.aborted) {
+        store.openPanel("codeGraph");
+        graph.showFile(path);
+      }
+    }),
+    codeGraph: graph,
     taskInbox: editors.inboxType,
     tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox"), () => store.openPanel("taskSettings")),
     taskSettings: taskSettings(request, store, editors),

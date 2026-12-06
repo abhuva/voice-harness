@@ -15,6 +15,9 @@ nav = [
         { "Architecture diagrams" = "harness/diagrams.md" },
         { "Stack proposal" = "harness/stack.md" },
         { "Implementation review" = "harness/review.md" },
+        { "Verification practices" = "harness/verification-practices.md" },
+        { "Agent safety practices" = "harness/agent-safety-practices.md" },
+        { "Safety and verification roadmap" = "harness/verification-roadmap.md" },
     ] },
     { "Voice runtime" = "architecture.md" },
     { "Codex runtime" = "codex-runtime.md" },
@@ -67,6 +70,7 @@ nav = [
         { "058 · Workspace presentation" = "adr/058-workspace-presentation.md" },
         { "059 · Workspace desktop stage" = "adr/059-workspace-desktop-stage.md" },
         { "060 · Shared hands-free turns" = "adr/060-shared-hands-free-turns.md" },
+        { "061 · Committed code graph" = "adr/061-committed-code-graph.md" },
     ] },
 ]
 

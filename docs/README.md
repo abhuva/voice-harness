@@ -21,6 +21,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Install and make a call](operations.md#windows-bundle) with the Windows speech bundle.
 - [Find the workspace panels and their controls](operations.md#desktop-window).
 - [Browse folders and files in Monitor](operations.md#file-explorer).
+- [Explore a committed code graph](operations.md#code-graph).
 - [Capture ideas and manage tasks in Monitor](operations.md#task-planning).
 - [Pull and read Supernote notebooks in Monitor](operations.md#import-a-supernote-notebook).
 - [Save workspaces, navigate the map, and customize themes](operations.md#named-workspaces).
@@ -40,6 +41,12 @@ Office Pi review handles selected committed files through its own job contract.
   and saved results fit together. The [architecture diagrams](harness/diagrams.md)
   show the voice workflow and speech model lifetimes. The [implementation review](harness/review.md)
   compares that design with the desktop, phone, and worker implementations.
+- [Verification practices](harness/verification-practices.md) summarizes Lauren
+  Tan's talk and compares its techniques with the harness's current checks.
+- [Safety practices for unattended agents](harness/agent-safety-practices.md)
+  compares Lydia Hallie's talk with the harness's authority and isolation controls.
+- [Safety and verification roadmap](harness/verification-roadmap.md) gives the
+  recommended order and pass criteria for both tracks.
 - [Voice runtime](architecture.md) describes the call workflow, Monitor
   contract, audio adapters, and delivery tracking.
 - [Codex runtime](codex-runtime.md) describes session ownership, restart

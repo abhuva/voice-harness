@@ -142,6 +142,50 @@ directory. Discovery starts when the explorer first opens and checks the
 selected folder, expanded branches, and visible folder rows. Opening or paging
 through branches brings more of the tree into view for discovery.
 
+### Code Graph
+
+Open **Monitor → Code Graph**, enter `HEAD`, a local Git ref, or a commit SHA,
+and choose **Index commit**. The first index reads committed Python files under
+`src/voice_harness` and `tests` in the Monitor checkout. Subsequent commits
+reuse parser results for unchanged Git blobs. The worker reports its stage and
+supports cancellation until it starts publishing the snapshot. Closing the
+panel leaves the build with Monitor. After a restart, the panel shows the
+last build outcome or the stage and progress at which it was interrupted.
+
+The **Modules** view draws the committed import graph on one canvas. Drag to
+pan, scroll or use the zoom buttons, and choose **Fit** to see the full view.
+Select an edge to list its source locations. **Find** gives keyboard access
+to modules and symbols. Use **Another hop** to expand a focused graph.
+The source excerpt shows the indexed commit and highlights the relevant line.
+For a Python file in the Monitor checkout, select it in **File Explorer**
+and choose **Show in code graph** to focus it in the selected snapshot.
+
+**Findings** includes import cycles, direct imports across the checked core
+boundary, and files the parser skipped or could not parse. **Caller candidates**
+lists private functions with no indexed callers. Review candidates in context.
+Dynamic dispatch, framework callbacks, and calls from outside the indexed
+Python packages can be absent, and receiver-based inferred calls are labeled
+separately. **Compare** reports Python file changes, added and removed local
+imports, and new findings against another indexed commit.
+
+For standalone indexing, run from the repository root in an environment with
+Voice Harness installed:
+
+```powershell
+python -m voice_harness.code_graph HEAD
+python -m voice_harness.code_graph --check HEAD
+```
+
+`--check` returns 1 for a direct core import violation when core coverage is
+complete, and 2 when core coverage is incomplete or the check cannot run. The
+index and its saved layouts live under the checkout's ignored
+`var/code-graph` directory. Indexing reads local Git objects and excludes
+staged changes, working-copy changes, and untracked files.
+[Code Graph decision](adr/061-committed-code-graph.md)
+
+Run `.\scripts\test.ps1 -Pattern test_code_graph.py` for the offline index
+fixtures. The embedded panel journey is part of `test_workspace.py`.
+
 ### Edit Markdown and text
 
 Markdown opens in source mode. Use the eye icon to switch between source and

@@ -14,6 +14,7 @@ from time import monotonic
 from PyQt6.QtNetwork import QLocalSocket
 
 from .codex_bridge import CodexBridge
+from .code_graph_worker import CodeGraphWorker
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
@@ -41,6 +42,9 @@ ASSETS = {
     "/codex_manager.js": ("codex_manager.js", "text/javascript"),
     "/file_explorer.js": ("file_explorer.js", "text/javascript"),
     "/file_explorer.css": ("file_explorer.css", "text/css"),
+    "/code_graph.js": ("code_graph.js", "text/javascript"),
+    "/code_graph_canvas.js": ("code_graph_canvas.js", "text/javascript"),
+    "/code_graph.css": ("code_graph.css", "text/css"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
     "/tasks.js": ("tasks.js", "text/javascript"),
@@ -119,6 +123,7 @@ def monitor_exchange(root, command, argument=None):
 class WorkspaceServer(ThreadingHTTPServer):
     def __init__(self, root, assets=None):
         self.explorer = WorkspaceExplorer(root)
+        self.code_graph = CodeGraphWorker(root)
         self.tasks = TaskStore(root.resolve() / "var" / "tasks")
         self.documents = WorkspaceDocuments(self.explorer, readonly=self.tasks.documents)
         super().__init__(("127.0.0.1", 0), WorkspaceHandler)
@@ -137,6 +142,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.prompt_file = None
 
     def server_close(self):
+        self.code_graph.close()
         self.supernote.close()
         self.explorer.close()
         super().server_close()
@@ -238,7 +244,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         image_request = self.path.startswith("/api/workspace-images/")
         if not image_request and self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
-                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks"):
+                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/code-graph"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
@@ -249,6 +255,11 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(404, {"error": "The saved image is unavailable."})
             except OSError:
                 return self.json(500, {"error": "Could not read the saved image."})
+        if self.path == "/api/code-graph":
+            try:
+                return self.json(200, self.server.code_graph.current())
+            except (OSError, sqlite3.Error):
+                return self.json(503, {"error": "Could not read the local code graph index."})
         if self.path == "/api/tasks":
             try:
                 self.server.tasks.prepare()
@@ -308,7 +319,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/tasks", "/api/supernote", "/api/workspace-images")
+                                      "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -341,6 +352,21 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.images.save(data))
             if self.path == "/api/explorer":
                 return self.json(200, self.server.explorer.change(data))
+            if self.path == "/api/code-graph":
+                if not isinstance(data, dict):
+                    raise ValueError
+                graph = self.server.code_graph
+                action = data.get("action")
+                if action == "start":
+                    return self.json(202, graph.start(data.get("revision")))
+                if action == "cancel":
+                    return self.json(200, graph.cancel())
+                if action == "explorer":
+                    root, parts = self.server.explorer.file_entry(data.get("entry"))
+                    if root != graph.index.root or not parts:
+                        raise VoiceError("Select a file in the Monitor checkout to open its code graph.")
+                    return self.json(200, {"path": "/".join(parts)})
+                return self.json(200, graph.index.query(data))
             if self.path == "/api/tasks":
                 return self.task_command(data)
             if self.path == "/api/supernote":

@@ -26,6 +26,8 @@ synthesis, JevOS scoring, and local text completion.
   them. Monitor resumes your working layout when you reopen it. Use
   **Save workspace** to update a named layout and **Save map** to keep the
   Workspace Map arrangement. [Workspace layouts and themes](docs/operations.md#named-workspaces)
+- **Code Graph.** Index a Git commit to explore Python imports, calls, and
+  architecture findings. [Code Graph](docs/operations.md#code-graph)
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)
