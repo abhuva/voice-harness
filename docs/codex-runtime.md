@@ -64,8 +64,8 @@ a subsequent explicit removal can finalize the saved state. After removal,
 history loads from the Codex profile using `thread/turns/list`; turn admission
 requires an available checkout.
 The panel retains unchanged turns and skips DOM updates when a reconnect
-returns the current transcript and status. Ready and Working badges update
-their own tabs.
+returns the current transcript and status. Ready dots and Working lines
+update their own tabs.
 
 Send can include model, reasoning effort, and access settings. The service
 validates them before claiming the turn and saves them with the submission.
@@ -136,14 +136,16 @@ Server checks. They cover CLI discovery with a desktop PATH, startup and
 retry coordination, concurrent sessions, routing scope, approvals, Stop,
 turn settings, allowance, image payloads, and recovery across service restarts.
 Run the native fixture in the Monitor WebEngine environment to check the composer,
-weekly allowance bar, and transcript controls. The native
+weekly allowance bar, transcript controls, machine and worktree details, and
+the directory passed to Windows Explorer. The native
 fixture also checks that idle panels retain their geometry and DOM while a
 neighboring Codex session runs and an idle stream reconnects.
 The isolated-task fixture sends two edits to the same committed file through
 separate sessions, stages and commits each edit, and checks their branches and
 the source checkout. For visible Windows acceptance, repeat this with a
-disposable Git project and reopen each task from **Session Manager** to verify
-its path, branch, and base commit.
+disposable Git project and reopen each task from **Session Manager**. Check
+its path, branch, and base commit in the **Worktree** pill, then use the
+adjacent button to open the checkout in Windows Explorer.
 The cleanup fixture covers active and dirty checkout rejection, branch
 integration, interrupted removal, read-only history, and conversation deletion.
 For visible Windows acceptance, use a disposable task to preview removal,

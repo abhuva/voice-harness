@@ -347,8 +347,9 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    Monitor's editor. File links in remote sessions point to that session's
    machine. A `#heading` link jumps within its message, and a heading fragment
    on a Markdown file link opens that heading in the editor preview.
-   The tab shows a green dot when the session is ready and a yellow dot
-   while a turn is active, including time spent waiting for approval.
+   The status pill above the message box is green when the session is ready
+   and yellow while Codex is running or waiting for approval. The tab shows
+   a green dot for Ready and a yellow horizontal line while a turn is active.
    Sessions pointed at the same folder share its working tree. Use an
    [isolated task](#codex-tasks-in-isolated-worktrees) for parallel edits.
 3. Use **Model**, **Reasoning effort**, and **Access** in the toolbar under
@@ -367,8 +368,11 @@ for CLI sign-in and the service. Monitor displays sign-in status.
    Expand a row in either mode to see available reasoning summaries, command
    output, and file changes. **None** hides activity rows. Messages and approval
    prompts are visible in every mode. **Stop** interrupts the displayed turn.
-   Machine, working directory, and detected Git branch appear above the
-   conversation.
+   The pills above the conversation show the execution machine and a short
+   folder label. Hover over or click the machine pill to see whether Codex
+   runs locally or over Tailscale. Hover over or click the folder pill to see
+   the full path and detected Git branch. For local sessions, use the button
+   next to the folder pill to open the directory in Windows Explorer.
 5. Close Monitor or switch layouts while a turn is running. To reconnect,
    open **Codex → Session Manager**, select the machine, then choose **Open**
    on the session.
@@ -410,9 +414,9 @@ session a name. Click **Create task in an isolated worktree** in each panel.
 The service needs Git on its PATH and an existing commit in the project.
 On Office PC, select one of the registered project folders.
 
-Monitor shows the execution directory, task branch, and base commit above
-the transcript. Hover over the branch line to see the full commit ID and
-source folder. Each task starts with the tracked files from the selected
+Hover over or click the **Worktree** pill above the transcript to see the
+execution directory, task branch, full base commit ID, and source folder.
+Each task starts with the tracked files from the selected
 project's current commit. Uncommitted edits and local runtime files stay in
 the source checkout. Every turn in the task uses the same worktree and branch.
 If the checkout changes branches during a turn, **Stop** can still interrupt

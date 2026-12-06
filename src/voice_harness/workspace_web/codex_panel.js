@@ -10,6 +10,12 @@ const stateName = value => stateNames[value] ?? value ?? "";
 const activityDetails = [["full", "Full"], ["simplified", "Simplified"], ["none", "None"]];
 const readyBadge = { dot: true, tone: "good", label: "Ready" };
 const workingBadge = { dot: true, tone: "warn", label: "Working" };
+const icons = {
+  local: "M2 3h12v8H2zM8 11v3m-3 0h6",
+  remote: "M2 2h4v4H2zM10 10h4v4h-4zM4 6v6h6",
+  folder: "M2 4h4l2 2h6v7H2z",
+  openFolder: "M2 13V4h4l2 2h5v2M2 13l3-5h10l-2 5z",
+};
 const imageTypes = ["image/png", "image/jpeg", "image/webp"];
 const accessOptions = full => [["restricted", "Restricted"], ...(full ? [["full", "Full access"]] : [])];
 const weeklyMinutes = 7 * 24 * 60;
@@ -54,6 +60,57 @@ function mergeTurns(history, { reset, turns }) {
 
 function setDisabled(control, disabled) {
   if (control.disabled !== disabled) control.disabled = disabled;
+}
+
+function icon(name) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", icons[name]);
+  svg.append(path);
+  return svg;
+}
+
+function detailPill(root, symbol) {
+  const trigger = element("button", "codex-pill");
+  trigger.type = "button";
+  const label = element("span", "truncate");
+  trigger.append(symbol, label);
+  const details = element("div", "codex-pill-details");
+  details.id = `codex-details-${requestId()}`;
+  details.setAttribute("popover", "auto");
+  trigger.setAttribute("popovertarget", details.id);
+  details.addEventListener("toggle", event => {
+    if (event.newState !== "open") return;
+    const { left, top, bottom } = trigger.getBoundingClientRect();
+    const { width, height } = details.getBoundingClientRect();
+    details.style.left = `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`;
+    details.style.top = `${Math.max(4, bottom + height + 4 <= innerHeight ? bottom + 4 : top - height - 4)}px`;
+  });
+  root.append(trigger, details);
+  return {
+    trigger,
+    update(name, description) {
+      setText(label, name);
+      setText(details, description);
+      if (trigger.title !== description) trigger.title = description;
+    },
+  };
+}
+
+function sessionStage({ session, loading, stopping, starting, approvals }) {
+  if (loading) return ["Loading recent Codex turns…", ""];
+  if (session.maintaining) return ["Maintenance in progress…", "warn"];
+  if (session.worktree?.removed) return ["Worktree removed · Read-only history", ""];
+  if (session.worktree?.removalPending) return ["Worktree removal pending · Read-only history", "warn"];
+  if (session.deletionPending) return ["Conversation deletion pending", "warn"];
+  if (session.archived) return ["Archived · Read-only history", ""];
+  if (stopping) return ["Stopping…", "warn"];
+  if (approvals.length) return ["Waiting for approval", "warn"];
+  if (starting) return ["Starting Codex…", "warn"];
+  return session.active ? ["Running…", "warn"] : ["Ready", "good"];
 }
 
 function readImage(file) {
@@ -151,21 +208,45 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
       isolate.hidden = true;
       const setupStatus = status(setup, "Checking Codex services…");
 
-      const location = element("p", "codex-location");
-      const meta = element("p", "muted codex-meta");
-      const sessionStatus = element("div", "codex-session-status");
-      chat.append(location, meta, sessionStatus);
-      const info = status(sessionStatus);
-      const retry = button(sessionStatus, "Retry connection", () => startAttached());
-      retry.hidden = true;
-      const linkStatus = status(sessionStatus);
-      linkStatus.classList.add("codex-link-status");
+      const location = element("header", "codex-location");
+      chat.append(location);
+      const hostIcon = icon("local");
+      const hostPill = detailPill(location, hostIcon);
+      hostPill.trigger.classList.add("codex-host");
+      const pathPill = detailPill(location, icon("folder"));
+      pathPill.trigger.classList.add("codex-path");
+      pathPill.trigger.hidden = true;
+      const openFolder = button(location, "", () => {
+        openingFolder = true;
+        setDisabled(openFolder, true);
+        setText(folderStatus, "Opening folder…");
+        const query = new URLSearchParams({ session: view.params.session });
+        if (sessionWorktree) query.set("worktree", "1");
+        window.open(`/native/codex/open-session-folder?${query}`, "_blank");
+      });
+      openFolder.classList.add("codex-pill", "codex-open-folder");
+      openFolder.append(icon("openFolder"));
+      openFolder.title = "Open folder in Windows Explorer";
+      openFolder.setAttribute("aria-label", openFolder.title);
+      openFolder.hidden = true;
       const transcript = element("div", "codex-transcript");
       transcript.tabIndex = 0;
       transcript.setAttribute("aria-label", "Codex conversation and activity");
       chat.append(transcript);
       const approvalBox = element("div", "codex-approvals");
       chat.append(approvalBox);
+      const sessionStatus = element("div", "codex-session-status");
+      chat.append(sessionStatus);
+      const info = status(sessionStatus);
+      const stage = element("span", "badge codex-stage");
+      const notice = element("span", "codex-notice");
+      info.append(stage, notice);
+      const retry = button(sessionStatus, "Retry connection", () => startAttached());
+      retry.hidden = true;
+      const linkStatus = status(sessionStatus);
+      linkStatus.classList.add("codex-link-status");
+      const folderStatus = status(sessionStatus);
+      folderStatus.classList.add("codex-folder-status");
       const composer = resizableComposer(chat, "Message", "codex-composer", { rows: 3, maxLength: 6000 });
       const picker = element("input");
       picker.type = "file";
@@ -219,9 +300,10 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
       const feedback = status(chat);
 
       let machines = new Map(), catalog, generation = 0, creating = false, createKey;
-      let route, online = false, current, busy = false, draft;
+      let route, online = false, current, busy = false, draft, sessionWorktree;
       let selection, previousSettings, usageTimer, attachedCatalog;
       let deleted = false;
+      let openingFolder = false, folderUnavailable = false;
       let attachments = [], readingImages = false;
       const previewRows = new Map();
       let history = [];
@@ -229,7 +311,22 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
       let startAttached;
       const turns = new Map(), approvals = new Map();
       const routeFor = machine => `${api}/${encodeURIComponent(machine)}`;
-      const machineName = machine => machines.get(machine) || view.params.machine || machine;
+      const machineName = machine => machines.get(machine) || view.params.machine
+        || (machine === "local" ? "This machine" : machine);
+
+      function showStage(label, tone = "", message = "") {
+        setText(stage, label);
+        if (stage.dataset.tone !== tone) stage.dataset.tone = tone;
+        setText(notice, message);
+      }
+
+      window.addEventListener("codex-session-folder", event => {
+        if (openingFolder && event.detail.session === view.params.session) {
+          openingFolder = false;
+          setDisabled(openFolder, folderUnavailable);
+          setText(folderStatus, event.detail.error);
+        }
+      }, { signal });
 
       let renderedHistory;
       let openingLink = false;
@@ -404,8 +501,10 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
         route = `${routeFor(machine)}/sessions/${encodeURIComponent(id)}`;
         setup.hidden = true;
         chat.hidden = false;
-        location.textContent = name;
-        info.textContent = "Connecting to session…";
+        const local = machine === "local";
+        hostIcon.firstElementChild.setAttribute("d", icons[local ? "local" : "remote"]);
+        hostPill.update(name, local ? "Codex runs locally on this machine." : `Codex runs on ${name} over Tailscale.`);
+        showStage("Connecting to session…");
         if (session) identify(session, name);
         chatControls();
         const connect = () => {
@@ -426,12 +525,12 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
         if (restored && machine === "local") {
           startAttached = async () => {
             retry.hidden = true;
-            info.textContent = "Checking and starting local Codex if needed…";
+            showStage("Checking local Codex…", "warn");
             try {
               await request(`${routeFor(machine)}/start`, {});
             } catch (error) {
               if (!signal.aborted) {
-                info.textContent = error.message;
+                showStage("Connection failed", "error", error.message);
                 retry.hidden = false;
               }
               return;
@@ -447,11 +546,17 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
       function identify(session, name) {
         const label = `Codex · ${session.name} · ${name}`;
         if (view.title !== label) view.setTitle(label);
-        setText(location, `${name} · ${session.root}`);
         const task = session.worktree;
-        setText(meta, task ? `Isolated worktree · ${session.branch} · Base ${task.base.slice(0, 12)}` : session.branch);
-        const title = task ? `Base ${task.base}\nSource ${task.source}` : "";
-        if (meta.title !== title) meta.title = title;
+        sessionWorktree = Boolean(task);
+        const folder = session.root.split(/[\\/]/).filter(Boolean).at(-1) || session.root;
+        const details = task ? [session.root, "Isolated worktree", session.branch, `Base ${task.base}`, `Source ${task.source}`]
+          : [session.root, session.branch];
+        pathPill.update(task ? `Worktree ${folder.slice(0, 8)}` : folder, details.filter(Boolean).join("\n"));
+        setHidden(pathPill.trigger, false);
+        setHidden(openFolder, view.params.host !== "local");
+        folderUnavailable = Boolean(session.maintaining || task?.removed || task?.removalPending || task?.pending
+          || (!task && session.readOnly));
+        setDisabled(openFolder, openingFolder || folderUnavailable);
         const key = JSON.stringify([session.model, session.effort, session.access]);
         if (previousSettings !== key) {
           previousSettings = key;
@@ -524,14 +629,8 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
               if (selection && ["model", "effort", "access"].every(key => selection[key] === next.session[key]))
                 selection = undefined;
               identify(next.session, name);
-              const stage = next.loading ? "Loading recent Codex turns…" : next.session.maintaining ? "Maintenance in progress…"
-                : next.session.worktree?.removed ? "Worktree removed · Read-only history"
-                : next.session.worktree?.removalPending ? "Worktree removal pending · Read-only history"
-                : next.session.deletionPending ? "Conversation deletion pending"
-                : next.session.archived ? "Archived · Read-only history" : next.stopping ? "Stopping…"
-                : next.approvals.length ? "Waiting for approval" : next.starting ? "Starting Codex…"
-                : next.session.active ? "Running…" : "Ready";
-              setText(info, [stage, next.notice].filter(Boolean).join(" · "));
+              const [label, tone] = sessionStage(next);
+              showStage(label, tone, next.notice);
               history = mergeTurns(history, next);
               renderTranscript();
               renderApprovals(next.approvals);
@@ -540,7 +639,7 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
           } catch (error) {
             if (signal.aborted) break;
             online = false;
-            setText(info, error.message || "Connection lost. Reconnecting…");
+            showStage(error.status === 410 ? "Conversation deleted" : "Reconnecting…", "error", error.message);
             chatControls();
             if (error.status === 410) {
               deleted = true;
