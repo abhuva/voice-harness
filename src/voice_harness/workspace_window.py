@@ -6,7 +6,7 @@ from threading import Thread
 from time import monotonic
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, QUrlQuery, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, QUrl, QUrlQuery, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -213,6 +213,8 @@ class WorkspaceWindow(QMainWindow):
         self.stack.addWidget(failure)
         self.setCentralWidget(self.stack)
         retry.clicked.connect(self.load_workspace)
+        self._replaying_wheel = False
+        self.web_view.installEventFilter(self)
         self.web_view.loadFinished.connect(self.loaded)
         self.web_view.renderProcessTerminated.connect(lambda *_: self.loaded(False))
         self._close_attempt = 0
@@ -231,7 +233,34 @@ class WorkspaceWindow(QMainWindow):
     def loaded(self, success):
         self.stack.setCurrentIndex(0 if success else 1)
         if success:
+            if proxy := self.web_view.focusProxy():
+                proxy.installEventFilter(self)
             self._update_fullscreen_control()
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.Wheel and not self._replaying_wheel
+                and event.modifiers() == Qt.KeyboardModifier.ShiftModifier):
+            angle, pixels = event.angleDelta(), event.pixelDelta()
+            delta = angle.y() or angle.x() or pixels.y() or pixels.x()
+            if delta:
+                # Intercept the gesture before Chromium dispatches it into a frame.
+                point = self.web_view.mapFromGlobal(event.globalPosition()) / self.web_view.zoomFactor()
+                direction = 1 if delta > 0 else -1
+                original = event.clone()
+
+                def deliver_unhandled(handled):
+                    if handled or sip.isdeleted(self) or sip.isdeleted(watched) or not watched.isVisible():
+                        return
+                    self._replaying_wheel = True
+                    try:
+                        QCoreApplication.sendEvent(watched, original)
+                    finally:
+                        self._replaying_wheel = False
+
+                self.web_view.page().runJavaScript(
+                    f"window.monitorZoomPanel?.({point.x()}, {point.y()}, {direction})", deliver_unhandled)
+                return True
+        return super().eventFilter(watched, event)
 
     def toggle_fullscreen(self):
         self.setWindowState(self.windowState() ^ Qt.WindowState.WindowFullScreen)

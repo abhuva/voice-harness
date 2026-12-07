@@ -29,8 +29,8 @@ synthesis, JevOS scoring, and local text completion.
   Workspace Map arrangement. [Workspace layouts and themes](docs/operations.md#named-workspaces)
 - **Code Graph.** Index a Git commit to explore Python imports, calls, and
   architecture findings. [Code Graph](docs/operations.md#code-graph)
-- **Web Viewer.** Open a local website in a dockable panel and pin named sites
-  to the Sidebar or Dock. [Web Viewer](docs/operations.md#web-viewer)
+- **Web Viewer.** Open a local website in a dockable panel and switch between
+  saved sites from the **Bookmarks** menu. [Web Viewer](docs/operations.md#web-viewer)
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)

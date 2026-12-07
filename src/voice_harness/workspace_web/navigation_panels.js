@@ -1,4 +1,4 @@
-import { button, field, status } from "./operator_forms.js";
+import { actionPopover, button, field, status } from "./operator_forms.js";
 import { choiceList, element, localPanel } from "./view.js";
 import { canAddShortcut, dockIcon, launcherIcon, shortcutLabel, updateDockIcon } from "./workspace_navigation.js";
 import { imageInput } from "./workspace_images.js";
@@ -73,7 +73,6 @@ function moduleBrowser(root, signal, navigation, renderActions) {
     }
   }
 
-  navigation.onCatalogChanged(load, signal);
   void load();
 }
 
@@ -133,57 +132,6 @@ function dragAndDrop() {
   }
 
   return { source, target, clear };
-}
-
-function actionPopover(root) {
-  const popover = element("div", "navigation-popover");
-  popover.setAttribute("popover", "auto");
-  popover.setAttribute("role", "dialog");
-  popover.id = `navigation-actions-${crypto.randomUUID()}`;
-  root.append(popover);
-  let anchor;
-
-  popover.addEventListener("beforetoggle", event => {
-    if (event.newState === "closed") {
-      anchor?.setAttribute("aria-expanded", "false");
-      anchor = undefined;
-    }
-  });
-
-  function close() {
-    if (popover.matches(":popover-open")) popover.hidePopover();
-  }
-
-  function show(trigger, label, content) {
-    close();
-    anchor = trigger;
-    popover.setAttribute("aria-label", label);
-    popover.replaceChildren();
-    content(popover);
-    trigger.focus({ preventScroll: true });
-    popover.showPopover();
-    trigger.setAttribute("aria-expanded", "true");
-    const bounds = trigger.getBoundingClientRect();
-    const { width, height } = popover.getBoundingClientRect();
-    popover.style.left = `${Math.max(4, Math.min(bounds.left, innerWidth - width - 4))}px`;
-    popover.style.top = `${Math.max(4, bounds.bottom + height + 4 <= innerHeight ? bounds.bottom + 4 :
-      Math.min(bounds.top - height - 4, innerHeight - height - 4))}px`;
-    popover.querySelector("input, select, button:not(:disabled)")?.focus({ preventScroll: true });
-  }
-
-  function bind(trigger, label, content) {
-    trigger.setAttribute("aria-haspopup", "dialog");
-    trigger.setAttribute("aria-controls", popover.id);
-    trigger.setAttribute("aria-expanded", "false");
-    trigger.addEventListener("click", () => show(trigger, label, content));
-    trigger.addEventListener("contextmenu", event => {
-      if (trigger.disabled) return;
-      event.preventDefault();
-      show(trigger, label, content);
-    });
-  }
-
-  return { show, close, bind };
 }
 
 function bindDivider(panes, divider, preferences, message, signal) {
@@ -362,14 +310,15 @@ export function navigationPanel(navigation, openPanel, icon, images, preferences
     panes.append(preview, divider, picker);
     root.append(panes);
     bindDivider(panes, divider, preferences, splitStatus, signal);
-    const actions = actionPopover(root);
+    const actions = actionPopover(root, "navigation-popover");
     const dnd = dragAndDrop();
     const groupFocus = id => `group:${id}`;
     const entryFocus = id => `shortcut:${id}`;
     const pinFocus = id => `dock:${id}`;
     const count = () => draft?.reduce((total, group) => total + group.shortcuts.length, 0) ?? 0;
     const canAdd = () => !pending && Boolean(draft?.length) && count() < shortcutLimit;
-    const nameOf = entry => shortcutLabel(entry, catalog.get(entry.panel));
+    const link = entry => navigation.link(catalog, entry.panel);
+    const nameOf = entry => shortcutLabel(entry, link(entry));
     const canPin = id => !pending && draftDock && draftDock.length < dockLimit && !draftDock.some(pin => pin.panel === id);
     let choosingIcon;
 
@@ -518,7 +467,7 @@ export function navigationPanel(navigation, openPanel, icon, images, preferences
       const image = dockIcon();
       updateDockIcon(image, pin, icon(pin.panel), images);
       trigger.prepend(image);
-      if (!canAddShortcut(catalog.get(pin.panel))) trigger.append(element("span", "muted", " (unavailable)"));
+      if (!canAddShortcut(link(pin))) trigger.append(element("span", "muted", " (unavailable)"));
       dnd.source(trigger, { kind: "dock", pin }, () => !pending);
       dnd.target(row, source => !pending && source.kind === "dock", () => "between", (source, position) => {
         if (source.pin === pin) return;
@@ -548,7 +497,7 @@ export function navigationPanel(navigation, openPanel, icon, images, preferences
     }
 
     function renderShortcut(group, entry, index) {
-      const panel = catalog.get(entry.panel);
+      const panel = link(entry);
       const name = nameOf(entry);
       const focus = entryFocus(entry.id);
       const row = element("li", "navigation-shortcut");
@@ -675,16 +624,7 @@ export function navigationPanel(navigation, openPanel, icon, images, preferences
     }
 
     events.addEventListener("change", render, { signal });
-    navigation.onCatalogChanged(async () => {
-      try {
-        const current = await navigation.catalog();
-        if (signal.aborted) return;
-        catalog = current;
-        render();
-      } catch {
-        // The catalog browser shows the retry control.
-      }
-    }, signal);
+    navigation.onBookmarksChanged(render, signal);
     render();
     if (!draft && !pending && !reload) void load();
   }

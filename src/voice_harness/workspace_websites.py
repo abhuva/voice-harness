@@ -81,15 +81,6 @@ class WorkspaceWebsites:
         except (ValueError, RecursionError, VoiceError):
             raise VoiceError("Could not read the saved Web Viewer shortcuts.") from None
 
-    def catalog(self):
-        try:
-            shortcuts = self.read()["shortcuts"]
-        except (OSError, VoiceError):
-            return []
-        return [{"id": entry["id"], "title": entry["title"], "category": "Web",
-                 "summary": "Open a saved local site in Web Viewer.", "tags": ["web", "local site"]}
-                for entry in shortcuts]
-
     def allows_frame(self, scheme, host, port):
         with self._lock:
             return (scheme, host, port) in self._origins

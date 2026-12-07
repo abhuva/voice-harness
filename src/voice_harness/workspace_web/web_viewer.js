@@ -1,13 +1,13 @@
-import { button, field, status } from "./operator_forms.js";
-import { choiceList, element } from "./view.js";
+import { actionPopover, button, field, status } from "./operator_forms.js";
+import { element } from "./view.js";
 
 const endpoint = "/api/web-viewer";
 const title = "Web Viewer";
 const icon = "◎";
 
-function report(message, text, failed = false) {
+function report(message, text, kind) {
   message.textContent = text;
-  if (failed) message.dataset.kind = "error";
+  if (kind) message.dataset.kind = kind;
   else delete message.dataset.kind;
 }
 
@@ -33,14 +33,17 @@ export function webViewer(request, initial) {
 
   const type = {
     title, icon, singleton: false, minSize: { width: 330, height: 240 },
-    mount(root, view) {
+    mount(root, view, { accessory }) {
       const lifetime = new AbortController();
       const { signal } = lifetime;
       const panel = element("section", "web-viewer");
       const addressBar = element("form", "web-viewer-toolbar");
-      const address = field(addressBar, "Local URL", "text", {
+      addressBar.id = "web-viewer-address-" + view.id;
+      const address = Object.assign(element("input"), {
         inputMode: "url", spellcheck: false, maxLength: 2048, placeholder: "http://127.0.0.1:4998/",
       });
+      address.setAttribute("aria-label", "Local URL");
+      addressBar.append(address);
       const go = button(addressBar, "Go", undefined, true);
       go.type = "submit";
       const reload = button(addressBar, "Reload", () => {
@@ -48,66 +51,94 @@ export function webViewer(request, initial) {
         void show(shortcut?.url ?? current, shortcut);
       });
       reload.title = "Reload the starting URL";
-      const external = element("a", "button quiet", "Open in browser");
-      external.target = "_blank";
-      external.rel = "noopener noreferrer";
-      addressBar.append(external);
-
-      const shortcutBar = element("div", "web-viewer-toolbar");
-      const saved = field(shortcutBar, "Saved sites", "select");
-      const openSaved = button(shortcutBar, "Open site", () => {
-        const shortcut = selected();
-        if (shortcut) void show(shortcut.url, shortcut);
+      const bookmarks = button(addressBar, "Bookmarks ▾");
+      bookmarks.classList.add("web-viewer-bookmarks");
+      bookmarks.setAttribute("aria-label", "Bookmarks");
+      const bookmarkMenu = actionPopover(panel, "web-viewer-bookmarks-popover");
+      bookmarkMenu.bind(bookmarks, "Bookmarks", menu => {
+        if (!shortcuts.length) menu.append(element("p", "muted", readError || "No bookmarks yet."));
+        for (const shortcut of shortcuts) {
+          const item = button(menu, shortcut.title, () => {
+            bookmarkMenu.close();
+            void show(shortcut.url, shortcut);
+          });
+          item.title = shortcut.url;
+        }
       });
-      const add = button(shortcutBar, "Save shortcut…", () => editShortcut());
-      const edit = button(shortcutBar, "Edit shortcut…", () => editShortcut(selected()));
-      const retry = button(shortcutBar, "Reload shortcuts", async () => {
+
+      const bookmark = button(addressBar, "", () => editShortcut(bookmarkForAddress()));
+      bookmark.classList.add("web-viewer-bookmark");
+      bookmark.setAttribute("aria-haspopup", "dialog");
+      const retry = button(addressBar, "Retry", async () => {
         retry.disabled = true;
         try {
           await requestShortcuts();
-          if (!signal.aborted) report(message, current ? "" : "Enter a local URL.");
+          if (!signal.aborted) report(message, "");
         } catch (error) {
-          if (!signal.aborted) report(message, error.message, true);
+          if (!signal.aborted) report(message, error.message, "error");
         } finally {
           retry.disabled = false;
         }
       });
+      retry.title = "Reload bookmarks";
+      retry.setAttribute("aria-label", retry.title);
+
+      const toggle = button(accessory, "", () => view.setParams({ addressBarHidden: !addressBar.hidden }));
+      toggle.classList.add("web-viewer-toolbar-toggle");
+      toggle.setAttribute("aria-controls", addressBar.id);
 
       const dialog = element("dialog", "web-viewer-dialog");
-      const heading = element("h2", "", "Save site shortcut");
+      const heading = element("h2", "", "Save bookmark");
       heading.id = "web-shortcut-" + view.id;
       dialog.setAttribute("aria-labelledby", heading.id);
       const form = element("form", "dialog-stack");
-      const name = field(form, "Shortcut name", "text", { required: true, maxLength: 80 });
+      const name = field(form, "Bookmark name", "text", { required: true, maxLength: 80 });
       const destination = field(form, "Local URL", "text", { required: true, inputMode: "url", maxLength: 2048 });
       const actions = element("div", "dialog-actions");
-      const remove = button(actions, "Remove shortcut", () => void changeShortcut("remove"));
+      const remove = button(actions, "Remove bookmark", () => void changeShortcut("remove"));
       const cancel = button(actions, "Cancel", () => dialog.close());
-      const save = button(actions, "Save shortcut", undefined, true);
+      const save = button(actions, "Save bookmark", undefined, true);
       save.type = "submit";
       const dialogStatus = status(form);
       form.append(actions);
       dialog.append(heading, form);
-      panel.append(addressBar, shortcutBar);
-      const message = status(panel, readError || "Enter a local URL or choose a saved site.");
+      panel.append(addressBar);
+      const message = status(panel);
       message.classList.add("web-viewer-feedback");
       const page = element("div", "web-viewer-page");
       panel.append(page, dialog);
       root.append(panel);
 
       let current = "", currentShortcut, editing, loadTimer, pending = false, changing = false;
-      const selected = () => shortcuts.find(item => item.id === saved.value);
+
+      function bookmarkForAddress() {
+        const url = address.value.trim();
+        return shortcuts.find(item => item.url === url && item.id === currentShortcut?.id)
+          ?? shortcuts.find(item => item.url === url);
+      }
 
       function controls() {
-        choiceList(saved, [["", "Choose a site"], ...shortcuts.map(item => [item.id, item.title])],
-          selected()?.id ?? "");
+        const saved = Boolean(bookmarkForAddress());
+        bookmark.title = saved ? "Edit bookmark" : "Bookmark";
+        bookmark.setAttribute("aria-label", bookmark.title);
+        bookmark.toggleAttribute("data-bookmarked", saved);
+        bookmark.disabled = pending;
+        bookmarks.disabled = pending;
         go.disabled = pending;
         reload.disabled = pending || !current;
-        external.hidden = !current;
-        openSaved.disabled = pending || !saved.value;
-        add.disabled = edit.disabled = pending;
-        edit.hidden = !saved.value;
         retry.hidden = !readError;
+      }
+
+      function syncAddressBar() {
+        const hidden = view.params.addressBarHidden === true;
+        const expanded = String(!hidden);
+        if (toggle.getAttribute("aria-expanded") === expanded) return;
+        addressBar.hidden = hidden;
+        if (hidden) bookmarkMenu.close();
+        toggle.textContent = hidden ? "+" : "−";
+        toggle.title = hidden ? "Show address bar" : "Hide address bar";
+        toggle.setAttribute("aria-label", toggle.title);
+        toggle.setAttribute("aria-expanded", expanded);
       }
 
       function remember(shortcut) {
@@ -129,9 +160,7 @@ export function webViewer(request, initial) {
           if (signal.aborted) return;
           current = result.url;
           address.value = current;
-          external.href = current;
           const activeShortcut = shortcuts.find(item => item.id === shortcut?.id && item.url === current);
-          saved.value = activeShortcut?.id ?? "";
           const frame = element("iframe");
           frame.title = remember(activeShortcut);
           frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
@@ -139,7 +168,7 @@ export function webViewer(request, initial) {
           clearTimeout(loadTimer);
           loadTimer = setTimeout(() => {
             if (message.textContent === "Opening local site…")
-              report(message, "This site is taking longer to load. You can reload it or open it in your browser.");
+              report(message, "This site is taking longer to load. You can reload it.");
           }, 12000);
           frame.addEventListener("load", () => {
             if (page.firstChild !== frame) return;
@@ -150,7 +179,7 @@ export function webViewer(request, initial) {
           frame.src = current;
           page.replaceChildren(frame);
         } catch (error) {
-          if (!signal.aborted) report(message, error.message, true);
+          if (!signal.aborted) report(message, error.message, "error");
         } finally {
           pending = false;
           if (!signal.aborted) controls();
@@ -159,7 +188,7 @@ export function webViewer(request, initial) {
 
       function editShortcut(shortcut) {
         editing = shortcut;
-        heading.textContent = editing ? "Edit site shortcut" : "Save site shortcut";
+        heading.textContent = editing ? "Edit bookmark" : "Save bookmark";
         name.value = editing?.title ?? "";
         destination.value = editing?.url ?? address.value.trim();
         remove.hidden = !editing;
@@ -171,7 +200,7 @@ export function webViewer(request, initial) {
       async function changeShortcut(action) {
         if (changing) return;
         changing = cancel.disabled = remove.disabled = save.disabled = true;
-        report(dialogStatus, action === "save" ? "Saving shortcut…" : "Removing shortcut…");
+        report(dialogStatus, action === "save" ? "Saving bookmark…" : "Removing bookmark…");
         const id = editing?.id;
         try {
           const payload = id ? { action, id } : { action };
@@ -179,14 +208,14 @@ export function webViewer(request, initial) {
           const shortcut = await requestShortcuts(payload);
           if (signal.aborted) return;
           dialog.close();
-          report(message, shortcut ? "Shortcut saved. You can pin it from Navigation." : "Shortcut removed.");
+          report(message, shortcut ? "Bookmark saved." : "Bookmark removed.", "success");
           if (shortcut) {
-            saved.value = shortcut.id;
             if (current === shortcut.url) page.firstChild.title = remember(shortcut);
-            else if (!current || (id && currentShortcut?.id === id)) await show(shortcut.url, shortcut);
+            else if (!current || (id && (currentShortcut?.id === id || editing.url === current)))
+              await show(shortcut.url, shortcut);
           }
         } catch (error) {
-          if (!signal.aborted) report(dialogStatus, error.message, true);
+          if (!signal.aborted) report(dialogStatus, error.message, "error");
         } finally {
           changing = cancel.disabled = remove.disabled = save.disabled = false;
           if (!signal.aborted) controls();
@@ -197,18 +226,20 @@ export function webViewer(request, initial) {
         event.preventDefault();
         void show(address.value);
       });
-      saved.addEventListener("change", controls);
+      address.addEventListener("input", controls);
       form.addEventListener("submit", event => {
         event.preventDefault();
         void changeShortcut("save");
       });
       dialog.addEventListener("cancel", event => { if (changing) event.preventDefault(); });
       events.addEventListener("change", () => {
+        bookmarkMenu.close();
         if (currentShortcut && !shortcuts.some(item => item.id === currentShortcut.id)) remember();
         controls();
       }, { signal });
       controls();
-      if (readError) report(message, readError, true);
+      syncAddressBar();
+      if (readError) report(message, readError, "error");
       let initialized = false;
       function restore() {
         if (initialized || !view.visible || signal.aborted) return;
@@ -220,15 +251,21 @@ export function webViewer(request, initial) {
           void show(view.params.url);
         } else if (view.params.shortcut) {
           view.setTitle(title);
-          report(message, readError || "This saved site is unavailable. Choose a site or enter a local URL.", true);
+          report(message, readError || "This bookmark is unavailable. Enter a local URL in the address bar.", "error");
         }
       }
-      const unsubscribe = view.on("visibility", restore);
+      const unsubscribe = view.on("visibility", visible => {
+        if (visible) restore();
+        else bookmarkMenu.close();
+      });
+      const unsubscribeAddressBar = view.on("change", syncAddressBar);
       queueMicrotask(restore);
       return () => {
         lifetime.abort();
         clearTimeout(loadTimer);
         unsubscribe();
+        unsubscribeAddressBar();
+        toggle.remove();
       };
     },
   };

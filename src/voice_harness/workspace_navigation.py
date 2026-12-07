@@ -111,9 +111,8 @@ class NavigationChanged(VoiceError):
 
 
 class WorkspaceNavigation:
-    def __init__(self, path, extra_panels=lambda: []):
+    def __init__(self, path):
         self.path = path
-        self.extra_panels = extra_panels
         self._catalog_lock = Lock()
         self._catalog = None
         self._default = None
@@ -126,7 +125,7 @@ class WorkspaceNavigation:
                         or len(set(index)) != len(index)):
                     raise ValueError("Invalid panel catalog index.")
                 self._catalog = [describe_panel(panel_id) for panel_id in index]
-        return [*self._catalog, *self.extra_panels()]
+        return self._catalog
 
     @contextmanager
     def _locked(self):

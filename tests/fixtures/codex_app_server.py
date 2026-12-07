@@ -57,7 +57,10 @@ for line in sys.stdin:
                             "defaultReasoningEffort": "low"},
                            {"model": "fixture-next", "displayName": "Fixture Next", "isDefault": False,
                             "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
-                            "defaultReasoningEffort": "high"}]}
+                            "defaultReasoningEffort": "high"},
+                           {"model": "fixture-flex", "displayName": "Fixture Flex", "isDefault": False,
+                            "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
+                            "defaultReasoningEffort": "low"}]}
     elif method == "account/read":
         result = {"account": {"type": "fixture"}, "requiresOpenaiAuth": True}
     elif method == "skills/list":

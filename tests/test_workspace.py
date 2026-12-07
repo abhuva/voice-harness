@@ -13,14 +13,15 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, Qt, QUrl
-from PyQt6.QtGui import QImage
+from PyQt6.QtCore import QPoint, QPointF, Qt, QUrl
+from PyQt6.QtGui import QImage, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from voice_harness.contracts import VoiceError
 from voice_harness.code_graph import git
 from voice_harness.codex_service import CodexServer
+from voice_harness.local_file_updates import replace_document
 from voice_harness.monitor_ipc import MonitorServer
 from voice_harness.supernote_device import DeviceEntry
 from voice_harness.supernote_render import RenderedPage
@@ -41,6 +42,19 @@ def run_javascript(page, source):
     while not results and monotonic() < deadline:
         QTest.qWait(10)
     return results[0] if results else None
+
+
+def wheel_over(window, selector, delta, modifiers=Qt.KeyboardModifier.ShiftModifier):
+    web = window.web_view
+    x, y = run_javascript(web.page(), f"""(() => {{
+        const box = document.querySelector({json.dumps(selector)}).getBoundingClientRect();
+        return [box.x + box.width / 2, box.y + box.height / 2];
+    }})()""")
+    receiver = web.focusProxy()
+    position = web.mapToGlobal(QPoint(round(x), round(y)))
+    event = QWheelEvent(QPointF(receiver.mapFromGlobal(position)), QPointF(position), QPoint(), QPoint(0, delta),
+                        Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(receiver, event)
 
 
 class FixtureMonitor:
@@ -124,7 +138,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(image.save(str(path)))
         return path
 
-    def test_web_viewer_shortcuts_are_local_authenticated_and_available_to_navigation(self):
+    def existing_bookmark_links(self, identifier):
+        navigation = self.request("GET", "/api/navigation")[1]
+        navigation["revision"] = 1
+        navigation["groups"].append({"id": "fixture-sites", "name": "Fixture sites",
+                                     "shortcuts": [{"id": "fixture-link", "panel": identifier}]})
+        navigation["dock"] = [{"panel": identifier}]
+        path = self.server.navigation.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema": 3, **navigation}), encoding="utf-8")
+        return navigation
+
+    def test_web_viewer_bookmarks_are_local_and_existing_links_survive_catalog_removal(self):
         endpoint = "/api/web-viewer"
         self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
         self.assertEqual(self.request("PUT", endpoint, {"action": "open", "url": "http://localhost:4998/"},
@@ -150,18 +175,24 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(shortcut["title"], "Fixture ledger")
         self.assertEqual(self.request("GET", endpoint)[1], {"shortcuts": [shortcut]})
         self.assertFalse(self.server.websites.allows_frame("http", "127.0.0.1", 4999))
-        self.assertTrue(any(module["id"] == shortcut["id"] for module in self.request("GET", "/api/module-catalog")[1]))
+        self.assertNotIn(shortcut["id"], {module["id"] for module in self.request("GET", "/api/module-catalog")[1]})
         navigation = self.request("GET", "/api/navigation")[1]
         navigation["dock"] = [{"panel": shortcut["id"]}]
-        self.assertEqual(self.request("PUT", "/api/navigation", navigation)[0], 200)
+        self.assertEqual(self.request("PUT", "/api/navigation", navigation)[0], 409)
+
+        navigation = self.existing_bookmark_links(shortcut["id"])
+        navigation["groups"][-1]["shortcuts"][0]["label"] = "Ledger link"
+        code, saved = self.request("PUT", "/api/navigation", navigation)
+        self.assertEqual(code, 200)
+        self.assertEqual(saved["groups"][-1], navigation["groups"][-1])
 
         updated = {**payload, "title": "Renamed ledger", "id": shortcut["id"]}
         self.assertEqual(self.request("PUT", endpoint, updated)[1]["shortcut"]["id"], shortcut["id"])
         self.server = self.launch()
         self.assertEqual(self.request("GET", endpoint)[1]["shortcuts"][0]["title"], "Renamed ledger")
         self.assertEqual(self.request("GET", "/api/navigation/dock")[1]["dock"], navigation["dock"])
+        self.assertEqual(self.request("GET", "/api/navigation")[1]["groups"][-1], navigation["groups"][-1])
         self.assertEqual(self.request("PUT", endpoint, {"action": "remove", "id": shortcut["id"]})[1]["shortcuts"], [])
-        self.assertFalse(any(module["id"] == shortcut["id"] for module in self.request("GET", "/api/module-catalog")[1]))
 
     def test_invalid_web_viewer_shortcuts_leave_the_modules_catalog_available(self):
         shortcut_path = self.server.websites.path
@@ -243,6 +274,12 @@ class WorkspaceTests(unittest.TestCase):
             self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{site.server_port}/"
         blocked_url = f"http://127.0.0.1:{other.server_port}/blocked"
+        pinned_url = url + "pinned"
+        code, result = self.request("PUT", "/api/web-viewer",
+                                    {"action": "save", "title": "Pinned site", "url": pinned_url})
+        self.assertEqual(code, 200)
+        pinned_site = result["shortcut"]
+        self.existing_bookmark_links(pinned_site["id"])
         redirect_decisions = []
 
         def allow_web_frame(scheme, host, port):
@@ -283,7 +320,30 @@ class WorkspaceTests(unittest.TestCase):
         wait_js(f"!!{launch}")
         javascript(f"{launch}.click()")
         viewer = "document.querySelector('.web-viewer')"
+        toolbar = f"{viewer}.querySelector('.web-viewer-toolbar')"
+        bookmark = f"{viewer}.querySelector('.web-viewer-bookmark')"
+        bookmarks = f"{toolbar}.querySelector('.web-viewer-bookmarks')"
+        menu = f"{viewer}.querySelector('.web-viewer-bookmarks-popover')"
+        toggle = "document.querySelector('.web-viewer-toolbar-toggle')"
         wait_js(f"!!{viewer}")
+        self.assertEqual(javascript(f"{viewer}.querySelectorAll('.web-viewer-toolbar').length"), 1)
+        self.assertFalse(javascript(f"!!{viewer}.querySelector('select')"))
+        self.assertFalse(javascript(f"!!{toolbar}.querySelector('a')"))
+        wait_js(f"{toggle}?.getAttribute('aria-expanded') === 'true'")
+
+        def click(control):
+            x, y = javascript(f"""(() => {{
+                const box = {control}.getBoundingClientRect();
+                return [box.x + box.width / 2, box.y + box.height / 2];
+            }})()""")
+            QTest.mouseClick(window.web_view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
+
+        click(bookmarks)
+        wait_js(f"{menu}.matches(':popover-open') && {menu}.querySelector('button').textContent === 'Pinned site'")
+        click(f"{menu}.querySelector('button')")
+        wait_for(lambda: site_frame(pinned_url), "The bookmark did not load in the blank viewer.")
+        wait_js(f"!{menu}.matches(':popover-open')")
+        self.assertEqual(javascript("document.querySelectorAll('.web-viewer').length"), 1)
 
         def enter(address):
             javascript(f"""(() => {{
@@ -305,42 +365,84 @@ class WorkspaceTests(unittest.TestCase):
                  "The framed site did not render its form.")
         site_frame(url).runJavaScript("document.querySelector('form').requestSubmit()")
         wait_for(form_received.is_set, "The framed site could not submit its own form.")
-        wait_js(f"{viewer}.querySelector('a').href === {json.dumps(url)}")
-        x, y = javascript(f"""(() => {{
-            const box = {viewer}.querySelector('a').getBoundingClientRect();
-            return [box.x + box.width / 2, box.y + box.height / 2];
+
+        height = javascript(f"""(() => {{
+            window.webViewerFixtureFrame = {viewer}.querySelector('iframe');
+            return window.webViewerFixtureFrame.getBoundingClientRect().height;
         }})()""")
-        with patch("voice_harness.workspace_window.QDesktopServices.openUrl", return_value=True) as open_url:
-            QTest.mouseClick(window.web_view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
-            wait_for(lambda: open_url.called, "The browser action did not hand off the local URL.")
-            open_url.assert_called_once_with(QUrl(url))
-        javascript(f"[...{viewer}.querySelectorAll('button')].find(button => button.textContent === 'Save shortcut…').click()")
+        click(toggle)
+        wait_js(f"{toolbar}.hidden && {toggle}.getAttribute('aria-expanded') === 'false'")
+        self.assertGreater(javascript(f"{viewer}.querySelector('iframe').getBoundingClientRect().height"), height)
+        click(toggle)
+        wait_js(f"!{toolbar}.hidden && {toggle}.getAttribute('aria-expanded') === 'true'")
+        self.assertTrue(javascript(f"{viewer}.querySelector('iframe') === window.webViewerFixtureFrame"))
+
+        frame_width = javascript("webViewerFixtureFrame.getBoundingClientRect().width")
+        submitted_url = url + "search?q=fixture"
+        wait_for(lambda: site_frame(submitted_url), "The submitted page did not load.")
+        viewport_width = run_javascript(site_frame(submitted_url), "innerWidth")
+        wheel_over(window, ".web-viewer iframe", 120)
+        wait_js(f"{viewer}.closest('.panel-content-zoom').style.zoom === '1.1'")
+        wait_for(lambda: run_javascript(site_frame(submitted_url), "innerWidth") < viewport_width,
+                 "The embedded site did not reflow to the zoomed viewport.")
+        self.assertAlmostEqual(javascript("webViewerFixtureFrame.getBoundingClientRect().width"), frame_width, delta=1)
+        self.assertTrue(javascript(f"{viewer}.querySelector('iframe') === window.webViewerFixtureFrame"))
+        run_javascript(site_frame(submitted_url), "document.body.style.minHeight = '2000px'")
+        wheel_over(window, ".web-viewer iframe", -120, Qt.KeyboardModifier.NoModifier)
+        wait_for(lambda: run_javascript(site_frame(submitted_url), "scrollY > 0"), "The site did not scroll normally.")
+
+        javascript(f"{bookmark}.click()")
         wait_js(f"{viewer}.querySelector('dialog').open")
         javascript(f"""{viewer}.querySelector('dialog input').value = 'Fixture site';
             {viewer}.querySelector('dialog form').requestSubmit();""")
-        wait_js(f"{viewer}.querySelector('select').selectedOptions[0].textContent === 'Fixture site'")
-        self.assertEqual(self.request("GET", "/api/web-viewer")[1]["shortcuts"][0]["url"], url)
+        wait_js(f"!{viewer}.querySelector('dialog').open && {bookmark}.getAttribute('aria-label') === 'Edit bookmark'")
+        saved = self.request("GET", "/api/web-viewer")[1]["shortcuts"]
+        self.assertEqual([(site["title"], site["url"]) for site in saved],
+                         [("Pinned site", pinned_url), ("Fixture site", url)])
+        javascript(f"{bookmark}.click()")
+        wait_js(f"{viewer}.querySelector('dialog[open] h2')?.textContent === 'Edit bookmark'")
+        self.assertEqual(javascript(f"{viewer}.querySelector('dialog input').value"), "Fixture site")
+        javascript(f"{viewer}.querySelector('dialog').close()")
+
+        click(bookmarks)
+        wait_js(f"{menu}.matches(':popover-open') && {menu}.querySelectorAll('button').length === 2")
+        self.assertAlmostEqual(javascript(f"{menu}.getBoundingClientRect().top"),
+                               javascript(f"{bookmarks}.getBoundingClientRect().bottom") + 4, delta=1)
+        click(f"{menu}.querySelector('button')")
+        wait_for(lambda: site_frame(pinned_url), "The bookmark did not replace the site in the current viewer.")
+        wait_js(f"!{menu}.matches(':popover-open')")
         javascript("document.querySelector('#open-navigation').click()")
-        pin = "document.querySelector('button[aria-label=\"Pin Fixture site to Dock\"]')"
-        wait_js(f"!!{pin} && !{pin}.disabled")
-        javascript(f"{pin}.click()")
-        javascript("[...document.querySelectorAll('button')].find(button => button.textContent === 'Save navigation').click()")
-        dock = "document.querySelector('#workspace-dock [aria-label=\"Open Fixture site\"]')"
-        wait_js(f"!!{dock}")
-        javascript(f"{dock}.click()")
+        wait_js("!!document.querySelector('.navigation-catalog [data-module=webViewer]')")
+        self.assertFalse(javascript("""!!document.querySelector('.navigation-catalog [data-module^="web-site-"]')"""))
+        dock = "document.querySelector('#workspace-dock [aria-label=\"Open Pinned site\"]')"
+        sidebar = f"""document.querySelector('#workspace-sidebar [data-panel="{pinned_site["id"]}"]')"""
+        wait_js(f"!!{dock} && !!{sidebar}")
+        self.assertEqual(javascript(f"{dock}.title"), "Pinned site")
+        self.assertIn("Pinned site", javascript(f"{sidebar}.textContent"))
+        for control in (dock, sidebar):
+            javascript(f"{control}.click()")
         self.assertEqual(javascript("document.querySelectorAll('.web-viewer').length"), 1)
-        shortcut = self.request("GET", "/api/web-viewer")[1]["shortcuts"][0]
+        javascript(f"{toggle}.click()")
 
         def resume_saved():
             resume = self.request("GET", "/api/workspaces")[1]["resume"] or {}
-            return any(view.get("params", {}).get("shortcut") == shortcut["id"]
-                       for view in resume.get("views", {}).values())
+            return any(params.get("shortcut") == pinned_site["id"] and params.get("addressBarHidden") is True
+                       and params.get("contentZoom") == 110
+                       for params in (view.get("params", {}) for view in resume.get("views", {}).values()))
 
-        wait_for(resume_saved, "The working layout did not retain the site shortcut.")
+        wait_for(resume_saved, "The working layout did not retain the bookmark, address bar, and zoom settings.")
         window = open_window()
         wait_js(f"!!{dock}")
-        wait_for(lambda: site_frame(url), "The Web Viewer did not resume with the working layout.")
+        wait_for(lambda: site_frame(pinned_url), "The Web Viewer did not resume with the working layout.")
+        wait_js(f"{toolbar}.hidden && {toggle}.getAttribute('aria-expanded') === 'false'")
+        wait_js(f"{viewer}.closest('.panel-content-zoom').style.zoom === '1.1'")
+        javascript(f"""(() => {{
+            const tab = {viewer}.closest('[role=tabpanel]').getAttribute('aria-labelledby');
+            document.getElementById(tab).querySelector('[data-trellis-part=tab-close]').click();
+        }})()""")
+        wait_js(f"!{viewer}")
         javascript(f"{dock}.click()")
+        wait_for(lambda: site_frame(pinned_url), "The existing Dock link did not open a new viewer.")
         self.assertEqual(javascript("document.querySelectorAll('.web-viewer').length"), 1)
 
         javascript("""{
@@ -357,7 +459,7 @@ class WorkspaceTests(unittest.TestCase):
         javascript(f"{launch}.click()")
         blank = "[...document.querySelectorAll('.web-viewer')].find(panel => !panel.querySelector('iframe'))"
         wait_js(f"!!{blank}")
-        javascript(f"[...({blank}).querySelectorAll('button')].find(button => button.textContent === 'Save shortcut…').click()")
+        javascript(f"({blank}).querySelector('.web-viewer-bookmark').click()")
         javascript(f"""(() => {{
             const dialog = ({blank}).querySelector('dialog');
             const [name, address] = dialog.querySelectorAll('input');
@@ -486,6 +588,7 @@ class WorkspaceTests(unittest.TestCase):
                 "text": "Record a reconnect idea.\n\nPrepare a report."}
         self.assertEqual(self.request("PUT", "/api/editor", edit)[0], 200)
         self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 2}))
+        self.assertEqual(self.server.tasks.inbox.read_bytes(), b"")
         self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 0}))
         first, second = self.request("GET", endpoint)[1]["tasks"]
         self.assertNotIn("source", first)
@@ -510,6 +613,7 @@ class WorkspaceTests(unittest.TestCase):
             code, result = self.request("PUT", endpoint, {"action": "process-inbox"})
         self.assertEqual((code, result["added"]), (200, 1))
         self.assertIn("Markdown", result["warning"])
+        self.assertEqual(self.server.tasks.inbox.read_bytes(), b"")
         self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 0}))
         self.assertEqual(len(self.request("GET", endpoint)[1]["tasks"]), 1)
 
@@ -543,13 +647,54 @@ class WorkspaceTests(unittest.TestCase):
         click("Open inbox")
         inbox = '.file-editor-source[aria-label="Edit inbox.md"]'
         wait_for(f"!!document.querySelector({json.dumps(inbox)})")
-        javascript(f"""(() => {{ const editor = document.querySelector({json.dumps(inbox)});
-            editor.value = 'Investigate reconnect'; editor.dispatchEvent(new Event('input')); }})()""")
-        wait_for("document.querySelector('.file-editor-status')?.textContent === 'Saved'")
-        self.assertEqual((self.root / "var" / "tasks" / "inbox.md").read_text("utf-8"), "Investigate reconnect")
+
+        def write_inbox(text):
+            javascript(f"""(() => {{ const editor = document.querySelector({json.dumps(inbox)});
+                editor.value = {json.dumps(text)}; editor.dispatchEvent(new Event('input')); }})()""")
+            wait_for("document.querySelector('.file-editor-status')?.textContent === 'Saved'")
+            self.assertEqual(self.server.tasks.inbox.read_text("utf-8"), text)
+
+        write_inbox("Investigate reconnect")
+        javascript("""{
+            const send = window.fetch;
+            window.fetch = (url, options) => {
+                if (url !== '/api/editor' || JSON.parse(options?.body ?? '{}').action !== 'read')
+                    return send(url, options);
+                window.fetch = send;
+                return new Promise(resolve => {
+                    window.releaseInboxRead = () => resolve({ ok: true, json() {
+                        window.staleInboxReadDelivered = true;
+                        return { text: 'Intermediate inbox edit', revision: 'intermediate-revision' };
+                    } });
+                });
+            };
+        }""")
+        wait_for("!!window.releaseInboxRead")
+        write_inbox("Intermediate inbox edit")
+        write_inbox("Investigate reconnect")
+        javascript("window.releaseInboxRead()")
+        wait_for("window.staleInboxReadDelivered === true")
+        self.assertEqual(javascript(f"document.querySelector({json.dumps(inbox)}).value"), "Investigate reconnect")
+
         click("Tasks")
         click("Process inbox", ".task-toolbar button")
         wait_for("document.querySelector('.task-title')?.textContent === 'Investigate reconnect'")
+        wait_for(f"document.querySelector({json.dumps(inbox)})?.value === ''")
+        self.assertEqual(self.server.tasks.inbox.read_bytes(), b"")
+
+        click("Add task", ".task-toolbar button")
+        wait_for("!!document.querySelector('dialog[open][aria-label=\"Add task\"]')")
+        javascript("document.querySelector('dialog[open] input').value = 'Manual fixture task';"
+                   "document.querySelector('dialog[open] form').requestSubmit()")
+        wait_for("document.querySelector('.task-detail-heading h3')?.textContent === 'Manual fixture task'")
+        click("Delete task", ".task-actions button")
+        wait_for("!!document.querySelector('dialog[open][aria-label=\"Delete task\"]')")
+        click("Cancel", "dialog[open] button")
+        self.assertEqual(javascript("document.querySelector('.task-detail-heading h3').textContent"), "Manual fixture task")
+        click("Delete task", ".task-actions button")
+        click("Delete task", "dialog[open] button")
+        wait_for("!document.querySelector('.task-detail-heading') && document.querySelectorAll('.task-title').length === 1")
+
         click("Investigate reconnect", ".task-title")
         wait_for("document.querySelector('.task-detail-heading h3')?.textContent === 'Investigate reconnect'")
         click("Add subtask", ".task-actions button")
@@ -729,22 +874,21 @@ class WorkspaceTests(unittest.TestCase):
         second = WorkspaceDocuments(explorer)
         one, two = first.change(opening), second.change(opening)
         writing, release = Event(), Event()
-        replace = first._replace
 
         def held_replace(*args):
             writing.set()
             self.assertTrue(release.wait(2))
-            return replace(*args)
+            return replace_document(*args)
 
         def save(editor, opened, text):
             return editor.change({"action": "save", "document": opened["document"],
                                   "revision": opened["revision"], "text": text})
 
-        with patch.object(first, "_replace", side_effect=held_replace), ThreadPoolExecutor(1) as pool:
+        with patch("voice_harness.workspace_documents.replace_document", side_effect=held_replace), ThreadPoolExecutor(1) as pool:
             write = pool.submit(save, first, one, "First draft")
             try:
                 self.assertTrue(writing.wait(2))
-                with self.assertRaisesRegex(VoiceError, "Another Monitor window"):
+                with self.assertRaisesRegex(VoiceError, "Another operation"):
                     save(second, two, "Second draft")
             finally:
                 release.set()
@@ -1012,8 +1156,9 @@ class WorkspaceTests(unittest.TestCase):
 
         original_bytes = note.read_bytes()
         external = (
-            '---\n# External edit\n---\n\n' + 'Long preview paragraph.\n\n' * 40 +
-            '[Jump](#external-edit) [**Linked note**](<linked note.md#target>) '
+            '---\n# External edit\n---\n\n' + 'Long preview paragraph.\n\n' * 12 +
+            '## Section to jump to\n\n' + 'Long preview paragraph.\n\n' * 28 +
+            '[Jump](#section-to-jump-to) [**Linked note**](<linked note.md#target>) '
             '[Plain](plain.txt) [Report](report.pdf) <https://example.test/>\n\n'
             '`[Literal](plain.txt)`\n'
         )
@@ -1082,8 +1227,13 @@ class WorkspaceTests(unittest.TestCase):
         })()"""))
         click_link("https://example.test/")
         wait_for("document.querySelector('.file-editor-link-status').textContent.includes('A web viewer')")
+        wheel_over(window, ".file-editor-preview", 120)
+        wait_for("document.querySelector('.file-editor-preview').currentCSSZoom > 1")
         click_link("Jump")
-        wait_for("document.activeElement?.textContent === 'External edit'")
+        wait_for("document.activeElement?.textContent === 'Section to jump to'")
+        self.assertAlmostEqual(javascript("document.activeElement.getBoundingClientRect().top"),
+                               javascript("document.querySelector('.file-editor-preview').getBoundingClientRect().top"),
+                               delta=2)
         click_link("Linked note")
         wait_for("""document.querySelector('[aria-label="Rendered linked note.md"] h1')?.textContent === 'Target'""")
         click_link("Linked note")
@@ -1222,6 +1372,67 @@ class WorkspaceTests(unittest.TestCase):
             callbacks[1]("ready")
             self.assertFalse(window.isVisible())
             warning.assert_called_once()
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_shift_wheel_changes_only_the_hovered_tabs_content_size(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        fixture = {"schema": 1, "version": 1, "floating": [], "hidden": []}
+        layout = {
+            **fixture,
+            "root": {"kind": "split", "id": "row", "axis": "x", "weights": [.5, .5], "children": [
+                {"kind": "panel", "id": "nodes", "views": ["nodes"], "selected": "nodes"},
+                {"kind": "panel", "id": "activity", "views": ["activity"], "selected": "activity"},
+            ]},
+            "views": {"nodes": {"type": "nodes"}, "activity": {"type": "window-group", "title": "Activity"}},
+            "monitorGroups": {"activity": {
+                **fixture, "root": {"kind": "panel", "id": "logs", "views": ["log", "timeline"], "selected": "log"},
+                "views": {"log": {"type": "log"}, "timeline": {"type": "timeline"}},
+            }},
+        }
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        log_text = '[role="tabpanel"][data-view="log"] .empty'
+        text_height = f"document.querySelector({json.dumps(log_text)})?.getBoundingClientRect().height"
+        wait_for(f"{text_height} > 0")
+        initial_height = javascript(text_height)
+        panels = "[...document.querySelectorAll('[data-trellis-part=panel]')].map(el => el.getBoundingClientRect().toJSON())"
+        initial_panels = javascript(panels)
+        wheel_over(window, log_text, 120)
+        wait_for(f"{text_height} > {initial_height}")
+        self.assertEqual(javascript(panels), initial_panels)
+        self.assertEqual(javascript("document.querySelector('[data-view=nodes] .panel-content-zoom').style.zoom"), "")
+
+        javascript("document.querySelector('[role=tab][data-view=timeline]').click()")
+        self.assertEqual(javascript("document.querySelector('[data-view=timeline] .panel-content-zoom').style.zoom"), "")
+        javascript("document.querySelector('[role=tab][data-view=log]').click()")
+        wait_for(f"{text_height} > {initial_height}")
+        wheel_over(window, '[role="tab"][data-view="log"]', -120)
+        wait_for(f"{text_height} === {initial_height}")
+        wheel_over(window, log_text, -120)
+        wait_for(f"{text_height} < {initial_height}")
+        self.assertEqual(javascript(panels), initial_panels)
+        javascript("""document.addEventListener('wheel', event => {
+            if (event.target.closest('#workspace-sidebar-toggle'))
+                window.outsidePanelWheel = event.shiftKey && !!(event.deltaX || event.deltaY);
+        }, {capture: true});
+        requestAnimationFrame(() => { window.outsideWheelListenerReady = true; });""")
+        wait_for("window.outsideWheelListenerReady === true")
+        wheel_over(window, "#workspace-sidebar-toggle", 120)
+        wait_for("window.outsidePanelWheel === true")
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_explorer_wheel_zoom_skips_icon_only_content_layout(self):
