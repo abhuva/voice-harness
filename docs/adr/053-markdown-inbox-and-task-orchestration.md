@@ -20,8 +20,12 @@ We kept capture in `var/tasks/inbox.md` and stored tasks, dependencies,
 operator rules, attempt references, and progress in local SQLite. The workspace
 contains a fixed Inbox editor and a Tasks panel. The harness produces a Markdown
 document per task and subtask from saved progress and results. Operators edit
-briefs and add notes through Tasks. One stored record supplies the panel and the
-Markdown documents.
+briefs, add notes, and create or delete tasks through Tasks. One stored record
+supplies the panel and the Markdown documents. Inbox processing commits tasks
+and capture receipts before moving the processed file into a local archive.
+The archive records which batch rotated if intake stops partway through. The
+editor and intake share a file lock. Intake keeps the exact file it moved and
+leaves a newly written inbox in place for the next pass.
 
 The headless task orchestrator selects ready work under explicit operator rules.
 An optional local model proposes briefs, subtasks, and dependencies. The task

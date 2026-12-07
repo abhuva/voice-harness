@@ -69,6 +69,64 @@ export function button(root, name, action, primary = false) {
   return control;
 }
 
+export function positionPopover(popover, trigger) {
+  const { left, top, bottom } = trigger.getBoundingClientRect();
+  const { width, height } = popover.getBoundingClientRect();
+  const zoom = popover.currentCSSZoom ?? 1;
+  const x = Math.max(4, Math.min(left, innerWidth - width - 4));
+  const y = Math.max(4, bottom + height + 4 <= innerHeight ? bottom + 4 :
+    Math.min(top - height - 4, innerHeight - height - 4));
+  popover.style.left = `${x / zoom}px`;
+  popover.style.top = `${y / zoom}px`;
+}
+
+export function actionPopover(root, className) {
+  const popover = element("div", `workspace-popover ${className}`);
+  popover.setAttribute("popover", "auto");
+  popover.setAttribute("role", "dialog");
+  popover.id = "workspace-action-" + crypto.randomUUID();
+  root.append(popover);
+  let anchor;
+
+  popover.addEventListener("beforetoggle", event => {
+    if (event.newState === "closed") {
+      anchor?.setAttribute("aria-expanded", "false");
+      anchor = undefined;
+    }
+  });
+
+  function close() {
+    if (popover.matches(":popover-open")) popover.hidePopover();
+  }
+
+  function show(trigger, label, content) {
+    close();
+    anchor = trigger;
+    popover.setAttribute("aria-label", label);
+    popover.replaceChildren();
+    content(popover);
+    trigger.focus({ preventScroll: true });
+    popover.showPopover();
+    trigger.setAttribute("aria-expanded", "true");
+    positionPopover(popover, trigger);
+    popover.querySelector("input, select, button:not(:disabled)")?.focus({ preventScroll: true });
+  }
+
+  function bind(trigger, label, content) {
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-controls", popover.id);
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.addEventListener("click", () => show(trigger, label, content));
+    trigger.addEventListener("contextmenu", event => {
+      if (trigger.disabled) return;
+      event.preventDefault();
+      show(trigger, label, content);
+    });
+  }
+
+  return { show, close, bind };
+}
+
 export function choice(input, items, fallback = "") {
   const old = input.value;
   choiceList(input, items, items.some(([key]) => key === old) ? old : fallback);

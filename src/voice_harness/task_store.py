@@ -9,9 +9,12 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from stat import S_IMODE, S_IWRITE
 from uuid import uuid4
 
 from .contracts import VoiceError
+from .local_file_updates import document_lock
+from .local_files import DocumentVersion, local_file
 from .node_protocol import Offer
 from .review_contract import valid_path
 from .task_prompts import DEFAULT_PROMPT, PlanningPrompt, prompt_path, read_prompt, seed_prompt
@@ -132,11 +135,7 @@ class TaskStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         if self.directory.resolve() != self.directory or self.database.is_symlink():
             raise VoiceError("Task state must stay in the local task directory.")
-        if not self.inbox.exists():
-            try:
-                self.inbox.touch(exist_ok=False)
-            except FileExistsError:
-                pass
+        self.ensure_inbox()
         if self.prepared and self.database.is_file():
             return
         with self.connect() as db:
@@ -147,6 +146,13 @@ class TaskStore:
                 CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
         self.prepared = True
+
+    def ensure_inbox(self, mode=0o600):
+        if not self.inbox.exists():
+            try:
+                self.inbox.touch(mode=mode, exist_ok=False)
+            except FileExistsError:
+                pass
 
     @contextmanager
     def connect(self, *, write=False):
@@ -201,7 +207,7 @@ class TaskStore:
         with self.connect(write=True) as db:
             self.setting(db, "intake", message)
 
-    def capture(self, text):
+    def capture(self, text, *, drain=None):
         counts = Counter()
         added = 0
         with self.connect(write=True) as db:
@@ -220,7 +226,70 @@ class TaskStore:
                     self.put(db, task, initial=True)
                     added += 1
             self.setting(db, "intake", "")
+            if drain is not None:
+                self.setting(db, "inbox-drain", drain)
         return added
+
+    def inbox_archive(self, generation):
+        directory = self.directory / "inbox-archive"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.resolve() != directory:
+            raise VoiceError("The inbox archive must be local to the task store.")
+        return directory / f"{ident(generation)}.md"
+
+    def retire_inbox_receipts(self):
+        with self.connect(write=True) as db:
+            db.execute("DELETE FROM capture")
+            db.execute("DELETE FROM setting WHERE key = 'inbox-drain'")
+            self.setting(db, "intake", "")
+
+    def finish_inbox_drain(self, archived, revision, result):
+        self.ensure_inbox(S_IMODE(archived.lstat().st_mode))
+        try:
+            version = DocumentVersion.read(local_file(archived.parent, (archived.name,)))
+        except VoiceError as exc:
+            result["warning"] = f"A newer inbox edit is preserved in inbox-archive/{archived.name}. {exc}"
+        else:
+            if version.revision != revision:
+                result["added"] += self.capture(version.text)
+        self.retire_inbox_receipts()
+
+    def process_inbox(self, revision=None):
+        entry = self.directory, (self.inbox.name,)
+        with document_lock(self.inbox):
+            result = {"added": 0}
+            with self.connect() as db:
+                pending = db.execute("SELECT value FROM setting WHERE key = 'inbox-drain'").fetchone()
+            if pending is not None:
+                drain = json.loads(pending[0])
+                archived = self.inbox_archive(drain["id"])
+                if archived.exists():
+                    self.finish_inbox_drain(archived, drain["revision"], result)
+                    if result.get("warning"):
+                        return result
+            path = local_file(*entry)
+            current = DocumentVersion.read(path)
+            if revision is not None and current.revision != revision:
+                return result if result["added"] or result.get("warning") else None
+            if not current.text:
+                self.retire_inbox_receipts()
+                return result
+
+            generation = uuid4().hex
+            archived = self.inbox_archive(generation)
+            result["added"] += self.capture(current.text, drain={"id": generation, "revision": current.revision})
+            try:
+                if DocumentVersion.read(local_file(*entry)).revision != current.revision:
+                    result["warning"] = "Notes were saved. The inbox changed during capture and still needs processing."
+                    return result
+                if not path.stat().st_mode & S_IWRITE:
+                    raise OSError("Inbox is read-only")
+                # Move the exact file at the path into the archive. A later writer can create a new inbox.
+                path.rename(archived)
+                self.finish_inbox_drain(archived, current.revision, result)
+            except (OSError, sqlite3.Error, VoiceError):
+                result["warning"] = "Notes were saved. Could not finish clearing inbox.md. Check the file and retry."
+            return result
 
     def snapshot(self, *, summary=False):
         with self.connect() as db:
@@ -264,6 +333,19 @@ class TaskStore:
                             item["state"] = "untriaged"
                             self.put(db, item)
                 return {}
+            if action == "add":
+                automatic = data.get("automatic", True)
+                if type(automatic) is not bool:
+                    raise ValueError
+                task = new_task(data)
+                if "id" in data:
+                    key = ident(data["id"])
+                    if db.execute("SELECT 1 FROM task WHERE id=?", (key,)).fetchone():
+                        return {"id": key}
+                    task["id"] = key
+                task["automatic"] = automatic
+                self.put(db, task, initial=True)
+                return {"id": task["id"]}
             tasks = self.tasks(db)
             task = tasks.get(ident(data.get("id")))
             if task is None:
@@ -319,6 +401,9 @@ class TaskStore:
             task.update(state="cancelling", reason="Stopping the active attempt.")
         elif active:
             raise VoiceError("Stop the current attempt before changing the task.")
+        elif action == "delete":
+            self.delete(db, tasks, task)
+            return
         elif action == "edit":
             task.update(fields(data))
             if type(data.get("automatic")) is not bool:
@@ -344,6 +429,32 @@ class TaskStore:
         else:
             raise VoiceError("That action is unavailable for this task.")
         self.put(db, task)
+
+    def delete(self, db, tasks, task):
+        key, parent = task["id"], task["parent"]
+        for item in tasks.values():
+            if item["id"] == key:
+                continue
+            is_parent, is_child = item["id"] == parent, item["parent"] == key
+            prerequisite = key in item["dependencies"]
+            if not (is_parent or is_child or prerequisite):
+                continue
+            if is_child:
+                item["parent"] = parent
+            if prerequisite:
+                item["dependencies"] = [dependency for dependency in item["dependencies"] if dependency != key]
+            if item["state"] == "ready" and (is_parent or prerequisite and task["state"] != "done"):
+                reason = f"Review the task after removing {task['title']} from its prerequisites or subtasks."
+                item.update(state="needs_you", reason=reason, requested=False)
+                self.add_note(item, "Harness", reason)
+            self.put(db, item)
+        if self.documents.resolve() != self.documents:
+            raise VoiceError("The task document directory must be local to the task store.")
+        try:
+            (self.documents / f"{key}.md").unlink(missing_ok=True)
+        except OSError:
+            raise VoiceError("Could not remove the task's Markdown document. Check the file and retry.") from None
+        db.execute("DELETE FROM task WHERE id=?", (key,))
 
     def transition(self, db, tasks, task, action):
         edges, _ = task_graph(tasks)
@@ -381,6 +492,8 @@ class TaskStore:
     def stage(self, key, attempt, reason):
         with self.connect(write=True) as db:
             row = db.execute("SELECT body FROM task WHERE id=?", (key,)).fetchone()
+            if row is None:
+                return
             task = json.loads(row[0])
             if task["attempt"]["id"] == attempt and task["state"] == "running" and task["reason"] != reason:
                 task["reason"] = reason

@@ -83,13 +83,16 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
       const edit = formDialog(panel, "Edit task");
       const note = formDialog(panel, "Add a progress note");
       const addSubtask = formDialog(panel, "Add subtask");
+      const remove = formDialog(panel, "Delete task");
 
+      const add = button(toolbar, "Add task", () => showEdit(), true);
       button(toolbar, "Open inbox", openInbox);
       const process = button(toolbar, "Process inbox", () => perform(async () => {
         await editors.flushInbox();
         const result = await send({ action: "process-inbox" });
+        await editors.refreshInbox();
         const capture = result.added ? `Captured ${result.added} ${result.added === 1 ? "note" : "notes"}.` : "No new inbox notes.";
-        return [capture, result.warning].filter(Boolean).join(" ");
+        return { message: [capture, result.warning].filter(Boolean).join(" ") };
       }));
       button(toolbar, "Task Settings", openSettings);
       button(toolbar, "Refresh", () => void refresh());
@@ -99,18 +102,19 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
       async function perform(action) {
         if (busy) return;
         busy = true;
-        process.disabled = true;
+        add.disabled = process.disabled = true;
         actionError = "";
         showStatus("Saving…");
         try {
-          message = await action() ?? "Saved.";
-          await refresh(true);
+          const result = await action();
+          message = result.message ?? "Saved.";
+          await refresh(true, result.select);
         } catch (failure) {
           actionError = failure.message;
           if (failure.status === 409) await refresh(true);
         } finally {
           busy = false;
-          process.disabled = false;
+          add.disabled = process.disabled = false;
           showStatus();
         }
       }
@@ -120,7 +124,7 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
         feedback.hidden = !feedback.textContent;
       }
 
-      async function refresh(forced = false) {
+      async function refresh(forced = false, selectTask) {
         if (signal.aborted || refreshing && !forced) return;
         if (forced && refreshing) {
           await refreshing;
@@ -133,6 +137,8 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
             items = new Map(snapshot.tasks.map(task => [task.id, task]));
             rules = snapshot.rules;
             intake = snapshot.intake;
+            if (selectTask && items.has(selectTask)) selectDetail(selectTask);
+            else if (selected && !items.has(selected)) selectDetail(null);
             choiceList(project, [["", "All projects"], ...[...new Set(snapshot.tasks.map(task => task.project)
               .filter(Boolean))].sort().map(name => [name, name])], project.value);
             renderList();
@@ -214,20 +220,25 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
           row.cells[1].dataset.state = task.display;
           setText(row.cells[2], priorities.find(([key]) => Number(key) === task.priority)?.[1]);
         });
-        setText(empty, visible.length ? "" : items.size ? "No tasks match these filters." : "Write a note in inbox.md to get started.");
+        setText(empty, visible.length ? "" : items.size ? "No tasks match these filters." : "No tasks yet.");
         empty.hidden = !!visible.length;
         const attention = all.filter(task => ["needs_you", "needs_review"].includes(task.display)).length;
         const label = attention ? `${attention} need attention` : undefined;
         if (view.badge?.label !== label) view.setBadge(label ? { label, dot: true, tone: "warn" } : null);
       }
 
-      function choose(id) {
-        if (!items.has(id)) return;
-        const generation = ++selectionGeneration;
+      function selectDetail(id) {
+        selectionGeneration++;
         selected = id;
         shownRevision = null;
+        details.replaceChildren(element("p", "muted", id ? "Loading task…" : "Select a task to see its brief and progress."));
+      }
+
+      function choose(id) {
+        if (!items.has(id)) return;
+        selectDetail(id);
+        const generation = selectionGeneration;
         renderList();
-        details.replaceChildren(element("p", "muted", "Loading task…"));
         void fetchDetail().catch(failure => {
           if (!signal.aborted && selectionGeneration === generation)
             details.replaceChildren(element("p", "muted", failure.message));
@@ -259,7 +270,7 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
       function change(task, action, data = {}) {
         return perform(async () => {
           const response = await send({ action, id: task.id, revision: task.revision, ...data });
-          return response.warning;
+          return { message: response.warning };
         });
       }
 
@@ -307,6 +318,7 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
             if (task.source && rules.model && !task.children.length)
               button(actions, "Plan with selected model", () => change(task, "triage"));
           } else button(actions, "Reopen", () => change(task, "ready"));
+          button(actions, "Delete task", () => showDelete(task));
         }
         details.replaceChildren(heading, actions);
         if (task.reason) details.append(element("p", "task-reason", task.reason));
@@ -363,13 +375,14 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
         if (task.source) markdown(section(details, "Original inbox note"), task.source);
       }
 
-      function dialogActions(container, submit) {
+      function dialogActions(container, submit, { label = "Save", chooseNew = false } = {}) {
         const actions = element("div", "task-actions");
         const feedback = status(container.form);
-        const save = element("button", "primary", "Save");
+        const save = element("button", "primary", label);
         save.type = "submit";
         actions.append(save);
-        button(actions, "Cancel", () => container.dialog.close());
+        const cancel = button(actions, "Cancel", () => container.dialog.close());
+        if (container === remove) cancel.autofocus = true;
         container.form.append(actions);
         container.form.onsubmit = event => {
           event.preventDefault();
@@ -380,7 +393,7 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
             try {
               const result = await submit();
               container.dialog.close();
-              return result.warning;
+              return { message: result.warning, select: chooseNew ? result.id : undefined };
             } catch (failure) {
               setText(feedback, failure.message);
               throw failure;
@@ -393,17 +406,32 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
       }
 
       function showEdit(task) {
-        edit.form.replaceChildren(element("h3", "", "Edit task"));
-        const title = field(edit.form, "Title", "text", { value: task.title, required: true, maxLength: 160 });
-        const kind = select(edit.form, "Type", kinds, task.kind);
-        const priority = select(edit.form, "Priority", priorities, String(task.priority));
-        const projectName = field(edit.form, "Project", "text", { value: task.project, maxLength: 100 });
-        const description = field(edit.form, "Description", "textarea", { value: task.description, rows: 5, maxLength: 16000 });
-        const acceptance = field(edit.form, "Acceptance criteria", "textarea", { value: task.acceptance, rows: 3, maxLength: 4000 });
-        const automatic = field(edit.form, "Allow automatic work under Task Settings", "checkbox", { checked: task.automatic });
-        dialogActions(edit, () => send({ action: "edit", id: task.id, revision: task.revision, title: title.value,
+        const label = task ? "Edit task" : "Add task";
+        const id = task?.id ?? crypto.randomUUID().replaceAll("-", "");
+        edit.dialog.setAttribute("aria-label", label);
+        edit.form.replaceChildren(element("h3", "", label));
+        const title = field(edit.form, "Title", "text", { value: task?.title ?? "", required: true, maxLength: 160 });
+        const kind = select(edit.form, "Type", kinds, task?.kind ?? "task");
+        const priority = select(edit.form, "Priority", priorities, String(task?.priority ?? 2));
+        const projectName = field(edit.form, "Project", "text", { value: task?.project ?? rules.project ?? "", maxLength: 100 });
+        const description = field(edit.form, "Description", "textarea", { value: task?.description ?? "", rows: 5, maxLength: 16000 });
+        const acceptance = field(edit.form, "Acceptance criteria", "textarea", { value: task?.acceptance ?? "", rows: 3, maxLength: 4000 });
+        const automatic = field(edit.form, "Allow automatic work under Task Settings", "checkbox", { checked: task?.automatic ?? true });
+        dialogActions(edit, () => send({ action: task ? "edit" : "add", id, revision: task?.revision, title: title.value,
           kind: kind.value, priority: Number(priority.value), project: projectName.value, description: description.value,
-          acceptance: acceptance.value, automatic: automatic.checked }));
+          acceptance: acceptance.value, automatic: automatic.checked }), { chooseNew: !task });
+      }
+
+      function showDelete(task) {
+        remove.form.replaceChildren(element("h3", "", "Delete task"),
+          element("p", "", `Delete “${task.title}” and its progress?`));
+        if (task.children.length) remove.form.append(element("p", "", "Subtasks will move up one level."));
+        if (task.blocks.length) remove.form.append(element("p", "", "This also removes its links from dependent tasks."));
+        dialogActions(remove, async () => {
+          const result = await send({ action: "delete", id: task.id, revision: task.revision });
+          expanded.delete(task.id);
+          return result;
+        }, { label: "Delete task" });
       }
 
       function showTextForm(container, label, type, task, action, key) {
@@ -420,7 +448,7 @@ export function tasksPanel(request, editors, openInbox, openSettings) {
       return () => {
         lifetime.abort();
         clearTimeout(timer);
-        for (const modal of [edit.dialog, note.dialog, addSubtask.dialog]) modal.close();
+        for (const modal of [edit.dialog, note.dialog, addSubtask.dialog, remove.dialog]) modal.close();
       };
     },
   };

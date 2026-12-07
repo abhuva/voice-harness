@@ -36,7 +36,7 @@ export function dockIcon() {
   return icon;
 }
 
-export function navigationClient(request) {
+export function navigationClient(request, findBookmark) {
   const events = new EventTarget();
   let catalog;
   return {
@@ -52,12 +52,14 @@ export function navigationClient(request) {
       }
       return catalog;
     },
-    refreshCatalog() {
-      catalog = undefined;
-      events.dispatchEvent(new Event("catalog-changed"));
+    link(catalog, id) {
+      return catalog.get(id) ?? findBookmark(id);
     },
-    onCatalogChanged(listener, signal) {
-      events.addEventListener("catalog-changed", listener, { signal });
+    bookmarksChanged() {
+      events.dispatchEvent(new Event("bookmarks-changed"));
+    },
+    onBookmarksChanged(listener, signal) {
+      events.addEventListener("bookmarks-changed", listener, { signal });
     },
     read: () => request("/api/navigation"),
     readDock: () => request("/api/navigation/dock"),
@@ -82,7 +84,8 @@ export function bindDock(navigation, types, openPanel, images, feedback) {
       const { dock: pins = [] } = await saved;
       const catalog = pins.length ? await navigation.catalog() : new Map();
       if (ticket !== generation) return;
-      const entries = pins.filter(pin => Object.hasOwn(types, pin.panel) && canAddShortcut(catalog.get(pin.panel)));
+      const entries = pins.filter(pin =>
+        Object.hasOwn(types, pin.panel) && canAddShortcut(navigation.link(catalog, pin.panel)));
       reconcile(dock, entries, nodes, pin => pin.panel, () => {
         const button = element("button", "dock-shortcut");
         button.type = "button";
@@ -91,7 +94,7 @@ export function bindDock(navigation, types, openPanel, images, feedback) {
         return button;
       }, (button, pin) => {
         button.dataset.panel = pin.panel;
-        const label = shortcutLabel(pin, catalog.get(pin.panel));
+        const label = shortcutLabel(pin, navigation.link(catalog, pin.panel));
         button.title = label;
         button.setAttribute("aria-label", `Open ${label}`);
         updateDockIcon(button.firstChild, pin, types[pin.panel].icon, images);
@@ -103,7 +106,7 @@ export function bindDock(navigation, types, openPanel, images, feedback) {
   }
 
   navigation.onSaved(saved => { void show(++generation, saved); });
-  navigation.onCatalogChanged(() => { void show(++generation, navigation.readDock()); });
+  navigation.onBookmarksChanged(() => { void show(++generation, navigation.readDock()); });
   void show(++generation, navigation.readDock());
 }
 
@@ -133,7 +136,7 @@ export function bindSidebar(navigation, types, openPanel) {
       section.dataset.navigationGroup = group.id;
       setText(section.firstChild, group.name);
       const entries = group.shortcuts.filter(entry =>
-        canAddShortcut(catalog.get(entry.panel)) && Object.hasOwn(types, entry.panel));
+        canAddShortcut(navigation.link(catalog, entry.panel)) && Object.hasOwn(types, entry.panel));
       reconcile(section.lastChild, entries, shortcuts.get(section), entry => entry.id, () => {
         const launch = element("button", "launcher");
         launch.type = "button";
@@ -143,7 +146,7 @@ export function bindSidebar(navigation, types, openPanel) {
       }, (launch, entry) => {
         launch.dataset.panel = entry.panel;
         setText(launch.firstChild, types[entry.panel].icon);
-        setText(launch.lastChild, shortcutLabel(entry, catalog.get(entry.panel)));
+        setText(launch.lastChild, shortcutLabel(entry, navigation.link(catalog, entry.panel)));
       });
     });
     feedback("");
@@ -173,7 +176,7 @@ export function bindSidebar(navigation, types, openPanel) {
   navigation.onSaved(saved => {
     if (!sidebar.hidden) void show(++generation, saved);
   });
-  navigation.onCatalogChanged(() => {
+  navigation.onBookmarksChanged(() => {
     if (!sidebar.hidden) void show(++generation);
   });
   toggle.disabled = false;

@@ -92,6 +92,9 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.rows()[0]["source"], "- First note\n  Supporting context.")
         self.assertEqual(self.rows()[0]["state"], "draft")
         self.assertIsNone(self.runner.next_task())
+        self.store.inbox.write_text(text, "utf-8")
+        self.assertEqual(self.store.process_inbox(), {"added": 0})
+        self.assertEqual(self.store.inbox.read_bytes(), b"")
 
     def test_headless_scan_waits_for_a_stable_inbox_revision(self):
         self.store.inbox.write_text("First draft", "utf-8")
@@ -105,6 +108,78 @@ class TaskTests(unittest.TestCase):
             self.runner.scan()
             self.runner.scan()
         self.assertEqual([task["source"] for task in self.rows()], ["First draft with context"])
+        self.assertEqual(self.store.inbox.read_bytes(), b"")
+        self.store.inbox.write_text("First draft with context", "utf-8")
+        with patch("voice_harness.task_runner.monotonic", return_value=25):
+            self.runner.scan()
+        self.assertEqual(self.store.inbox.read_text("utf-8"), "First draft with context")
+        with patch("voice_harness.task_runner.monotonic", return_value=31):
+            self.runner.scan()
+        self.assertEqual(self.store.inbox.read_bytes(), b"")
+        self.assertEqual([task["source"] for task in self.rows()], ["First draft with context"] * 2)
+
+    def test_inbox_preserves_edits_made_before_clearing_and_retries_without_duplicates(self):
+        self.store.inbox.write_text("First note", "utf-8")
+        capture = self.store.capture
+
+        def append_before_clear(text, **kwargs):
+            added = capture(text, **kwargs)
+            self.store.inbox.write_text("First note\n\nNew note", "utf-8")
+            return added
+
+        with patch.object(self.store, "capture", side_effect=append_before_clear):
+            result = self.store.process_inbox()
+        self.assertEqual(result["added"], 1)
+        self.assertIn("changed during capture", result["warning"])
+        self.assertEqual(self.store.inbox.read_text("utf-8"), "First note\n\nNew note")
+        self.assertEqual(TaskStore(self.store.directory).process_inbox(), {"added": 1})
+        self.assertEqual([task["title"] for task in self.rows()], ["First note", "New note"])
+        self.assertEqual(self.store.inbox.read_bytes(), b"")
+
+    def test_inbox_archives_the_rotated_revision_and_preserves_a_new_file(self):
+        self.store.inbox.write_text("First note", "utf-8")
+        rename = Path.rename
+
+        def edit_at_rotation(path, target):
+            path.write_text("First note\n\nEdit arriving at rotation", "utf-8")
+            archive = rename(path, target)
+            path.write_text("Next batch", "utf-8")
+            return archive
+
+        with patch.object(Path, "rename", edit_at_rotation):
+            self.assertEqual(self.store.process_inbox(), {"added": 2})
+        self.assertEqual([task["title"] for task in self.rows()], ["First note", "Edit arriving at rotation"])
+        self.assertEqual(self.store.inbox.read_text("utf-8"), "Next batch")
+        archived, = (self.store.directory / "inbox-archive").glob("*.md")
+        self.assertEqual(archived.read_text("utf-8"), "First note\n\nEdit arriving at rotation")
+        self.assertEqual(self.store.process_inbox(), {"added": 1})
+
+    def test_inbox_recovers_receipts_after_rotation_before_capturing_the_next_batch(self):
+        note = "Check backups"
+        self.store.inbox.write_text(note, "utf-8")
+        with patch.object(self.store, "finish_inbox_drain", side_effect=OSError("Interrupted rotation")):
+            result = self.store.process_inbox()
+        self.assertEqual(result["added"], 1)
+        self.assertIn("retry", result["warning"])
+        original, = self.rows()
+        self.change(original, "delete")
+        self.store.inbox.write_text(note, "utf-8")
+        reopened = TaskStore(self.store.directory)
+        reopened.prepare()
+        self.assertEqual(reopened.process_inbox(), {"added": 1})
+        repeated, = self.rows()
+        self.assertEqual(repeated["source"], note)
+        self.assertNotEqual(repeated["id"], original["id"])
+        self.assertEqual(self.store.inbox.read_bytes(), b"")
+
+    def test_inbox_keeps_notes_when_capture_fails(self):
+        self.store.inbox.write_text("Keep this note", "utf-8")
+        with patch.object(self.store, "put", side_effect=VoiceError("Fixture storage error")):
+            with self.assertRaisesRegex(VoiceError, "Fixture storage error"):
+                self.store.process_inbox()
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.store.inbox.read_text("utf-8"), "Keep this note")
+        self.assertEqual(self.store.process_inbox(), {"added": 1})
 
     def test_inbox_retries_document_publication_without_recapturing(self):
         self.store.inbox.write_text("Keep this inbox note", "utf-8")
@@ -114,6 +189,7 @@ class TaskTests(unittest.TestCase):
                 self.runner.scan()
             task, = self.rows()
             self.assertIsNone(self.runner.processed_inbox)
+            self.assertEqual(self.store.inbox.read_bytes(), b"")
             self.runner.scan()
             self.assertTrue((self.store.documents / (task["id"] + ".md")).is_file())
         self.assertEqual([row["id"] for row in self.rows()], [task["id"]])
@@ -126,6 +202,40 @@ class TaskTests(unittest.TestCase):
         note = "- Add logging\n\n  Do not log credentials."
         self.assertEqual(self.store.capture(note + "\n\nAn unrelated idea."), 2)
         self.assertEqual(self.rows()[0]["source"], note)
+
+    def test_add_and_delete_preserve_subtasks_and_update_dependencies(self):
+        data = {"action": "add", "id": "1" * 32, "title": "Manual task", "description": "Work description",
+                "acceptance": "Reviewed changes", "project": "Fixture", "kind": "fix", "priority": 3,
+                "automatic": False}
+        parent = self.store.change(data)["id"]
+        self.assertEqual(self.store.change(data), {"id": parent})
+        task, = self.rows()
+        self.assertEqual((task["source"], task["state"], task["priority"], task["automatic"]), ("", "draft", 3, False))
+        self.change(task, "subtask", title="Keep this subtask")
+        child = next(item["id"] for item in self.rows() if item["parent"] == parent)
+        dependent = self.store.change({"action": "add", "title": "Dependent task"})["id"]
+        self.change(self.store.detail(dependent), "dependency", dependency=parent, add=True)
+        self.change(self.store.detail(dependent), "ready")
+        document = publish_documents(self.store, parent)
+        with self.assertRaisesRegex(VoiceError, "changed"):
+            self.change(task, "delete")
+        self.assertTrue(document.is_file())
+        self.change(self.store.detail(parent), "delete")
+        self.assertFalse(document.exists())
+        with self.assertRaisesRegex(VoiceError, "no longer exists"):
+            self.store.detail(parent)
+        self.assertIsNone(self.store.detail(child)["parent"])
+        waiting = self.store.detail(dependent)
+        self.assertEqual((waiting["dependencies"], waiting["state"]), ([], "needs_you"))
+        self.assertIn("Manual task", waiting["reason"])
+
+    def test_running_task_cannot_be_deleted(self):
+        self.rules(model="fixture")
+        self.store.capture("Plan this task")
+        task, _, _ = self.runner.next_task()
+        with self.assertRaisesRegex(VoiceError, "Stop the current attempt"):
+            self.change(task, "delete")
+        self.assertEqual(self.store.detail(task["id"])["state"], "running")
 
     def test_triage_refuses_existing_subtasks_before_queuing(self):
         self.rules(model="fixture")

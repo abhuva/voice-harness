@@ -89,6 +89,8 @@ class TaskRunner:
         return not self.thread.is_alive()
 
     def scan(self):
+        if self.documents_pending:
+            self.refresh_documents()
         try:
             if self.store.inbox.is_symlink() or self.store.inbox.resolve() != self.store.inbox:
                 raise VoiceError("The inbox must be a regular file in the task store.")
@@ -100,8 +102,16 @@ class TaskRunner:
         if current.revision != self.observed_inbox:
             self.observed_inbox, self.inbox_since = current.revision, monotonic()
         elif current.revision != self.processed_inbox and monotonic() - self.inbox_since >= SETTLE_SECONDS:
-            self.store.capture(current.text)
-            if self.refresh_documents():
+            result = self.store.process_inbox(current.revision)
+            if result is None:
+                return
+            if warning := result.get("warning"):
+                self.store.report_intake(warning)
+                self.inbox_since = monotonic()
+            published = self.refresh_documents()
+            if current.text and not warning:
+                self.observed_inbox = self.processed_inbox = None
+            elif published and not warning:
                 self.processed_inbox = current.revision
 
     def refresh_documents(self):
@@ -137,8 +147,6 @@ class TaskRunner:
                             self.harness.cancel_work(self.active_work)
                 if not stopping and not self.stopping.is_set():
                     self.store.prepare()
-                    if self.documents_pending:
-                        self.refresh_documents()
                     self.scan()
                     if future is None and not self.stopping.is_set():
                         self.recover()
@@ -167,7 +175,7 @@ class TaskRunner:
     def cancelled(self, task):
         with self.store.connect() as db:
             row = db.execute("SELECT body FROM task WHERE id=?", (task["id"],)).fetchone()
-        return json.loads(row[0])["state"] == "cancelling"
+        return row is None or json.loads(row[0])["state"] == "cancelling"
 
     def next_task(self):
         candidate, changed = None, False
@@ -303,6 +311,8 @@ class TaskRunner:
         ref = self.harness.queue.result(job)
         with self.store.connect(write=True) as db:
             row = db.execute("SELECT body FROM task WHERE id=?", (key,)).fetchone()
+            if row is None:
+                return
             task = json.loads(row[0])
             if task["state"] not in UNFINISHED or task["attempt"] != attempt:
                 return

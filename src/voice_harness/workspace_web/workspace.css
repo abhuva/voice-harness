@@ -34,6 +34,31 @@ p, h1, h2, h3 { margin: 0; }
 .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice, .empty { color: var(--muted); padding: .65rem .15rem; }
 
+.workspace-popover {
+  position: fixed;
+  inset: auto;
+  width: max-content;
+  max-width: min(22rem, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  margin: 0;
+  padding: .45rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 .45rem 1.2rem #0005;
+}
+
+.workspace-popover > button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  border-color: transparent;
+}
+
+.workspace-popover > button:is(:hover, :focus-visible) { background: var(--raised); }
+
 .masthead {
   padding-inline: clamp(6px, 1vw, 14px);
   border-bottom: 1px solid var(--line);
@@ -436,6 +461,7 @@ p, h1, h2, h3 { margin: 0; }
   background: var(--mint-fill);
 }
 .monitor-view { color: var(--ink); background: var(--surface); }
+.panel-content-zoom { position: absolute; inset: 0; }
 .view-body, .view-compact {
   height: 100%;
   max-height: 100%;

@@ -4,7 +4,7 @@ import { nodes } from "./nodes.js";
 import { timeline, log } from "./activity.js";
 import { diagnostics } from "./diagnostics.js";
 import { routing, settings } from "./configuration.js";
-import { workspaceControls } from "./workspace_controls.js";
+import { workspaceControls, zoomablePanels } from "./workspace_controls.js";
 import { bindDock, bindSidebar, navigationClient } from "./workspace_navigation.js";
 import { workspaceWallpaper } from "./workspace_desktop.js";
 import { workspaceImages } from "./workspace_images.js";
@@ -291,10 +291,10 @@ async function start() {
   const specs = { nodes, timeline, log, diagnostics, routing, settings, sst, tts, cloning,
     jevos, hermesChat, hermesSettings, sessions, dbMeters, profile, soundControl, localModel, cloudModel };
   const editors = fileEditors(request, { windows: () => groups.windows() });
-  const navigation = navigationClient(request);
   const images = workspaceImages(request);
   const graph = codeGraphPanel(request);
   const browser = webViewer(request, loadedWebsites);
+  const navigation = navigationClient(request, id => browser.shortcuts.find(bookmark => bookmark.id === id));
   const launchers = {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
@@ -317,7 +317,8 @@ async function start() {
     supernote: supernotePanel(request),
     webViewer: browser.type,
   };
-  const types = { ...launchers, [FILE_EDITOR]: editors.type };
+  const host = document.getElementById("workspace");
+  const types = zoomablePanels(host, { ...launchers, [FILE_EDITOR]: editors.type });
   let websiteLaunchers = [];
   function registerWebsites() {
     for (const id of websiteLaunchers) delete launchers[id];
@@ -329,7 +330,7 @@ async function start() {
   registerWebsites();
   browser.onChange(() => {
     registerWebsites();
-    navigation.refreshCatalog();
+    navigation.bookmarksChanged();
   });
   const view = id => L.view(id, { id });
   const initial = createDocument(L.row([
@@ -344,7 +345,6 @@ async function start() {
     navigation: "free", floating: desktopVisible ? "stage" : "overlay",
     defaultLayout: desktopLayout(initial, desktopVisible),
     onMissingType: type => ["host", "modules", "monitorSettings", "desktopTile"].includes(type) ? "drop" : "placeholder" };
-  const host = document.getElementById("workspace");
   let workspace;
   if (restored) {
     try {

@@ -31,6 +31,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
 
   function load(doc) {
     if (doc.loading) return doc.loading;
+    doc.generation++;
     doc.failure = null;
     doc.loadFailed = false;
     doc.loading = (async () => {
@@ -55,6 +56,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     if (doc.saving) return doc.saving;
     if (!changed(doc) || doc.loading) return true;
     if (doc.failure?.code === "file-changed") return false;
+    doc.generation++;
     doc.failure = null;
     doc.saving = (async () => {
       try {
@@ -79,6 +81,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
   }
 
   function edit(doc, text) {
+    doc.generation++;
     doc.text = text;
     doc.loadFailed = false;
     clearTimeout(doc.timer);
@@ -99,6 +102,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
   }
 
   function receive(doc, result) {
+    doc.generation++;
     doc.text = doc.saved = result.text;
     doc.revision = result.revision;
     doc.loaded = true;
@@ -111,7 +115,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     if (!doc) {
       doc = { document: target.document, name: target.name, kind: target.kind,
         readOnly: !!target.readOnly, mode: target.readOnly ? "rendered" : "source",
-        text: "", saved: "", listeners: new Set() };
+        text: "", saved: "", generation: 0, listeners: new Set() };
       documents.set(id, doc);
     }
     if ((!doc.listeners.size || doc.readOnly) && !changed(doc) && !doc.saving && !doc.loading) receive(doc, target);
@@ -235,7 +239,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
         setText(linkFeedback, "The linked heading could not be found.");
         return;
       }
-      preview.scrollTop += heading.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+      heading.scrollIntoView({ block: "start", container: "nearest" });
       heading.tabIndex = -1;
       heading.focus({ preventScroll: true });
     }
@@ -288,6 +292,20 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
   }
 
   let inbox;
+  async function refreshInbox() {
+    const doc = inbox;
+    const idle = () => doc?.listeners.size && !doc.saving && !doc.loading && !changed(doc);
+    if (!idle()) return;
+    const { generation, revision } = doc;
+    try {
+      const current = await send({ action: "read", document: doc.document });
+      if (idle() && doc.generation === generation && current.revision !== revision) {
+        receive(doc, current);
+        publish(doc);
+      }
+    } catch { /* The editor reports errors on explicit reads and saves. */ }
+  }
+
   return {
     type: { title: "File editor", icon: "▤", minSize: { width: 290, height: 220 },
       mount: (root, view) => mountDocument(root, view, documents.get(view.id)) },
@@ -298,7 +316,11 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
         const panel = element("div", "view-body");
         const feedback = status(panel, "Opening inbox.md…");
         root.append(panel);
-        let unmount;
+        let unmount, refreshTimer;
+        async function poll() {
+          if (view.visible && !document.hidden) await refreshInbox();
+          if (!lifetime.signal.aborted) refreshTimer = setTimeout(poll, 1800);
+        }
         async function open() {
           retry.hidden = true;
           try {
@@ -307,6 +329,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
             inbox = register(target);
             panel.remove();
             unmount = mountDocument(root, view, inbox);
+            refreshTimer = setTimeout(poll, 1800);
           } catch (error) {
             if (!lifetime.signal.aborted) {
               setText(feedback, error.message);
@@ -318,6 +341,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
         void open();
         return () => {
           lifetime.abort();
+          clearTimeout(refreshTimer);
           unmount?.();
         };
       },
@@ -325,6 +349,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     async flushInbox() {
       if (inbox && !await save(inbox)) throw new Error("Save inbox.md before processing it.");
     },
+    refreshInbox,
     async flushDocuments() {
       const saved = await Promise.all([...documents.values()].map(save));
       return saved.every(Boolean);

@@ -117,23 +117,26 @@ and choose **Go**. For example, the NICA workspace normally serves NICA
 Fava at `http://127.0.0.1:4998/` and TOHU Fava at
 `http://127.0.0.1:4999/`.
 
-Use **Save shortcut…** to name a site. Select an existing shortcut to open
-it in the current panel, edit it, or remove it.
-In **Navigation**, search for the saved name, add it to a Sidebar group or
-pin it to the Dock, and choose **Save navigation**. Opening that shortcut
-focuses its existing panel or opens a new one. Open Web Viewer again for
-another blank panel.
+Use **Bookmarks** in the address bar to choose a saved site and open it in
+the current panel. Use the **Bookmark** icon beside it to save, edit, or
+remove a bookmark for the current address. Existing website links in the
+Sidebar and Dock still open or focus a Web Viewer for their saved site.
+Open Web Viewer again for another blank panel.
 
-Dock or group the panels and save the workspace as usual. **Reload** and
-**Open in browser** use the starting address. Use the system browser when
-a site refuses framing or needs a pop-up. Closing a panel leaves the site's
-server running. Saved sites are local to the checkout under
+Click **−** in the panel header to hide the address bar and give its space to
+the page. Click **+** to show the bar again. Monitor remembers the choice for
+each viewer in the working layout.
+
+Dock or group the panels and save the workspace as usual. **Reload** uses the
+starting address. Closing a panel leaves the site's server running. Saved
+sites are local to the checkout under
 `var/monitor-websites.json`.
 
 The offline `test_workspace.py` fixture opens a synthetic local site,
 submits a form inside it, checks that an unapproved redirect is blocked,
-checks the system browser handoff, and restores a saved site in a new
-Monitor window.
+opens a bookmark from the viewer, and restores that site with its address
+bar hidden in a new Monitor window. The fixture also exercises saved Sidebar
+and Dock links from earlier versions.
 
 On 2026-12-07, an isolated Monitor window displayed both installed Fava
 instances and navigated from Income Statement to Balance Sheet with GET
@@ -359,11 +362,12 @@ for CLI sign-in and the service. Monitor displays sign-in status.
 1. In Monitor's sidebar, open **Codex → New Codex panel**. Choose the machine, a
    root folder on that machine, a Codex model, reasoning effort, and access.
    Give the session an optional name to distinguish it from others using the
-   same checkout.
-   **Restricted** uses Codex workspace-write with approval prompts. Choose
-   **Full access** explicitly to use Codex's unsandboxed mode under the service
-   account. Complete any required Windows sandbox setup in the Codex CLI under
-   the same account.
+   same checkout. New sessions default to **High** reasoning when the model
+   offers it and **Full access** when the machine allows it. Other models use
+   their advertised default and machines that disallow Full access offer
+   **Restricted**. Full access uses unsandboxed mode under the service account.
+   Restricted uses Codex workspace-write with approval prompts. Complete any
+   required Windows sandbox setup in the Codex CLI under the same account.
 2. Click **Create session**. Enter sends, and Shift+Enter puts a line break in
    the message. Use **Send shortcut** to select Ctrl+Enter instead. Drag the
    upper-right grip up or down to resize the message box, or focus it and use
@@ -1116,6 +1120,11 @@ desktop visibility and wallpaper across restarts. Use **Save workspace** or
 **Save workspace as…** to include those settings and the tile placement in
 a named layout.
 
+Hover a panel or its tab bar and hold **Shift** while scrolling the mouse
+wheel. Scroll up to enlarge the text and controls or down to shrink them.
+This also works over a site in **Web Viewer**. Each tab keeps its own content
+size in the working layout.
+
 Click **Minimap** in the bottom-right corner to show the current layout and
 its viewport outline. The minimap shows colored panel outlines and a
 wallpaper preview in the desktop area. Select a panel or the desktop preview
@@ -1431,9 +1440,20 @@ through **Navigation**.
 
 The headless host captures new entries after five seconds without a file
 change. **Process inbox** flushes the open editor and captures immediately,
-including while the host is stopped. Reprocessing an unchanged entry keeps its
-existing task. Substantive changes to an already captured note create a new
-entry. Use **Edit** or **Add note** in Tasks to update an existing task.
+including while the host is stopped. Intake clears the processed text from
+`inbox.md` after saving the tasks. The open Inbox refreshes from disk
+when its editor has no unsaved changes. Intake recognizes repeated notes
+while retrying a batch. You can enter the same note again after that batch
+clears. Files moved during cleanup remain in `var/tasks/inbox-archive/` so an
+edit from another editor stays recoverable. A new `inbox.md` saved during
+cleanup stays in place for the next pass.
+
+Use **Add task** in the Tasks toolbar to create a draft directly. Select a task
+and use **Edit** or **Add note** to update it. **Delete task** removes the
+selected task and its generated Markdown after confirmation. Its subtasks move
+up one level and links from dependent tasks are removed. A ready task with a
+removed unmet prerequisite or subtask moves to **Needs you** for review. A
+running task must finish or stop before it can be deleted.
 
 Select a task to read its original note, description, acceptance criteria, and
 progress. Expand it in the list or follow the subtask links. Use **Prerequisite**
@@ -1503,12 +1523,14 @@ keeps working while Monitor is closed.
 
 ### Task verification
 
-Run `scripts/test.ps1 -Pattern test_tasks.py` for synthetic intake, dependency,
-result, cancellation, recovery, and prompt activation fixtures.
+Run `scripts/test.ps1 -Pattern test_tasks.py` for synthetic intake, inbox
+cleanup and retry, task creation and removal, dependency, result, cancellation,
+recovery, and prompt activation fixtures.
 `test_completion.py` sends the active Markdown prompt body through an
 approved synthetic worker that alone offers the selected model.
-`test_workspace.py` checks settings, native pickers, and prompt editing and
-activation in an embedded Monitor fixture when WebEngine is installed.
+`test_workspace.py` checks the Inbox refresh and Tasks controls, settings,
+native pickers, and prompt editing and activation in an embedded Monitor
+fixture when WebEngine is installed.
 `test_codex.py` exercises restricted background sessions using a
 synthetic App Server. `test_review.py` exercises scoped report delivery with a
 synthetic Office worker.
@@ -1931,8 +1953,10 @@ Markdown and plain-text editing, autosave, conflicts with external changes,
 concurrent Monitor saves, and saving on close.
 The embedded fixtures check panel geometry and view identity across window
 resizes and confirm that icon-only panes skip layout writes during wheel zoom.
-They also check that zoom stays within the current surface, the map opens at
-its overview, and closing from the map saves the working layout and focus.
+They cover Shift+wheel content zoom in grouped tabs and Web Viewer, including
+restoration of the saved tab size. Workspace Map fixtures check that zoom stays
+within the current surface, the map opens at its overview, and closing from it
+saves the working layout and focus.
 Sidebar fixtures cover older saved layouts, the top-bar Navigation button,
 repeated shortcuts, catalog search and panel launching, drag-and-drop ordering,
 keyboard controls, save failure and retry, and request timing during sidebar

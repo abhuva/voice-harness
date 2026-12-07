@@ -24,11 +24,12 @@ blocks new windows and navigation of the workspace itself. Native Monitor
 pickers use explicit workspace actions so a file input in a site opens the
 standard browser chooser.
 
-Named shortcuts have stable IDs and live in the Monitor checkout's local
-state. The Navigation editor uses those IDs for Sidebar and Dock entries.
-Layouts keep a reference to a named shortcut or the starting URL of an
-unnamed view. The site's server retains responsibility for its own lifetime
-and data.
+Bookmarks have stable IDs and live in the Monitor checkout's local state.
+The Web Viewer address bar lists saved sites and opens the selected address
+in the current panel. The module catalog describes the Web Viewer panel.
+Existing Sidebar and Dock links resolve their bookmark IDs from the saved
+sites, and layouts keep either a bookmark ID or a starting URL. The site's
+server retains responsibility for its own lifetime and data.
 
 ## Alternatives considered
 
@@ -36,13 +37,12 @@ A separate Qt browser view would support top-level browsing and sites that
 block framing. It would require synchronizing a native widget with Trellis
 placement, clipping, focus, and zoom. Opening every site in the system
 browser would keep that compatibility and leave arrangement to Windows.
-We included a system browser action for pages that need it.
 
 ## Consequences
 
 - Local sites can share a workspace with other Monitor views.
-- A site can refuse embedding or rely on pop-ups. The system browser action
-  opens the starting URL for that site.
+- A site can refuse embedding or rely on pop-ups. Such sites can be visited
+  by entering their address in the system browser.
 - Loading a page adds browser work on the Monitor desktop. Its server can
   run independently while the panel is closed.
 

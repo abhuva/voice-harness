@@ -8,6 +8,66 @@ function button(text, activate, className = "") {
   return control;
 }
 
+const clampContentZoom = percent => Math.min(200, Math.max(50, percent));
+
+function contentZoom(view) {
+  const { contentZoom } = view.params;
+  return Number.isInteger(contentZoom) ? clampContentZoom(contentZoom) : 100;
+}
+
+export function zoomablePanels(host, types) {
+  const views = new WeakMap();
+  const surfaceSelector = '[data-trellis-part="surface"]';
+  const panelSelector = `${surfaceSelector}, [data-trellis-part="panel"], [data-trellis-part="tabbar"]`;
+
+  function adjust(target, direction) {
+    const panel = target?.closest?.(`${panelSelector}, :modal, :popover-open`);
+    if (!panel?.matches(panelSelector) || !host.contains(panel)) return false;
+    const tab = panel.matches(surfaceSelector) ? null : panel.querySelector('[role="tab"][aria-selected="true"]');
+    const surface = tab ? document.getElementById(tab.getAttribute("aria-controls")) : panel;
+    const view = views.get(surface);
+    if (!view?.visible) return false;
+    const current = contentZoom(view);
+    const next = clampContentZoom(current + 10 * direction);
+    if (next !== current) view.setParams({ contentZoom: next });
+    return true;
+  }
+
+  // The desktop window forwards wheel input even over cross-origin frames.
+  window.monitorZoomPanel = (x, y, direction) => adjust(document.elementFromPoint(x, y), direction);
+  host.addEventListener("wheel", event => {
+    if (!event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const direction = -Math.sign(event.deltaY || event.deltaX);
+    if (direction && adjust(event.target, direction)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, { capture: true, passive: false });
+
+  return Object.fromEntries(Object.entries(types).map(([id, type]) => [id, {
+    ...type,
+    mount(root, view, outlets) {
+      const surface = root.parentElement;
+      const content = element("div", "panel-content-zoom");
+      root.append(content);
+      views.set(surface, view);
+      function syncZoom() {
+        const percent = contentZoom(view);
+        const value = percent === 100 ? "" : String(percent / 100);
+        if (content.style.zoom !== value) content.style.zoom = value;
+      }
+      syncZoom();
+      const cleanup = type.mount(content, view, outlets);
+      const unsubscribe = view.on("change", syncZoom);
+      return () => {
+        unsubscribe();
+        views.delete(surface);
+        cleanup?.();
+      };
+    },
+  }]));
+}
+
 export function workspaceControls(workspace, specs, groups, reset) {
   const byId = id => document.getElementById(id);
   const jump = byId("group-jump");

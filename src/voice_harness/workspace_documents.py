@@ -1,28 +1,19 @@
 """Read and update explicitly opened local text files."""
 
-from hashlib import sha256
 import os
 from pathlib import Path
 import re
 from secrets import token_urlsafe
-from stat import S_IMODE, S_IWRITE
-from tempfile import NamedTemporaryFile
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
-from PyQt6.QtCore import QLockFile
-
 from .contracts import VoiceError
+from .local_file_updates import DocumentChanged as DocumentChanged, document_lock, replace_document
 from .local_files import DocumentVersion, TEXT_LIMIT, local_file, path_parts
 from .workspace_explorer import document_kind
 
 
 EDITOR_REQUEST_LIMIT = 6 * TEXT_LIMIT + 1024
-
-
-class DocumentChanged(VoiceError):
-    def __init__(self):
-        super().__init__("The file changed on disk. Your edits are still in the editor.")
 
 
 class WorkspaceDocuments:
@@ -157,45 +148,5 @@ class WorkspaceDocuments:
         path = local_file(*entry)
         if self.readonly is not None and path.is_relative_to(self.readonly):
             raise VoiceError("Edit the brief or add a progress note in Tasks.")
-        # A sibling lock is shared across Monitor instances and installations.
-        key = sha256(os.path.normcase(path.name).encode("utf-8")).hexdigest()
-        lock = QLockFile(str(path.with_name(f".monitor-edit-{key}.lock")))
-        lock.setStaleLockTime(0)
-        if not lock.tryLock(500):
-            raise VoiceError("Another Monitor window is saving this file. Retry shortly.")
-        try:
-            return self._replace(entry, path, revision, text)
-        finally:
-            lock.unlock()
-
-    @staticmethod
-    def _replace(entry, path, revision, text):
-        current = DocumentVersion.read(path)
-        if current.text == text:
-            return {"revision": current.revision}
-        if current.revision != revision:
-            raise DocumentChanged
-        data = current.encode(text)
-        temporary = None
-        try:
-            mode = path.stat().st_mode
-            if not mode & S_IWRITE:
-                raise VoiceError("The file is read-only. Your edits are still in the editor.")
-            with NamedTemporaryFile(dir=path.parent, prefix=".monitor-edit-", suffix=".tmp", delete=False) as file:
-                temporary = Path(file.name)
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            temporary.chmod(S_IMODE(mode))
-            if DocumentVersion.read(local_file(*entry)).revision != revision:
-                raise DocumentChanged
-            temporary.replace(path)
-        except OSError:
-            raise VoiceError("Could not save the file. Your edits are still in the editor.") from None
-        finally:
-            if temporary is not None:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
-        return {"revision": sha256(data).hexdigest()}
+        with document_lock(path):
+            return {"revision": replace_document(entry, revision, text)}

@@ -1,4 +1,4 @@
-import { button, field, resizableComposer, status } from "./operator_forms.js";
+import { button, field, positionPopover, resizableComposer, status } from "./operator_forms.js";
 import { headingSlug, renderMarkdown } from "./session_markdown.js";
 import { choiceList, element, reconcile, setHidden, setText } from "./view.js";
 
@@ -83,11 +83,7 @@ function detailPill(root, symbol) {
   details.setAttribute("popover", "auto");
   trigger.setAttribute("popovertarget", details.id);
   details.addEventListener("toggle", event => {
-    if (event.newState !== "open") return;
-    const { left, top, bottom } = trigger.getBoundingClientRect();
-    const { width, height } = details.getBoundingClientRect();
-    details.style.left = `${Math.max(4, Math.min(left, innerWidth - width - 4))}px`;
-    details.style.top = `${Math.max(4, bottom + height + 4 <= innerHeight ? bottom + 4 : top - height - 4)}px`;
+    if (event.newState === "open") positionPopover(details, trigger);
   });
   root.append(trigger, details);
   return {
@@ -348,7 +344,7 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
             setText(linkStatus, "The linked heading could not be found in this message.");
             return;
           }
-          transcript.scrollTop += heading.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+          heading.scrollIntoView({ block: "start", container: "nearest" });
           heading.tabIndex = -1;
           heading.focus({ preventScroll: true });
           return;
@@ -393,7 +389,8 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
 
       function populateEfforts() {
         const selected = catalog?.models.find(item => item.id === model.value);
-        choiceList(effort, (selected?.efforts ?? []).map(value => [value, value]), selected?.defaultEffort ?? "");
+        const efforts = selected?.efforts ?? [];
+        choiceList(effort, efforts.map(value => [value, value]), efforts.includes("high") ? "high" : selected?.defaultEffort ?? "");
       }
       model.addEventListener("change", populateEfforts);
       host.addEventListener("change", loadMachine);
@@ -454,7 +451,7 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
           const selected = catalog.models.find(item => item.default) ?? catalog.models[0];
           choiceList(model, catalog.models.map(item => [item.id, item.name]), selected?.id ?? "");
           populateEfforts();
-          choiceList(access, accessOptions(catalog.fullAccess), "restricted");
+          choiceList(access, accessOptions(catalog.fullAccess), catalog.fullAccess ? "full" : "restricted");
           setupStatus.textContent = !catalog.signedIn ? "Sign in to Codex CLI on this machine, then refresh."
             : !catalog.models.length ? "No models are available from Codex." : typeof notice === "string" ? notice : "";
         } catch (error) {

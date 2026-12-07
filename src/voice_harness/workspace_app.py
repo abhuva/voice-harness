@@ -21,7 +21,7 @@ from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMAN
 from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
-from .workspace_documents import DocumentChanged, DocumentVersion, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
+from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
 from .workspace_images import IMAGE_REQUEST_LIMIT, WorkspaceImages
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
@@ -137,7 +137,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.token = token_urlsafe(32)
         self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
         self.websites = WorkspaceWebsites(root / "var" / "monitor-websites.json", self.server_port)
-        self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json", self.websites.catalog)
+        self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json")
         self.images = WorkspaceImages(root / "var" / "monitor-images")
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
@@ -442,14 +442,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             path = publish_documents(store, ident(data.get("id")))
             return self.json(200, self.server.documents.open_managed(store.directory, ("documents", path.name)))
         if action == "process-inbox":
-            document = self.server.documents.open_managed(store.directory, ("inbox.md",))
-            result = {"added": store.capture(document["text"])}
+            result = store.process_inbox()
         else:
             result = store.change(data)
         try:
             publish_documents(store)
         except (OSError, sqlite3.Error, VoiceError):
-            result["warning"] = "Work was saved. Markdown documents will refresh when opened."
+            result["warning"] = " ".join(filter(None, (result.get("warning"),
+                "Work was saved. Markdown documents will refresh when opened.")))
         return self.json(200, result)
 
     def exchange(self, command, argument=None):

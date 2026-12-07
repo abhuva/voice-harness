@@ -1316,6 +1316,10 @@ class CodexTests(unittest.TestCase):
         javascript("document.querySelector('[data-navigation-group=codex] button').click()")
         wait_for("!!document.querySelector('.codex-setup button.primary:enabled')")
         ensure_start.assert_called_once_with()
+        setup_options = "Array.from(document.querySelectorAll('.codex-setup select')).slice(-3)"
+        self.assertEqual(javascript(f"{setup_options}.map(field => field.value)"), ["fixture", "low", "full"])
+        javascript(f"{setup_options}[0].value = 'fixture-flex'; {setup_options}[0].dispatchEvent(new Event('change'))")
+        self.assertEqual(javascript(f"{setup_options}.map(field => field.value)"), ["fixture-flex", "high", "full"])
         badge = "document.querySelector('[data-type=codex] [data-trellis-part=tab-badge]')"
         self.assertTrue(javascript(f"{badge}.hidden"))
         isolate = """[...document.querySelectorAll('.codex-setup button:not([hidden])')]
@@ -1371,6 +1375,7 @@ class CodexTests(unittest.TestCase):
         wait_for(f"{usage}.querySelector('progress:not([hidden])')?.value === 72")
         self.assertTrue(javascript(f"{usage}.textContent === 'Weekly 72% left · 5d 20h' && {usage}.title.includes('Resets')"))
         settings = """document.querySelector('.codex-actions').querySelectorAll('select:not([aria-label="Send shortcut"])')"""
+        self.assertEqual(javascript(f"Array.from({settings}, field => field.value)"), ["fixture-flex", "high", "full"])
         javascript(f"{settings}[0].value = 'fixture-next';"
                    f"{settings}[0].dispatchEvent(new Event('change'));"
                    f"{settings}[2].value = 'full';"
