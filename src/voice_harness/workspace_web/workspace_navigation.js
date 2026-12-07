@@ -41,13 +41,23 @@ export function navigationClient(request) {
   let catalog;
   return {
     catalog() {
-      catalog ??= request("/api/module-catalog").then(modules =>
-        new Map(modules.map(module => [module.id, module])),
-      ).catch(error => {
-        catalog = undefined;
-        throw error;
-      });
+      if (!catalog) {
+        const loading = request("/api/module-catalog")
+          .then(modules => new Map(modules.map(module => [module.id, module])))
+          .catch(error => {
+            if (catalog === loading) catalog = undefined;
+            throw error;
+          });
+        catalog = loading;
+      }
       return catalog;
+    },
+    refreshCatalog() {
+      catalog = undefined;
+      events.dispatchEvent(new Event("catalog-changed"));
+    },
+    onCatalogChanged(listener, signal) {
+      events.addEventListener("catalog-changed", listener, { signal });
     },
     read: () => request("/api/navigation"),
     readDock: () => request("/api/navigation/dock"),
@@ -93,6 +103,7 @@ export function bindDock(navigation, types, openPanel, images, feedback) {
   }
 
   navigation.onSaved(saved => { void show(++generation, saved); });
+  navigation.onCatalogChanged(() => { void show(++generation, navigation.readDock()); });
   void show(++generation, navigation.readDock());
 }
 
@@ -161,6 +172,9 @@ export function bindSidebar(navigation, types, openPanel) {
   });
   navigation.onSaved(saved => {
     if (!sidebar.hidden) void show(++generation, saved);
+  });
+  navigation.onCatalogChanged(() => {
+    if (!sidebar.hidden) void show(++generation);
   });
   toggle.disabled = false;
 }

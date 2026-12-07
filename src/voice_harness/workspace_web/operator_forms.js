@@ -108,14 +108,13 @@ export function offlineSummary(root, title, state, rows) {
   summary(root, title, state.operator ? rows : [["Host", "Start the harness"]]);
 }
 
-export function picker(root, event, attrs, selected) {
-  const file = element("input");
-  Object.assign(file, { type: "file", hidden: true, ...attrs });
-  root.append(file);
-  file.addEventListener("click", () => window.addEventListener(event, message => {
-    if (root.isConnected) selected(message.detail);
-  }, { once: true }));
-  return () => file.click();
+export function picker(root, event, selected) {
+  return () => {
+    window.addEventListener(event, message => {
+      if (root.isConnected) selected(message.detail);
+    }, { once: true });
+    window.open(`/native/picker/${event}`, "_blank");
+  };
 }
 
 const transcriptRows = new WeakMap();

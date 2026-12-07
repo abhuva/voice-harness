@@ -22,6 +22,7 @@ import { agentSkills } from "./agent_skills.js";
 import { fileExplorer } from "./file_explorer.js";
 import { codeGraphPanel } from "./code_graph.js";
 import { supernotePanel } from "./supernote.js";
+import { webViewer } from "./web_viewer.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { tasksPanel } from "./tasks.js";
 import { taskSettings } from "./task_settings.js";
@@ -278,8 +279,9 @@ async function start() {
     showConnectionError("Open Monitor from the launcher to connect.");
     return;
   }
-  const [layouts, loadedPreferences] = await Promise.allSettled([
+  const [layouts, loadedPreferences, loadedWebsites] = await Promise.allSettled([
     request("/api/workspaces"), request("/api/ui-settings"),
+    request("/api/web-viewer", undefined, false, AbortSignal.timeout(8000)),
   ]);
   const saved = layouts.value;
   const preferences = monitorPreferences(request, loadedPreferences);
@@ -292,11 +294,12 @@ async function start() {
   const navigation = navigationClient(request);
   const images = workspaceImages(request);
   const graph = codeGraphPanel(request);
+  const browser = webViewer(request, loadedWebsites);
   const launchers = {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
-    navigation: navigationPanel(navigation, id => store.openPanel(id), id => types[id]?.icon, images, preferences),
+    navigation: navigationPanel(navigation, id => store.openPanel(id), id => launchers[id]?.icon, images, preferences),
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),
     agentSkills: agentSkills(request),
@@ -312,8 +315,22 @@ async function start() {
     tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox"), () => store.openPanel("taskSettings")),
     taskSettings: taskSettings(request, store, editors),
     supernote: supernotePanel(request),
+    webViewer: browser.type,
   };
   const types = { ...launchers, [FILE_EDITOR]: editors.type };
+  let websiteLaunchers = [];
+  function registerWebsites() {
+    for (const id of websiteLaunchers) delete launchers[id];
+    websiteLaunchers = browser.shortcuts.map(({ id, title }) => {
+      launchers[id] = { icon: browser.type.icon, target: "webViewer", title, params: { shortcut: id } };
+      return id;
+    });
+  }
+  registerWebsites();
+  browser.onChange(() => {
+    registerWebsites();
+    navigation.refreshCatalog();
+  });
   const view = id => L.view(id, { id });
   const initial = createDocument(L.row([
     L.column([L.panel(view("nodes")), L.panel(view("timeline"))], [0.47, 0.53]),

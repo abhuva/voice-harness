@@ -9,11 +9,12 @@ synthesis, JevOS scoring, and local text completion.
 
 ## Start on Windows
 
-1. Run `.\scripts\setup-monitor.ps1` once. To run the voice host, install the speech
-   bundle under `var` or the sibling `kindroid/var`. Use `-Assets` on
-   `scripts/start.ps1` to select another bundle. [Windows setup](docs/operations.md#windows-bundle)
-2. Open **Start Voice Harness.bat** or **Start Monitor.bat**. For voice and
-   chat, click the red **Stopped** status in the top bar to start the harness.
+1. Open **Start Voice Harness.bat** or **Start Monitor.bat**. When the Monitor
+   runtime is missing, the launcher sets it up with `uv`.
+   [Monitor setup](docs/operations.md#monitor)
+2. To run the voice host, install the speech bundle under `var` or the sibling
+   `kindroid/var`. Use `-Assets` on `scripts/start.ps1` to select another
+   bundle. For voice and chat, click the red **Stopped** status in the top bar.
    The green **Connected** status opens the shutdown confirmation for a
    headless host. [Monitor controls](docs/operations.md#monitor)
 3. Use **Chat → Profile** to open or create a conversation and **Chat → Kindroid Hannah**
@@ -28,6 +29,8 @@ synthesis, JevOS scoring, and local text completion.
   Workspace Map arrangement. [Workspace layouts and themes](docs/operations.md#named-workspaces)
 - **Code Graph.** Index a Git commit to explore Python imports, calls, and
   architecture findings. [Code Graph](docs/operations.md#code-graph)
+- **Web Viewer.** Open a local website in a dockable panel and pin named sites
+  to the Sidebar or Dock. [Web Viewer](docs/operations.md#web-viewer)
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)

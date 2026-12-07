@@ -24,7 +24,7 @@ function moduleBrowser(root, signal, navigation, renderActions) {
   results.setAttribute("aria-label", "Modules");
   root.append(results);
   const retry = button(root, "Retry loading modules", load);
-  let modules = [], catalog;
+  let modules = [], catalog, generation = 0;
   query.addEventListener("input", render);
   category.addEventListener("change", render);
 
@@ -50,11 +50,13 @@ function moduleBrowser(root, signal, navigation, renderActions) {
   }
 
   async function load() {
+    const ticket = ++generation;
     retry.hidden = query.disabled = category.disabled = true;
     report(message, "Loading modules…");
     try {
-      catalog = await navigation.catalog();
-      if (signal.aborted) return;
+      const current = await navigation.catalog();
+      if (signal.aborted || ticket !== generation) return;
+      catalog = current;
       modules = [...catalog.values()].sort((left, right) => left.title.localeCompare(right.title))
         .map(panel => ({ panel,
           text: searchText([panel.title, panel.launcherTitle, panel.summary, panel.category, ...panel.tags].join(" ")),
@@ -64,13 +66,14 @@ function moduleBrowser(root, signal, navigation, renderActions) {
       query.disabled = category.disabled = false;
       render();
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || ticket !== generation) return;
       catalog = undefined;
       report(message, error.message || "Could not load modules.", true);
       retry.hidden = false;
     }
   }
 
+  navigation.onCatalogChanged(load, signal);
   void load();
 }
 
@@ -672,6 +675,16 @@ export function navigationPanel(navigation, openPanel, icon, images, preferences
     }
 
     events.addEventListener("change", render, { signal });
+    navigation.onCatalogChanged(async () => {
+      try {
+        const current = await navigation.catalog();
+        if (signal.aborted) return;
+        catalog = current;
+        render();
+      } catch {
+        // The catalog browser shows the retry control.
+      }
+    }, signal);
     render();
     if (!draft && !pending && !reload) void load();
   }

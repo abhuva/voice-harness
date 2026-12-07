@@ -26,6 +26,7 @@ from .workspace_images import IMAGE_REQUEST_LIMIT, WorkspaceImages
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
+from .workspace_websites import FRAME_SOURCES, WorkspaceWebsites
 from .task_documents import publish_documents
 from .task_prompts import prompt_path
 from .task_store import TaskStore, ident
@@ -37,6 +38,8 @@ ASSETS = {
     "/workspace.css": ("workspace.css", "text/css"),
     "/workspace_palettes.css": ("workspace_palettes.css", "text/css"),
     "/workspace.js": ("workspace.js", "text/javascript"),
+    "/web_viewer.js": ("web_viewer.js", "text/javascript"),
+    "/web_viewer.css": ("web_viewer.css", "text/css"),
     "/codex_panel.js": ("codex_panel.js", "text/javascript"),
     "/codex.css": ("codex.css", "text/css"),
     "/codex_manager.js": ("codex_manager.js", "text/javascript"),
@@ -133,7 +136,8 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.token = token_urlsafe(32)
         self.layouts = WorkspaceLayouts(root / "var" / "workspace-layout.json")
-        self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json")
+        self.websites = WorkspaceWebsites(root / "var" / "monitor-websites.json", self.server_port)
+        self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json", self.websites.catalog)
         self.images = WorkspaceImages(root / "var" / "monitor-images")
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
@@ -201,7 +205,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+                             + (f"; frame-src {FRAME_SOURCES}" if mime == "text/html" else ""))
             self.end_headers()
             self.wfile.write(body)
         except OSError:
@@ -246,7 +251,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         image_request = self.path.startswith("/api/workspace-images/")
         if not image_request and self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
-                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/code-graph"):
+                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/code-graph",
+                             "/api/web-viewer"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
@@ -293,6 +299,13 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(409, {"error": str(exc)})
             except OSError:
                 return self.json(500, {"error": "Could not read the Monitor settings."})
+        if self.path == "/api/web-viewer":
+            try:
+                return self.json(200, self.server.websites.read())
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except OSError:
+                return self.json(500, {"error": "Could not read the saved Web Viewer shortcuts."})
         if self.path in ("/api/layout", "/api/workspaces"):
             try:
                 workspaces = self.server.layouts.read()
@@ -321,7 +334,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph")
+                                      "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph",
+                                      "/api/web-viewer")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -350,6 +364,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.preferences.change(data))
             if self.path == "/api/navigation":
                 return self.json(200, self.server.navigation.save(data))
+            if self.path == "/api/web-viewer":
+                return self.json(200, self.server.websites.change(data))
             if self.path == "/api/workspace-images":
                 return self.json(200, self.server.images.save(data))
             if self.path == "/api/explorer":
@@ -474,7 +490,8 @@ def main():
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
                                  choose_prompt=server.select_prompt_file, explorer=server.explorer,
                                  codex_directory=server.codex.local_worktree_root,
-                                 codex_session_directory=server.codex.local_session_root)
+                                 codex_session_directory=server.codex.local_session_root,
+                                 allow_web_frame=server.websites.allows_frame)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:

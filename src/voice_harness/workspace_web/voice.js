@@ -1,4 +1,5 @@
 ﻿import { choiceList, element, summary } from "./view.js";
+import { picker } from "./operator_forms.js";
 
 const WORKER_DEFAULT = "worker-default";
 const devices = { cpu: "CPU", vulkan: "GPU (Vulkan)", cuda: "GPU (CUDA)" };
@@ -375,20 +376,12 @@ export const cloning = {
     values.offset.value = 0;
     values.seconds.value = 24;
     values.temperature.value = .3;
-    const picker = element("input");
-    picker.type = "file";
-    picker.accept = ".wav,.mp3,.flac,.ogg";
-    picker.multiple = true;
-    picker.hidden = true;
-    ui.fields.append(picker);
     let config, recordingKey, operationId;
     let selected = new Set();
-    function onImport(event) {
-      if (event.detail.error) ui.error.textContent = event.detail.error;
-      else if (event.detail.token) ui.send("import_recordings", event.detail.token);
-    }
-    picker.addEventListener("click", () => window.addEventListener("voice-import", onImport, { once: true }));
-    ui.action("Import audio files…", () => picker.click());
+    ui.action("Import audio files…", picker(ui.fields, "voice-import", result => {
+      if (result.error) ui.error.textContent = result.error;
+      else if (result.token) ui.send("import_recordings", result.token);
+    }));
     ui.action("Clone and save new preset", () => {
       if (selected.size < 1 || selected.size > 8) {
         ui.error.textContent = "Select one to eight source recordings.";

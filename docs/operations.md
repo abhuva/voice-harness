@@ -93,7 +93,7 @@ catalog and can be added to your sidebar from there.
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel, Session Manager, Agent Skills |
 | Planning | Inbox, Tasks, Task Settings |
-| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote |
+| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote, Web Viewer |
 | UI | Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -107,6 +107,40 @@ down to make it shorter. You can also focus the grip and use the arrow keys.
 Open **dB Meters** for microphone and output levels, **Profile** to select a
 session or edit its profiles, and **Sound Control** for playback settings.
 Open **Monitor → JevOS** to see the score heatmap.
+
+## Web Viewer
+
+Open **Monitor → Web Viewer**, or search for **Web Viewer** in Navigation
+if you already customized the Sidebar. Start the website through its own
+launcher. Enter its HTTP or HTTPS address on `127.0.0.1` or `localhost`
+and choose **Go**. For example, the NICA workspace normally serves NICA
+Fava at `http://127.0.0.1:4998/` and TOHU Fava at
+`http://127.0.0.1:4999/`.
+
+Use **Save shortcut…** to name a site. Select an existing shortcut to open
+it in the current panel, edit it, or remove it.
+In **Navigation**, search for the saved name, add it to a Sidebar group or
+pin it to the Dock, and choose **Save navigation**. Opening that shortcut
+focuses its existing panel or opens a new one. Open Web Viewer again for
+another blank panel.
+
+Dock or group the panels and save the workspace as usual. **Reload** and
+**Open in browser** use the starting address. Use the system browser when
+a site refuses framing or needs a pop-up. Closing a panel leaves the site's
+server running. Saved sites are local to the checkout under
+`var/monitor-websites.json`.
+
+The offline `test_workspace.py` fixture opens a synthetic local site,
+submits a form inside it, checks that an unapproved redirect is blocked,
+checks the system browser handoff, and restores a saved site in a new
+Monitor window.
+
+On 2026-12-07, an isolated Monitor window displayed both installed Fava
+instances and navigated from Income Statement to Balance Sheet with GET
+requests. For operator acceptance in your working layout, open the two
+sites, arrange the panels, and reopen Monitor to check their placement.
+
+[Web Viewer decision](adr/062-monitor-web-viewer.md)
 
 ## File Explorer
 
@@ -212,8 +246,8 @@ source file extensions and names such as README and LICENSE.
 
 ## Import a Supernote notebook
 
-Run `scripts/setup-monitor.ps1` to install the notebook renderer, then restart
-Monitor. Put your Nomad and Windows PC on the same trusted Wi-Fi. On the tablet,
+The Windows Monitor launcher installs the notebook renderer during runtime
+setup. Put your Nomad and Windows PC on the same trusted Wi-Fi. On the tablet,
 return to Files after writing so the notebook is saved, then turn on **Browse &
 Access** in the top menu.
 
@@ -984,9 +1018,12 @@ completions URL and type its model ID into **Model**.
 Double-click **Start Voice Harness.bat** or **Start Monitor.bat**,
 or run `.\scripts\start.ps1 -Monitor`. The Trellis workspace opens in its own
 Windows window using embedded Qt WebEngine and connects to the running host
-under the same Windows account. On a new installation, run
-`.\scripts\setup-monitor.ps1` once with `uv` available. This creates
-`var/monitor-runtime` separately from the speech bundle. For an installed
+under the same Windows account. When the Monitor runtime is missing or its
+dependencies fail to load, the launcher runs setup automatically. Setup uses
+`uv` on PATH and may download Python and packages on the first launch.
+A linked Git worktree without its own runtime uses `var/monitor-runtime`
+from the primary checkout. Its Monitor window uses the linked checkout's
+code and the selected state root. For an installed
 Python package, install `voice-harness[monitor]` and run
 `voice-harness-monitor --root <installation>` from that environment.
 To start the headless host, open `Start Monitor.bat` and click the red
@@ -1004,8 +1041,9 @@ The host owns calls, transcripts, model work, and delivery recovery. In
 **Chat → Kindroid Hannah**, use **Call**, **Stop**, and **I checked delivery**.
 Reopen Monitor to reconnect to a call in progress.
 Use `-Root <existing-installation>` when launching from a separate checkout
-against an existing host's state. Use the same `-Root` for Monitor setup and
-launch. `-ClassicMonitor` opens the classic view from the speech bundle.
+against an existing host's state. For manual runtime setup, run
+`.\scripts\setup-monitor.ps1 -Root <installation>`.
+`-ClassicMonitor` opens the classic view from the speech bundle.
 **Settings → Open playback receiver** opens the phone receiver page in your
 browser. [Monitor design](adr/029-standalone-monitor.md) · [Trellis workspace](adr/030-trellis-workspace.md) · [Windows embedding](adr/031-embedded-monitor-window.md)
 
@@ -1881,7 +1919,9 @@ fixture checks that reply playback can fail after the connector completes.
 
 Run `.\scripts\test.ps1 -Pattern test_monitor.py` for the local socket, the
 headless launch, resource bars, settings commands, and reconnection during
-synthetic work. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
+synthetic work. Run `.\scripts\test.ps1 -Pattern test_monitor_launcher.py`
+for Windows first-launch setup dispatch, interrupted runtime detection, and
+linked worktree runtime selection. Run `.\scripts\test.ps1 -Pattern test_workspace.py` for the
 workspace adapter, its local access checks, one-use recording selections,
 headless lifecycle commands, settings forwarding, and saving, switching, and
 resuming layouts while the host stays active. Explorer fixtures check the local root
