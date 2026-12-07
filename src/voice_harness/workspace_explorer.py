@@ -14,12 +14,11 @@ from uuid import uuid4
 
 from .contracts import VoiceError
 from .explorer_cache import ExplorerCache
-from .local_files import local_file, local_path, path_parts
+from .local_files import MARKDOWN_TYPES, local_file, local_path, path_parts
 
 
-MARKDOWN_SUFFIXES = {".md", ".markdown", ".mdown", ".mkd"}
 TEXT_SUFFIXES = {
-    ".txt", ".text", ".log", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".json", ".yaml", ".yml",
+    ".txt", ".text", ".log", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".json", ".yaml", ".yml", ".base",
     ".toml", ".xml", ".rst", ".adoc", ".py", ".js", ".css", ".html", ".ps1", ".bat", ".sh",
 }
 TEXT_NAMES = {"readme", "license", "licence", "copying", "changelog", "authors", "makefile", "dockerfile"}
@@ -30,7 +29,7 @@ WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
 
 def document_kind(name):
     suffix = Path(name).suffix.lower()
-    if suffix in MARKDOWN_SUFFIXES:
+    if suffix in MARKDOWN_TYPES:
         return "markdown"
     if suffix in TEXT_SUFFIXES or name.lower() in TEXT_NAMES:
         return "text"

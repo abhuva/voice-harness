@@ -66,7 +66,10 @@ class WorkspacePage(QWebEnginePage):
         return super().chooseFiles(mode, old_files, mime_types)
 
     def open_picker(self, action):
-        if action == "/native/picker/jevos-folder":
+        if action == "/native/picker/bases-folder":
+            path = QFileDialog.getExistingDirectory(self.parent(), "Choose a folder for Bases")
+            self.publish_selection("bases-folder", {"path": path})
+        elif action == "/native/picker/jevos-folder":
             path = QFileDialog.getExistingDirectory(self.parent(), "Choose the Jevos installation")
             self.publish_selection("jevos-folder", {"path": path})
         elif action == "/native/picker/completion-prompt-file" and self.choose_prompt is not None:

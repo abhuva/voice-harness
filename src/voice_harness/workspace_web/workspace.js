@@ -21,6 +21,7 @@ import { codexManager } from "./codex_manager.js";
 import { agentSkills } from "./agent_skills.js";
 import { fileExplorer } from "./file_explorer.js";
 import { codeGraphPanel } from "./code_graph.js";
+import { basesPanel } from "./bases.js";
 import { supernotePanel } from "./supernote.js";
 import { webViewer } from "./web_viewer.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
@@ -311,6 +312,7 @@ async function start() {
       }
     }),
     codeGraph: graph,
+    bases: basesPanel(request, editors.openBaseNote),
     taskInbox: editors.inboxType,
     tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox"), () => store.openPanel("taskSettings")),
     taskSettings: taskSettings(request, store, editors),

@@ -93,7 +93,7 @@ catalog and can be added to your sidebar from there.
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel, Session Manager, Agent Skills |
 | Planning | Inbox, Tasks, Task Settings |
-| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Supernote, Web Viewer |
+| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Bases, Supernote, Web Viewer |
 | UI | Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -144,6 +144,90 @@ requests. For operator acceptance in your working layout, open the two
 sites, arrange the panels, and reopen Monitor to check their placement.
 
 [Web Viewer decision](adr/062-monitor-web-viewer.md)
+
+## Bases
+
+Open **Monitor → Bases** or find **Bases** in **Modules**. Choose **Add folder**
+and approve a local folder that contains your Markdown and `.base` files.
+The folder is the root for `file.path`, `file.folder`, and `file.inFolder()`.
+The headless harness discovers files in subfolders when running. The panel
+shows saved results with the harness stopped or during catch-up. Start the
+harness to index a newly approved folder.
+
+Select a Base and its table view. Click a column heading to sort, use
+**Previous** and **Next** to page, or click a note to open it in the Monitor
+editor. **Refresh view** reloads the table against the current index.
+**Remove folder** clears the approval and derived entries from the local
+Bases index.
+
+Save a file such as `Projects.base` in the approved folder. File Explorer can
+open it in the text editor.
+
+```yaml
+filters:
+  and:
+    - 'file.inFolder("Projects")'
+    - 'note.tags.contains("active")'
+properties:
+  note.owner:
+    displayName: Owner
+views:
+  - type: table
+    name: Active projects
+    order:
+      - file.name
+      - note.owner
+      - note.due
+    sort:
+      - property: note.due
+        direction: ASC
+```
+
+The index uses YAML frontmatter and filesystem metadata. A note without
+frontmatter has empty note properties. Dates from YAML and file times are
+available as ISO strings. The supported file fields are `name`, `path`,
+`folder`, `ext`, `size` in bytes, `mtime`, and `ctime`. The table shows
+per-file frontmatter errors. Keep frontmatter and Base definitions within
+64 KiB, with unique text keys and ordinary YAML values.
+
+Bases supports table views, global and per-view filters, `and`, `or`, `not`,
+property references, scalar comparisons, basic arithmetic, `if()`,
+`file.inFolder()`, and `.contains()` on strings and lists. Formulas can refer
+to other formulas. Tables support ordered columns, display names, sort rules,
+and row limits. Use `note.tags.contains("active")` for a YAML tags list.
+Unsupported expressions and view features report an error.
+
+Windows change notifications update changed files. At startup and periodically,
+the worker checks file metadata and verifies the frontmatter bytes on Windows.
+It reuses the parsed properties of unchanged notes. The harness gives
+interactive work priority. An interrupted or inaccessible folder retains its
+saved rows until a successful check. Verified deletions in the rest of the
+root are still applied.
+The cache lives at `var/bases/index.sqlite3` and contains local paths and YAML
+properties. The crawler skips links, junctions, Obsidian metadata, Git
+metadata, and the harness runtime directory.
+
+The Windows headless launcher checks for PyYAML in the speech bundle. For an
+older bundle, it uses `uv` to install PyYAML under `var/bases-runtime` in the
+selected state root. If setup is unavailable, the voice host starts and the
+Bases panel reports the missing dependency when it attempts indexing.
+
+With the Python package installed, `voice-harness-bases` exposes the same
+query engine. It also runs as `python -m voice_harness.bases_cli` in an
+environment that can import Voice Harness and PyYAML.
+
+```powershell
+voice-harness-bases status
+voice-harness-bases query <folder-id> Projects.base --view 0 --page 0
+```
+
+Run `scripts/test.ps1 -Pattern test_bases.py` for offline index and query
+fixtures. The embedded table fixture is in `test_workspace.py`. For installed
+Windows acceptance, add a folder with synthetic notes, close Monitor with the
+harness running, then edit and rename a note. Reopen Monitor and verify the
+updated rows. Stop the harness and reopen the same Base to verify saved results.
+Measure cold indexing, warm reads, and concurrent voice behavior separately on
+a representative folder.
 
 ## File Explorer
 
@@ -1026,8 +1110,11 @@ under the same Windows account. When the Monitor runtime is missing or its
 dependencies fail to load, the launcher runs setup automatically. Setup uses
 `uv` on PATH and may download Python and packages on the first launch.
 A linked Git worktree without its own runtime uses `var/monitor-runtime`
-from the primary checkout. Its Monitor window uses the linked checkout's
-code and the selected state root. For an installed
+from the primary checkout. If the shared Qt or Supernote installation is
+incomplete, the launcher prepares a separate runtime in the linked checkout.
+An existing runtime with working Qt and Supernote receives PyYAML on its own
+when Bases needs it. The Monitor window uses the linked checkout's code and
+the selected state root. For an installed
 Python package, install `voice-harness[monitor]` and run
 `voice-harness-monitor --root <installation>` from that environment.
 To start the headless host, open `Start Monitor.bat` and click the red

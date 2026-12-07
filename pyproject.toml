@@ -16,6 +16,7 @@ dependencies = [
     "sounddevice>=0.5,<1",
     "soundfile>=0.12,<1",
     "pywebrtc-audio==0.2.0",
+    "PyYAML>=6,<7",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,7 @@ monitor = ["PyQt6-WebEngine>=6.8,<7", "supernotelib==0.7.3"]
 
 [project.scripts]
 voice-harness = "voice_harness.__main__:main"
+voice-harness-bases = "voice_harness.bases_cli:main"
 
 [project.gui-scripts]
 voice-harness-monitor = "voice_harness.workspace_app:main"

@@ -69,3 +69,4 @@ reviewed: 2026-12-02
 | [ADR-060 Share hands-free turn handling across Windows and phone](060-shared-hands-free-turns.md) | Accepted |
 | [ADR-061 Index committed source for Code Graph](061-committed-code-graph.md) | Accepted |
 | [ADR-062 Open local websites in Trellis panels](062-monitor-web-viewer.md) | Accepted |
+| [ADR-063 Index Markdown frontmatter for Bases](063-headless-markdown-bases.md) | Accepted |

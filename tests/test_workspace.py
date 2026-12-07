@@ -18,11 +18,15 @@ from PyQt6.QtGui import QImage, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from voice_harness.admission import Admission
+from voice_harness.bases_index import BasesRunner
 from voice_harness.contracts import VoiceError
 from voice_harness.code_graph import git
 from voice_harness.codex_service import CodexServer
 from voice_harness.local_file_updates import replace_document
 from voice_harness.monitor_ipc import MonitorServer
+from voice_harness.harness import Harness
+from voice_harness.state import State
 from voice_harness.supernote_device import DeviceEntry
 from voice_harness.supernote_render import RenderedPage
 from voice_harness.workspace_app import WorkspaceServer
@@ -576,6 +580,59 @@ class WorkspaceTests(unittest.TestCase):
         wait_for("document.querySelector('.code-graph-source mark')?.textContent.includes('from .helper import reply')")
         self.assertEqual(javascript("document.querySelectorAll('.code-graph canvas').length"), 1)
         self.assertFalse(javascript("document.querySelector('.code-graph-source').textContent.includes('uncommitted')"))
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_bases_shows_saved_rows_sorts_and_opens_notes(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        endpoint = "/api/bases"
+        command = {"action": "add-root", "directory": str(self.root)}
+        self.assertEqual(self.request("PUT", endpoint, command, auth=False)[0], 403)
+        code, result = self.request("PUT", endpoint, command)
+        self.assertEqual(code, 200, result)
+        vault = result["root"]
+        (self.root / "Tasks.base").write_text("views: [{type: table, name: Tasks, order: [file.name, note.score]}]",
+                                             encoding="utf-8")
+        (self.root / "a.md").write_text("---\nscore: 10\n---\n# First note", encoding="utf-8")
+        (self.root / "b.md").write_text("---\nscore: 2\n---\n# Second note", encoding="utf-8")
+        store = self.server.bases
+        runner = BasesRunner(store, Harness(State(store.local), admission=Admission(available=lambda: 16 * 1024**3)))
+        runner.start()
+        try:
+            deadline = monotonic() + 6
+            while not store.status(vault)["roots"][0]["checked"]:
+                self.assertLess(monotonic(), deadline)
+                QTest.qWait(20)
+        finally:
+            runner.close()
+            runner.thread.join(3)
+        self.assertTrue(runner.stopped)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "open-note", "root": vault,
+                                                        "path": "../outside.md"})[0], 409)
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "bases", "views": ["base-view"], "selected": "base-view"},
+                  "views": {"base-view": {"type": "bases"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("document.querySelector('.bases tbody td button')?.textContent === 'a.md'")
+        self.assertTrue(javascript("document.querySelector('.bases [role=status]').textContent.includes('saved index')"))
+        javascript("document.querySelectorAll('.bases th button')[1].click()")
+        wait_for("document.querySelector('.bases tbody td button')?.textContent === 'b.md'")
+        javascript("document.querySelector('.bases tbody td button').click()")
+        wait_for("document.querySelector('.file-editor textarea')?.value.includes('# Second note')")
 
     def test_task_inbox_and_managed_documents_use_local_workspace_contract(self):
         endpoint = "/api/tasks"

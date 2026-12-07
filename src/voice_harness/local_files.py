@@ -9,6 +9,7 @@ from .contracts import VoiceError
 
 
 TEXT_LIMIT = 1024 * 1024
+MARKDOWN_TYPES = frozenset({".md", ".markdown", ".mdown", ".mkd"})
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 
