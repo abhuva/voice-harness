@@ -1,0 +1,7 @@
+{
+  "id": "bases",
+  "title": "Bases",
+  "category": "Files",
+  "summary": "Query Markdown frontmatter from approved folders using .base views.",
+  "tags": ["markdown", "yaml", "query", "table"]
+}

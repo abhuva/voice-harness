@@ -33,6 +33,13 @@ try {
     if ($IfNeeded -and $runtimeReady) { return }
     $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue
     if (!$uv) { throw 'Monitor setup requires uv. Make uv available on PATH, then launch Monitor again.' }
+    if (!$runtimeReady -and (Test-MonitorRuntime $runtime -CoreOnly)) {
+        & $uv.Source pip install --python $monitorPython --only-binary :all: --reinstall-package PyYAML 'PyYAML>=6,<7'
+        if ($LASTEXITCODE -or !(Test-MonitorRuntime $runtime)) {
+            throw 'Could not install PyYAML for Bases. Launch Monitor again to retry setup.'
+        }
+        return
+    }
     $installOptions = @()
     if ($runtimeReady -or (Test-MonitorRuntime $runtime -InterpreterOnly)) {
         if (!$runtimeReady) { $installOptions += '--reinstall' }
@@ -46,10 +53,10 @@ try {
     }
     & $uv.Source pip install --python $monitorPython @installOptions --only-binary :all: 'PyQt6>=6.8,<7' 'PyQt6-WebEngine>=6.8,<7'
     if ($LASTEXITCODE) { throw 'Could not install Qt WebEngine for Monitor. Launch Monitor again to retry setup.' }
-    & $uv.Source pip install --python $monitorPython @installOptions 'supernotelib==0.7.3'
-    if ($LASTEXITCODE) { throw 'Could not install the Supernote renderer for Monitor. Launch Monitor again to retry setup.' }
+    & $uv.Source pip install --python $monitorPython @installOptions 'supernotelib==0.7.3' 'PyYAML>=6,<7'
+    if ($LASTEXITCODE) { throw 'Could not install the Supernote and Bases dependencies. Launch Monitor again to retry setup.' }
     if (!(Test-MonitorRuntime $runtime)) {
-        throw 'The Monitor environment could not load Qt WebEngine or Supernote. Launch Monitor again to retry setup.'
+        throw 'The Monitor environment could not load Qt WebEngine, Supernote or PyYAML. Launch Monitor again to retry setup.'
     }
 } finally {
     $lock.Dispose()

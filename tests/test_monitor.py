@@ -1,5 +1,8 @@
 from concurrent.futures import Future
 from contextlib import ExitStack
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +21,9 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QProgressBar, QTableWidget
 
 from voice_harness.application import Application
+from voice_harness.bases_cli import main as bases_cli
+from voice_harness.bases_query import query as query_base
+from voice_harness.bases_store import BasesStore
 from voice_harness.decision_view import DecisionHeatmap
 from voice_harness.decisions import QUESTIONS, Score
 from voice_harness.harness import Harness, WorkerSpec
@@ -218,21 +224,34 @@ import sys
 from pathlib import Path
 from PyQt6.QtCore import QTimer
 from voice_harness import __main__ as host
+from voice_harness.admission import Admission
+from voice_harness.harness import Harness
 
 original = host.headless_loop
-def loop(app, application, origin, tasks):
+host.Harness = lambda state: Harness(state, admission=Admission(available=lambda: 16 * 1024**3))
+def loop(app, application, origin, runners):
     stop_file = Path(sys.argv[2]) / "stop-fixture"
     timer = QTimer(interval=40)
     timer.timeout.connect(lambda: application.close() if stop_file.exists() else None)
     timer.start()
-    QTimer.singleShot(8000, application.close)
-    return original(app, application, origin, tasks)
+    QTimer.singleShot(12000, application.close)
+    return original(app, application, origin, runners)
 
 host.headless_loop = loop
 sys.exit(host.main())
 '''
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            vault = root / "notes"
+            vault.mkdir()
+            (vault / "Tasks.base").write_text("views: [{order: [note.status]}]", encoding="utf-8")
+            note = vault / "fixture.md"
+            note.write_text("---\nstatus: initial\n---\n", encoding="utf-8")
+            bases = BasesStore(root / "var")
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(bases_cli(["--root", str(root), "add-root", str(vault)]), 0)
+            vault_id = json.loads(output.getvalue())["root"]
             environment = {key: value for key, value in os.environ.items()
                            if key != "VOICE_HARNESS_TAILNET_TOKEN"}
             command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'src');\n" + bootstrap,
@@ -253,6 +272,14 @@ sys.exit(host.main())
                 self.assertIsNone(child.poll())
                 self.assertEqual(monitor_exchange(root, "host_status"),
                                  {"state": "running", "mode": "headless", "phone": False})
+                try:
+                    self.wait_for(lambda: bases.status(vault_id)["roots"][0]["checked"])
+                except AssertionError:
+                    self.fail(bases.status(vault_id))
+                self.assertEqual(query_base(bases, vault_id, "Tasks.base")["rows"][0]["values"], ["initial"])
+                if os.name == "nt":
+                    note.write_text("---\nstatus: changed\n---\n", encoding="utf-8")
+                    self.wait_for(lambda: query_base(bases, vault_id, "Tasks.base")["rows"][0]["values"] == ["changed"])
                 operator = monitor_exchange(root, "operator_state")
                 self.assertEqual(operator["session"]["title"], "Conversation")
                 self.assertEqual(operator["hermes"]["origin"], "http://127.0.0.1:8642")

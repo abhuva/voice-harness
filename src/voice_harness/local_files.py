@@ -4,12 +4,19 @@ from codecs import BOM_UTF8
 from dataclasses import dataclass
 from hashlib import sha256
 import re
+import stat
 
 from .contracts import VoiceError
 
 
 TEXT_LIMIT = 1024 * 1024
+MARKDOWN_TYPES = frozenset({".md", ".markdown", ".mdown", ".mkd"})
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
+
+
+def is_link_or_junction(info):
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return stat.S_ISLNK(info.st_mode) or (junction is not None and getattr(info, "st_reparse_tag", None) == junction)
 
 
 def path_parts(parts):

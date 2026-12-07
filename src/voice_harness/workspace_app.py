@@ -13,10 +13,13 @@ from time import monotonic
 
 from PyQt6.QtNetwork import QLocalSocket
 
+from .bases_query import list_views, query as query_base
+from .bases_store import BasesStore
 from .codex_bridge import CodexBridge
 from .code_graph_worker import CodeGraphWorker
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
+from .local_files import MARKDOWN_TYPES
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
 from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
@@ -50,6 +53,8 @@ ASSETS = {
     "/code_graph.js": ("code_graph.js", "text/javascript"),
     "/code_graph_canvas.js": ("code_graph_canvas.js", "text/javascript"),
     "/code_graph.css": ("code_graph.css", "text/css"),
+    "/bases.js": ("bases.js", "text/javascript"),
+    "/bases.css": ("bases.css", "text/css"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
     "/tasks.js": ("tasks.js", "text/javascript"),
@@ -129,6 +134,7 @@ class WorkspaceServer(ThreadingHTTPServer):
     def __init__(self, root, assets=None):
         self.explorer = WorkspaceExplorer(root)
         self.code_graph = CodeGraphWorker(root)
+        self.bases = BasesStore(root / "var")
         self.tasks = TaskStore(root.resolve() / "var" / "tasks")
         self.documents = WorkspaceDocuments(self.explorer, readonly=self.tasks.documents)
         super().__init__(("127.0.0.1", 0), WorkspaceHandler)
@@ -334,7 +340,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph",
+                                      "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph", "/api/bases",
                                       "/api/web-viewer")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
@@ -387,6 +393,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, graph.index.query(data))
             if self.path == "/api/tasks":
                 return self.task_command(data)
+            if self.path == "/api/bases":
+                return self.json(200, self.bases_command(data))
             if self.path == "/api/supernote":
                 try:
                     return self.json(200, self.server.supernote.change(data))
@@ -420,6 +428,30 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(400, {"error": "Invalid workspace request."})
         except (OSError, sqlite3.Error):
             return self.json(500, {"error": "Could not read or save workspace settings."})
+
+    def bases_command(self, data):
+        if not isinstance(data, dict):
+            raise ValueError
+        store = self.server.bases
+        action, root = data.get("action"), data.get("root")
+        if root is not None and not isinstance(root, str):
+            raise ValueError
+        if action == "status":
+            return store.status(root)
+        if action == "add-root":
+            return {"root": store.add(data.get("directory"))}
+        if action == "remove-root":
+            store.remove(root)
+            return {}
+        if action == "query":
+            return query_base(store, root, data.get("base"), view=data.get("view", 0),
+                              page=data.get("page", 0), sort=data.get("sort"))
+        if action == "views":
+            return {"views": list_views(store, root, data.get("base"))}
+        if action == "open-note":
+            directory, parts, _ = store.entry_path(root, data.get("path"), MARKDOWN_TYPES)
+            return self.server.documents.open_managed(directory, parts)
+        raise ValueError
 
     def task_command(self, data):
         if not isinstance(data, dict):

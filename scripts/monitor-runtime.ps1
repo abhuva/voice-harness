@@ -24,7 +24,7 @@ function Resolve-MonitorRuntimeRoot {
 }
 
 function Test-MonitorRuntime {
-    param([string]$Runtime, [switch]$InterpreterOnly)
+    param([string]$Runtime, [switch]$InterpreterOnly, [switch]$CoreOnly)
 
     $python = Join-Path $Runtime 'Scripts/python.exe'
     $pythonw = Join-Path $Runtime 'Scripts/pythonw.exe'
@@ -35,7 +35,8 @@ function Test-MonitorRuntime {
     $probe = if ($InterpreterOnly) {
         'import sys; assert sys.prefix != sys.base_prefix'
     } else {
-        'from PyQt6.QtWebEngineWidgets import QWebEngineView; from supernotelib.converter import ImageConverter, TextConverter'
+        $core = 'from PyQt6.QtWebEngineWidgets import QWebEngineView; from supernotelib.converter import ImageConverter, TextConverter'
+        if ($CoreOnly) { $core } else { "$core; import yaml" }
     }
     try {
         & $python -I -c $probe 2>$null | Out-Null

@@ -358,6 +358,10 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       const target = await request("/api/tasks", { action: "open-task", id }, false, signal);
       if (!signal.aborted) showDocument(target, origin);
     },
+    async openBaseNote(root, path, origin, signal) {
+      const target = await request("/api/bases", { action: "open-note", root, path }, false, signal);
+      if (!signal.aborted) showDocument(target, origin);
+    },
     embed(root, view, target) {
       const doc = register(target);
       return {

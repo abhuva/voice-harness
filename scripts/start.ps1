@@ -24,8 +24,22 @@ if (!$ClassicMonitor -and !$explicitPhone -and ($Monitor -or !$Headless)) {
     $runtimeRoot = Resolve-MonitorRuntimeRoot $root
     $runtime = Join-Path $runtimeRoot 'var/monitor-runtime'
     if (!(Test-MonitorRuntime $runtime)) {
+        if ($runtimeRoot -ne $root -and (Test-Path -LiteralPath $runtime -PathType Container) -and
+            !(Test-MonitorRuntime $runtime -CoreOnly)) {
+            # A partial shared install can contain files held open by another Monitor.
+            $runtimeRoot = $root
+            $runtime = Join-Path $runtimeRoot 'var/monitor-runtime'
+        }
         Write-Host 'Preparing Voice Harness Monitor. The first launch may download its dependencies.'
-        & (Join-Path $PSScriptRoot 'setup-monitor.ps1') -Root $runtimeRoot -IfNeeded
+        $setup = Join-Path $PSScriptRoot 'setup-monitor.ps1'
+        try {
+            & $setup -Root $runtimeRoot -IfNeeded
+        } catch {
+            if ($runtimeRoot -eq $root) { throw }
+            Write-Warning 'Shared Monitor setup failed. Preparing a runtime in this checkout.'
+            $runtime = Join-Path $root 'var/monitor-runtime'
+            & $setup -Root $root -IfNeeded
+        }
     }
     $launch = New-Object System.Diagnostics.ProcessStartInfo
     $launch.FileName = Join-Path $runtime 'Scripts/pythonw.exe'
@@ -67,7 +81,9 @@ if (!$PSBoundParameters.ContainsKey('Phone') -and (Test-Path -LiteralPath $phone
     if (!$PSBoundParameters.ContainsKey('PhoneIceAddress')) { $PhoneIceAddress = $localPhone.iceAddress }
 }
 if ($explicitPhone) { $Phone = $true }
-$bootstrap = "import runpy, sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]; phone_path = sys.argv.pop(1); sys.path[:0] = [phone_path] if '--phone' in sys.argv else []; runpy.run_module('voice_harness', run_name='__main__')"
+. (Join-Path $PSScriptRoot 'bases-runtime.ps1')
+$basesPath = Initialize-BasesRuntime -Root $root -Python $python
+$bootstrap = "import runpy, sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1)]; phone_path = sys.argv.pop(1); sys.path[:0] = [phone_path] if '--phone' in sys.argv else []; runpy.run_module('voice_harness', run_name='__main__')"
 $appArgs = @('--root', $root, '--assets', $Assets)
 if ($Phone) {
     $appArgs += @('--phone', '--phone-port', $PhonePort)
@@ -82,5 +98,5 @@ if ($Phone) {
 }
 if ($Headless) { $appArgs += '--headless' }
 $phonePath = Join-Path $root 'var/phone-runtime'
-& $python -c $bootstrap (Join-Path $code 'src') (Join-Path $root 'var/webrtc-audio-0.2.0') $phonePath @appArgs
+& $python -c $bootstrap (Join-Path $code 'src') (Join-Path $root 'var/webrtc-audio-0.2.0') $basesPath $phonePath @appArgs
 if ($LASTEXITCODE) { throw 'Voice Harness did not start or close normally.' }

@@ -1,0 +1,66 @@
+.bases {
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+  min-height: 0;
+}
+
+.bases-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .45rem .7rem;
+}
+
+.bases-controls label {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.bases-controls select {
+  width: 100%;
+}
+
+.bases-viewport {
+  min-height: 0;
+  overflow: auto;
+}
+
+.bases table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+}
+
+.bases th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+
+.bases th, .bases td {
+  border-bottom: 1px solid var(--line);
+  padding: .3rem .6rem;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.bases th button, .bases td button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+
+.bases td button {
+  text-decoration: underline;
+}
+
+.bases [aria-sort="ascending"] button::after { content: " ↑"; }
+.bases [aria-sort="descending"] button::after { content: " ↓"; }
+
+.bases-issues ul {
+  max-height: 11rem;
+  overflow: auto;
+}

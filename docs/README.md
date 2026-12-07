@@ -21,6 +21,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Install and make a call](operations.md#windows-bundle) with the Windows speech bundle.
 - [Find the workspace panels and their controls](operations.md#desktop-window).
 - [Browse folders and files in Monitor](operations.md#file-explorer).
+- [Query Markdown frontmatter with Bases](operations.md#bases).
 - [Explore a committed code graph](operations.md#code-graph).
 - [Capture ideas and manage tasks in Monitor](operations.md#task-planning).
 - [Pull and read Supernote notebooks in Monitor](operations.md#import-a-supernote-notebook).
