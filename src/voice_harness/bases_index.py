@@ -10,12 +10,12 @@ from stat import S_ISDIR, S_ISREG
 from threading import Event, Lock, Thread
 from time import monotonic, time, time_ns
 
-from .bases_store import EXCLUDED_FOLDERS, linked
+from .bases_store import EXCLUDED_FOLDERS
 from .bases_watch import DirectoryWatch
 from .bases_yaml import base_source, frontmatter_source, loader, mapping
 from .contracts import VoiceError
 from .harness import WorkerSpec
-from .local_files import MARKDOWN_TYPES
+from .local_files import MARKDOWN_TYPES, is_link_or_junction
 from .work_types import ResourceProfile, WorkRequest
 
 
@@ -36,7 +36,7 @@ class UnavailableDirectory:
 
 def available_root(root):
     stat = root.lstat()
-    return S_ISDIR(stat.st_mode) and not linked(stat) and root.resolve(strict=True) == root
+    return S_ISDIR(stat.st_mode) and not is_link_or_junction(stat) and root.resolve(strict=True) == root
 
 
 def walk(store, root):
@@ -52,7 +52,7 @@ def walk(store, root):
                     path = Path(entry.path)
                     if entry.is_dir(follow_symlinks=False):
                         if (entry.name.lower() not in EXCLUDED_FOLDERS and not store.excluded(path)
-                                and not linked(entry.stat(follow_symlinks=False))):
+                                and not is_link_or_junction(entry.stat(follow_symlinks=False))):
                             pending.append(path)
                     elif path.suffix.lower() in DOCUMENT_TYPES:
                         yield path
@@ -64,7 +64,7 @@ def walk(store, root):
 
 def describe(root, path, old, *, force):
     info = path.lstat()
-    if linked(info) or not S_ISREG(info.st_mode):
+    if is_link_or_junction(info) or not S_ISREG(info.st_mode):
         raise FileNotFoundError
     ctime = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
     stamp = f"{info.st_ino}:{info.st_ctime_ns}"

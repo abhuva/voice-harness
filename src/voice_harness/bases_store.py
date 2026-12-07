@@ -4,7 +4,6 @@ from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import sqlite3
-from stat import IO_REPARSE_TAG_MOUNT_POINT, S_ISLNK
 from time import time
 from uuid import uuid4
 
@@ -32,10 +31,6 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE INDEX IF NOT EXISTS entries_kind ON entries(root, ext, folder, path);
 CREATE INDEX IF NOT EXISTS entries_generation ON entries(root, generation, path);
 """
-
-
-def linked(stat):
-    return S_ISLNK(stat.st_mode) or getattr(stat, "st_reparse_tag", 0) == IO_REPARSE_TAG_MOUNT_POINT
 
 
 class BasesStore:

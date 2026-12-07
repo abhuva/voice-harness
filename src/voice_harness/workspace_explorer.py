@@ -7,14 +7,13 @@ import os
 from pathlib import Path
 from secrets import token_urlsafe
 import sqlite3
-from stat import IO_REPARSE_TAG_MOUNT_POINT
 from threading import Condition, Event, Thread
 from time import time
 from uuid import uuid4
 
 from .contracts import VoiceError
 from .explorer_cache import ExplorerCache
-from .local_files import MARKDOWN_TYPES, local_file, local_path, path_parts
+from .local_files import MARKDOWN_TYPES, is_link_or_junction, local_file, local_path, path_parts
 
 
 TEXT_SUFFIXES = {
@@ -46,7 +45,7 @@ def scan_directory(path, *, probe, cancelled):
             if entry.is_symlink():
                 continue
             if entry.is_dir(follow_symlinks=False):
-                if getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) != IO_REPARSE_TAG_MOUNT_POINT:
+                if not is_link_or_junction(entry.stat(follow_symlinks=False)):
                     if probe:
                         has_children = True
                     else:
