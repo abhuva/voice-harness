@@ -18,11 +18,17 @@ export function workspaceControls(workspace, specs, groups, reset) {
   const overviewContents = byId("overview-contents");
   function openPanel(id, params) {
     if (!Object.hasOwn(specs, id)) return;
-    const multiple = specs[id].singleton === false;
-    const open = (!multiple || params?.session) && groups.windows().find(view => view.type === id &&
-      (!multiple || view.params.host === params.host && view.params.session === params.session));
+    const launcher = specs[id];
+    const type = launcher.target ?? id;
+    params = launcher.params ?? params;
+    const multiple = specs[type].singleton === false;
+    const samePanel = view => !multiple || (params?.shortcut
+      ? view.params.shortcut === params.shortcut
+      : params?.session && view.params.host === params.host && view.params.session === params.session);
+    const open = groups.windows().find(view => view.type === type && samePanel(view));
     if (open) open.focus();
-    else openFloatingPanel(workspace, id, { ...(multiple ? {} : { id }), params });
+    else openFloatingPanel(workspace, type, { ...(multiple ? {} : { id }), params,
+      ...(launcher.target ? { title: launcher.title } : {}) });
   }
   function refreshGroups() {
     const current = new Map(groups.groups().map(group => [group.id, group.title]));

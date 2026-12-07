@@ -12,7 +12,8 @@
       "jevos",
       "fileExplorer",
       "codeGraph",
-      "supernote"
+      "supernote",
+      "webViewer"
     ]
   },
   {

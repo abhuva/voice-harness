@@ -1,0 +1,24 @@
+.web-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--surface);
+}
+.web-viewer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: end;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line);
+}
+.web-viewer-toolbar .field { flex: 1 1 170px; }
+.web-viewer-toolbar .field input, .web-viewer-toolbar .field select { width: 100%; }
+.web-viewer-feedback { padding: 5px 9px; }
+.web-viewer-feedback:empty { display: none; }
+.web-viewer-feedback[data-kind="error"], .web-viewer-dialog [data-kind="error"] { color: var(--danger); }
+.web-viewer-page { flex: 1 1 0; min-height: 0; }
+.web-viewer-page iframe { display: block; width: 100%; height: 100%; border: 0; background: white; }
+.web-viewer-dialog .dialog-actions { flex-wrap: wrap; }
+.web-viewer-dialog [role="status"]:empty { display: none; }

@@ -1,6 +1,7 @@
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import shutil
@@ -122,6 +123,249 @@ class WorkspaceTests(unittest.TestCase):
         path = self.root / name
         self.assertTrue(image.save(str(path)))
         return path
+
+    def test_web_viewer_shortcuts_are_local_authenticated_and_available_to_navigation(self):
+        endpoint = "/api/web-viewer"
+        self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "open", "url": "http://localhost:4998/"},
+                                      auth=False)[0], 403)
+        for url in (
+            "https://example.test/", "file:///C:/test.md", "http://127.0.0.1@example.test/",
+            "http://localhost.example.test/", "http://127.1:4998/", "http://localhost:65536/",
+            "http://localhost:0/", "http://localhost:4998\\@example.test/", self.server.origin,
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.request("PUT", endpoint, {"action": "open", "url": url})[0], 409)
+        self.assertFalse(self.server.websites.allows_frame("http", "localhost", 4998))
+        code, result = self.request("PUT", endpoint, {"action": "open", "url": "HTTP://LOCALHOST:04998/a#here"})
+        self.assertEqual((code, result), (200, {"url": "http://localhost:4998/a#here"}))
+        self.assertTrue(self.server.websites.allows_frame("http", "localhost", 4998))
+        self.assertFalse(self.server.websites.allows_frame("https", "localhost", 4998))
+        self.assertFalse(self.server.websites.path.exists())
+
+        payload = {"action": "save", "title": " Fixture ledger ", "url": "http://127.0.0.1:4999/"}
+        code, result = self.request("PUT", endpoint, payload)
+        self.assertEqual(code, 200)
+        shortcut = result["shortcut"]
+        self.assertEqual(shortcut["title"], "Fixture ledger")
+        self.assertEqual(self.request("GET", endpoint)[1], {"shortcuts": [shortcut]})
+        self.assertFalse(self.server.websites.allows_frame("http", "127.0.0.1", 4999))
+        self.assertTrue(any(module["id"] == shortcut["id"] for module in self.request("GET", "/api/module-catalog")[1]))
+        navigation = self.request("GET", "/api/navigation")[1]
+        navigation["dock"] = [{"panel": shortcut["id"]}]
+        self.assertEqual(self.request("PUT", "/api/navigation", navigation)[0], 200)
+
+        updated = {**payload, "title": "Renamed ledger", "id": shortcut["id"]}
+        self.assertEqual(self.request("PUT", endpoint, updated)[1]["shortcut"]["id"], shortcut["id"])
+        self.server = self.launch()
+        self.assertEqual(self.request("GET", endpoint)[1]["shortcuts"][0]["title"], "Renamed ledger")
+        self.assertEqual(self.request("GET", "/api/navigation/dock")[1]["dock"], navigation["dock"])
+        self.assertEqual(self.request("PUT", endpoint, {"action": "remove", "id": shortcut["id"]})[1]["shortcuts"], [])
+        self.assertFalse(any(module["id"] == shortcut["id"] for module in self.request("GET", "/api/module-catalog")[1]))
+
+    def test_invalid_web_viewer_shortcuts_leave_the_modules_catalog_available(self):
+        shortcut_path = self.server.websites.path
+        shortcut_path.parent.mkdir(parents=True, exist_ok=True)
+        shortcut_path.write_text("{", encoding="utf-8")
+        self.assertEqual(self.request("GET", "/api/web-viewer")[0], 409)
+        code, catalog = self.request("GET", "/api/module-catalog")
+        self.assertEqual(code, 200)
+        self.assertIn("webViewer", {entry["id"] for entry in catalog})
+
+    def test_web_viewer_preserves_previous_shortcuts_when_json_escaping_exceeds_the_limit(self):
+        websites = self.server.websites
+        url = "http://localhost/"
+        entry = {"action": "save", "title": "Fixture", "url": url + '"' * (2048 - len(url))}
+        previous = []
+        for _ in range(32):
+            try:
+                previous = websites.change(entry)["shortcuts"]
+            except VoiceError as error:
+                self.assertIn("storage limit", str(error))
+                break
+        else:
+            self.fail("An oversized shortcut document was saved.")
+        self.assertGreater(len(previous), 0)
+        self.assertEqual(websites.read()["shortcuts"], previous)
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_jevos_picker_publishes_selection_and_cancellation(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        page = window.web_view.page()
+        request = Mock()
+        request.requestedUrl.return_value = QUrl(self.server.origin + "/native/picker/jevos-folder")
+        request.isUserInitiated.return_value = True
+        selected = str(self.root / "Fixture JevOS directory")
+        with (patch("voice_harness.workspace_window.QFileDialog.getExistingDirectory",
+                    side_effect=[selected, ""]) as directory_picker,
+              patch.object(page, "publish_selection") as publish):
+            page.open_link(request)
+            page.open_link(request)
+        self.assertEqual(directory_picker.call_count, 2)
+        self.assertEqual([call.args for call in publish.call_args_list],
+                         [("jevos-folder", {"path": selected}), ("jevos-folder", {"path": ""})])
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_web_viewer_loads_local_site_and_restores_pinned_shortcuts(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        form_received = Event()
+        unexpected = Event()
+
+        class FixtureSite(BaseHTTPRequestHandler):
+            def do_GET(handler):
+                if handler.path == "/blocked":
+                    unexpected.set()
+                if handler.path == "/search?q=fixture":
+                    form_received.set()
+                if handler.path == "/redirect":
+                    handler.send_response(302)
+                    handler.send_header("Location", blocked_url)
+                    handler.end_headers()
+                    return
+                body = (b'<!doctype html><title>Fixture site</title><form action="/search">'
+                        b'<input name="q" value="fixture"><button>Submit fixture query</button></form>')
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/html")
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        site, other = (self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), FixtureSite)) for _ in range(2))
+        for server in (site, other):
+            Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True).start()
+            self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{site.server_port}/"
+        blocked_url = f"http://127.0.0.1:{other.server_port}/blocked"
+        redirect_decisions = []
+
+        def allow_web_frame(scheme, host, port):
+            allowed = self.server.websites.allows_frame(scheme, host, port)
+            if port == other.server_port:
+                redirect_decisions.append(allowed)
+            return allowed
+
+        def open_window():
+            window = WorkspaceWindow(self.server.origin, self.server.token, self.app,
+                                     allow_web_frame=allow_web_frame)
+            self.addCleanup(sip.delete, window)
+            window.show()
+            window.load_workspace()
+            return window
+
+        window = open_window()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(condition, message):
+            deadline = monotonic() + 6
+            while not condition():
+                self.assertLess(monotonic(), deadline, message)
+                QTest.qWait(20)
+
+        def wait_js(source):
+            wait_for(lambda: javascript(source), source)
+
+        def site_frame(address):
+            return next((frame for frame in window.web_view.page().mainFrame().children()
+                         if frame.url().toString() == address), None)
+
+        wait_js("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        launch = "document.querySelector('#workspace-sidebar [data-panel=webViewer]')"
+        wait_js(f"!!{launch}")
+        javascript(f"{launch}.click()")
+        viewer = "document.querySelector('.web-viewer')"
+        wait_js(f"!!{viewer}")
+
+        def enter(address):
+            javascript(f"""(() => {{
+                const panel = {viewer};
+                panel.querySelector('input').value = {json.dumps(address)};
+                panel.querySelector('form').requestSubmit();
+            }})()""")
+
+        enter(blocked_url.replace("127.0.0.1", "example.test"))
+        wait_js(f"{viewer}.querySelector('[role=status]').dataset.kind === 'error'")
+        enter(url + "redirect")
+        wait_js(f"{viewer}.querySelector('iframe')?.getAttribute('src') === {json.dumps(url + 'redirect')}")
+        wait_for(lambda: bool(redirect_decisions), "The redirect never reached the Web Viewer navigation policy.")
+        self.assertEqual(redirect_decisions, [False])
+        self.assertFalse(unexpected.is_set(), "The frame followed a redirect to a port that was never approved.")
+        enter(url)
+        wait_for(lambda: site_frame(url), "The approved local site did not load.")
+        wait_for(lambda: run_javascript(site_frame(url), "!!document.querySelector('form')"),
+                 "The framed site did not render its form.")
+        site_frame(url).runJavaScript("document.querySelector('form').requestSubmit()")
+        wait_for(form_received.is_set, "The framed site could not submit its own form.")
+        wait_js(f"{viewer}.querySelector('a').href === {json.dumps(url)}")
+        x, y = javascript(f"""(() => {{
+            const box = {viewer}.querySelector('a').getBoundingClientRect();
+            return [box.x + box.width / 2, box.y + box.height / 2];
+        }})()""")
+        with patch("voice_harness.workspace_window.QDesktopServices.openUrl", return_value=True) as open_url:
+            QTest.mouseClick(window.web_view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
+            wait_for(lambda: open_url.called, "The browser action did not hand off the local URL.")
+            open_url.assert_called_once_with(QUrl(url))
+        javascript(f"[...{viewer}.querySelectorAll('button')].find(button => button.textContent === 'Save shortcut…').click()")
+        wait_js(f"{viewer}.querySelector('dialog').open")
+        javascript(f"""{viewer}.querySelector('dialog input').value = 'Fixture site';
+            {viewer}.querySelector('dialog form').requestSubmit();""")
+        wait_js(f"{viewer}.querySelector('select').selectedOptions[0].textContent === 'Fixture site'")
+        self.assertEqual(self.request("GET", "/api/web-viewer")[1]["shortcuts"][0]["url"], url)
+        javascript("document.querySelector('#open-navigation').click()")
+        pin = "document.querySelector('button[aria-label=\"Pin Fixture site to Dock\"]')"
+        wait_js(f"!!{pin} && !{pin}.disabled")
+        javascript(f"{pin}.click()")
+        javascript("[...document.querySelectorAll('button')].find(button => button.textContent === 'Save navigation').click()")
+        dock = "document.querySelector('#workspace-dock [aria-label=\"Open Fixture site\"]')"
+        wait_js(f"!!{dock}")
+        javascript(f"{dock}.click()")
+        self.assertEqual(javascript("document.querySelectorAll('.web-viewer').length"), 1)
+        shortcut = self.request("GET", "/api/web-viewer")[1]["shortcuts"][0]
+
+        def resume_saved():
+            resume = self.request("GET", "/api/workspaces")[1]["resume"] or {}
+            return any(view.get("params", {}).get("shortcut") == shortcut["id"]
+                       for view in resume.get("views", {}).values())
+
+        wait_for(resume_saved, "The working layout did not retain the site shortcut.")
+        window = open_window()
+        wait_js(f"!!{dock}")
+        wait_for(lambda: site_frame(url), "The Web Viewer did not resume with the working layout.")
+        javascript(f"{dock}.click()")
+        self.assertEqual(javascript("document.querySelectorAll('.web-viewer').length"), 1)
+
+        javascript("""{
+            const fetchSite = window.fetch;
+            window.fetch = (path, options) => {
+                if (path === '/api/web-viewer' && JSON.parse(options?.body ?? '{}').action === 'open') {
+                    return Promise.resolve(new Response(JSON.stringify({error: 'Fixture opening failure'}), {status: 503}));
+                }
+                return fetchSite(path, options);
+            };
+            document.querySelector('#workspace-sidebar-toggle').click();
+        }""")
+        wait_js(f"!!{launch}")
+        javascript(f"{launch}.click()")
+        blank = "[...document.querySelectorAll('.web-viewer')].find(panel => !panel.querySelector('iframe'))"
+        wait_js(f"!!{blank}")
+        javascript(f"[...({blank}).querySelectorAll('button')].find(button => button.textContent === 'Save shortcut…').click()")
+        javascript(f"""(() => {{
+            const dialog = ({blank}).querySelector('dialog');
+            const [name, address] = dialog.querySelectorAll('input');
+            name.value = 'Fixture failing site';
+            address.value = {json.dumps(url + 'unavailable')};
+            dialog.querySelector('form').requestSubmit();
+        }})()""")
+        wait_js(f"({blank}).querySelector('[role=status]').textContent === 'Fixture opening failure'")
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_agent_skills_panel_opens_a_definition_in_the_right_pane(self):
@@ -2082,11 +2326,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(javascript("Array.from(document.querySelectorAll('[data-navigation-group=voice] button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
         expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
-                    "Code Graph", "Supernote",
+                    "Code Graph", "Supernote", "Web Viewer",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
-                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Inbox", "Tasks", "Task Settings",
-                    "Color Themes"]
+                    "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Agent Skills",
+                    "Inbox", "Tasks", "Task Settings", "Color Themes"]
         self.assertEqual(javascript("Array.from(document.querySelectorAll('#workspace-sidebar .launcher'), "
                                     "button => button.lastChild.textContent)"), expected)
         for name in expected:

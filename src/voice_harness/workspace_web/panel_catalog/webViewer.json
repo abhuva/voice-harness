@@ -1,0 +1,7 @@
+{
+  "id": "webViewer",
+  "title": "Web Viewer",
+  "category": "Web",
+  "summary": "Open local websites in a dockable panel and save named site shortcuts.",
+  "tags": ["browser", "localhost", "Fava"]
+}

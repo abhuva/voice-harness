@@ -26,7 +26,7 @@ class WorkspacePage(QWebEnginePage):
     fullscreen_requested = pyqtSignal()
 
     def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None,
-                 codex_directory=None, codex_session_directory=None):
+                 codex_directory=None, codex_session_directory=None, allow_web_frame=None):
         super().__init__(profile, parent)
         self.origin = origin
         self.choose_recordings = choose_recordings
@@ -34,6 +34,7 @@ class WorkspacePage(QWebEnginePage):
         self.explorer = explorer
         self.codex_directory = codex_directory
         self.codex_session_directory = codex_session_directory
+        self.allow_web_frame = allow_web_frame
         self._codex_folders = {}
         self._codex_folder_result = CodexFolderResult()
         self._codex_folder_result.ready.connect(self.finish_codex_folder, Qt.ConnectionType.QueuedConnection)
@@ -42,42 +43,48 @@ class WorkspacePage(QWebEnginePage):
         self.newWindowRequested.connect(self.open_link)
         self.settings().setAttribute(QWebEngineSettings.WebAttribute.NavigateOnDropEnabled, False)
 
-    def acceptNavigationRequest(self, url, _kind, _main_frame):
+    def workspace_url(self, url):
         return (url.scheme(), url.host(), url.port(), url.userInfo()) == (
             self.origin.scheme(), self.origin.host(), self.origin.port(), "")
+
+    def acceptNavigationRequest(self, url, _kind, main_frame):
+        if main_frame:
+            return self.workspace_url(url)
+        if self.allow_web_frame is None or url.userInfo() or url.scheme() not in ("http", "https"):
+            return False
+        return self.allow_web_frame(url.scheme(), url.host(), url.port(443 if url.scheme() == "https" else 80))
 
     def chooseFiles(self, mode, old_files, mime_types):
         if mime_types and all(mime in ("image/png", "image/jpeg", "image/webp") for mime in mime_types):
             image_filter = "Images (*.png *.jpg *.jpeg *.webp)"
             if mode == self.FileSelectionMode.FileSelectOpenMultiple:
-                paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Attach images to Codex", "", image_filter)
+                paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Choose images", "", image_filter)
                 return paths
             if mode == self.FileSelectionMode.FileSelectOpen:
-                path, _ = QFileDialog.getOpenFileName(self.parent(), "Choose a workspace image", "", image_filter)
+                path, _ = QFileDialog.getOpenFileName(self.parent(), "Choose an image", "", image_filter)
                 return [path] if path else []
-        if mode == self.FileSelectionMode.FileSelectUploadFolder:
+        return super().chooseFiles(mode, old_files, mime_types)
+
+    def open_picker(self, action):
+        if action == "/native/picker/jevos-folder":
             path = QFileDialog.getExistingDirectory(self.parent(), "Choose the Jevos installation")
             self.publish_selection("jevos-folder", {"path": path})
-            return []
-        if mode == self.FileSelectionMode.FileSelectOpen and self.choose_prompt is not None:
+        elif action == "/native/picker/completion-prompt-file" and self.choose_prompt is not None:
             path, _ = QFileDialog.getOpenFileName(self.parent(), "Load system prompt", "",
                                                   "Markdown and text (*.md *.txt);;All files (*)")
             if path:
                 self.choose_prompt(path)
             self.publish_selection("completion-prompt-file", {"selected": bool(path)})
-            return []
-        if self.choose_recordings is None:
-            return super().chooseFiles(mode, old_files, mime_types)
-        paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Import voice recordings", "",
-                                                "Audio recordings (*.wav *.mp3 *.flac *.ogg)")
-        detail = {}
-        if paths:
-            try:
-                detail = {"token": self.choose_recordings(paths)}
-            except VoiceError as exc:
-                detail = {"error": str(exc)}
-        self.publish_selection("voice-import", detail)
-        return []
+        elif action == "/native/picker/voice-import" and self.choose_recordings is not None:
+            paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Import voice recordings", "",
+                                                    "Audio recordings (*.wav *.mp3 *.flac *.ogg)")
+            detail = {}
+            if paths:
+                try:
+                    detail = {"token": self.choose_recordings(paths)}
+                except VoiceError as exc:
+                    detail = {"error": str(exc)}
+            self.publish_selection("voice-import", detail)
 
     def publish_selection(self, event, detail):
         self.runJavaScript(f"window.dispatchEvent(new CustomEvent({json.dumps(event)}, {{detail: {json.dumps(detail)}}}))")
@@ -86,18 +93,21 @@ class WorkspacePage(QWebEnginePage):
         url = request.requestedUrl()
         if not request.isUserInitiated():
             return
-        if url.path() == "/native/window/fullscreen" and self.acceptNavigationRequest(url, None, False):
+        if not self.workspace_url(url):
+            if url.scheme() in ("http", "https") and url.host() and not url.userInfo():
+                QDesktopServices.openUrl(url)
+        elif url.path() == "/native/window/fullscreen":
             self.fullscreen_requested.emit()
-        elif url.path().startswith("/native/explorer/") and self.acceptNavigationRequest(url, None, False):
+        elif url.path().startswith("/native/explorer/"):
             if self.explorer is not None:
                 self.explorer_action(url)
-        elif (url.path() in ("/native/codex/open-folder", "/native/codex/open-session-folder")
-              and self.acceptNavigationRequest(url, None, False)):
+        elif url.path() in ("/native/codex/open-folder", "/native/codex/open-session-folder"):
             self.open_codex_folder(url)
         elif url.path() in ("/native/tasks/choose-repository", "/native/tasks/choose-office-config"):
-            if self.acceptNavigationRequest(url, None, False):
-                self.choose_task_path(url)
-        elif url.scheme() in ("http", "https") and url.host() and not url.userInfo():
+            self.choose_task_path(url)
+        elif url.path().startswith("/native/picker/"):
+            self.open_picker(url.path())
+        else:
             QDesktopServices.openUrl(url)
 
     def open_codex_folder(self, url):
@@ -174,14 +184,14 @@ class WorkspacePage(QWebEnginePage):
 
 class WorkspaceWindow(QMainWindow):
     def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None,
-                 codex_directory=None, codex_session_directory=None):
+                 codex_directory=None, codex_session_directory=None, allow_web_frame=None):
         super().__init__()
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1240, 800)
         self.profile = QWebEngineProfile(app)
         self.web_view = QWebEngineView(self)
         self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
-                                            explorer, codex_directory, codex_session_directory))
+                                            explorer, codex_directory, codex_session_directory, allow_web_frame))
         self.web_view.page().fullscreen_requested.connect(self.toggle_fullscreen)
         fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
         fullscreen_shortcut.setAutoRepeat(False)

@@ -70,7 +70,7 @@ export const localModel = {
         feedback.textContent = error.message;
       }
     }
-    const chooseFile = picker(files, "completion-prompt-file", { accept: ".md,.txt" }, result => {
+    const chooseFile = picker(files, "completion-prompt-file", result => {
       if (result.selected) readPrompt();
     });
     const load = button(files, "Load file…", chooseFile);

@@ -20,12 +20,15 @@ $explicitPhone = $Phone -or (!$PSBoundParameters.ContainsKey('Phone') -and (
     $PSBoundParameters.ContainsKey('PhonePort') -or $PSBoundParameters.ContainsKey('PhoneOrigin') -or
     $PSBoundParameters.ContainsKey('PhoneIceAddress')))
 if (!$ClassicMonitor -and !$explicitPhone -and ($Monitor -or !$Headless)) {
-    $monitorPython = Join-Path $root 'var/monitor-runtime/Scripts/pythonw.exe'
-    if (!(Test-Path -LiteralPath $monitorPython -PathType Leaf)) {
-        throw 'Run scripts/setup-monitor.ps1 to install the Monitor window.'
+    . (Join-Path $PSScriptRoot 'monitor-runtime.ps1')
+    $runtimeRoot = Resolve-MonitorRuntimeRoot $root
+    $runtime = Join-Path $runtimeRoot 'var/monitor-runtime'
+    if (!(Test-MonitorRuntime $runtime)) {
+        Write-Host 'Preparing Voice Harness Monitor. The first launch may download its dependencies.'
+        & (Join-Path $PSScriptRoot 'setup-monitor.ps1') -Root $runtimeRoot -IfNeeded
     }
     $launch = New-Object System.Diagnostics.ProcessStartInfo
-    $launch.FileName = $monitorPython
+    $launch.FileName = Join-Path $runtime 'Scripts/pythonw.exe'
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
     $launch.EnvironmentVariables.Remove('VOICE_HARNESS_TAILNET_TOKEN')

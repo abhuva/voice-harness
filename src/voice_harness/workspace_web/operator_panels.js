@@ -24,7 +24,7 @@ export const jevos = {
     const directory = field(form, "Jevos CPU installation folder");
     const folderRow = element("div", "voice-actions");
     form.append(folderRow);
-    const browse = button(folderRow, "Browse…", picker(folderRow, "jevos-folder", { webkitdirectory: true }, result => {
+    const browse = button(folderRow, "Browse…", picker(folderRow, "jevos-folder", result => {
       if (result.path) directory.value = result.path;
     }));
     const routed = field(form, "Routed device", "select");
