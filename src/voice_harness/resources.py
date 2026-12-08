@@ -49,6 +49,13 @@ def process_sample(pid):
         except (OSError, ValueError, IndexError):
             return None, None
 
+    memory, cpu, _ = windows_process_sample(pid)
+    return memory, cpu
+
+
+def windows_process_sample(pid):
+    """Return working-set bytes, CPU seconds and process creation FILETIME."""
+
     class MemoryCounters(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
             (field, ctypes.c_size_t) for field in (
@@ -69,7 +76,7 @@ def process_sample(pid):
 
     handle = kernel.OpenProcess(0x1000, False, pid)
     if not handle:
-        return None, None
+        return None, None, None
     try:
         counters = MemoryCounters()
         counters.size = ctypes.sizeof(counters)
@@ -79,6 +86,7 @@ def process_sample(pid):
                                                      (creation, exit_time, kernel_time, user_time)))
         cpu = (sum((value.dwHighDateTime << 32) | value.dwLowDateTime
                    for value in (kernel_time, user_time)) / 10_000_000 if read_times else None)
-        return counters.working_set if read_memory else None, cpu
+        started = (creation.dwHighDateTime << 32) | creation.dwLowDateTime if read_times else None
+        return counters.working_set if read_memory else None, cpu, started
     finally:
         kernel.CloseHandle(handle)

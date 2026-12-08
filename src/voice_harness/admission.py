@@ -38,10 +38,10 @@ def available_memory():
 
 
 class Admission:
-    def __init__(self, available=available_memory, *, reserve_bytes=1024 * _MIB,
+    def __init__(self, available=available_memory, *, headroom_bytes=256 * _MIB,
                  background_threads=1, remote_requests=None, remote_cost_microunits=None):
         self.available = available
-        self.reserve_bytes = reserve_bytes
+        self.headroom_bytes = headroom_bytes
         self.background_threads = background_threads
         self.remote_requests = remote_requests
         self.remote_cost_microunits = remote_cost_microunits
@@ -51,7 +51,7 @@ class Admission:
         return self.blocker(profile, active, **conditions) is None
 
     def blocker(self, profile, active, *, interactive, strict_memory=False,
-                call_active=False, call_reserve=0, call_resident=0, accelerator_available=None):
+                call_active=False, accelerator_available=None):
         if not interactive and (profile.cpu_threads is None or profile.cpu_threads > self.background_threads):
             return "waiting for a job that fits the background CPU limit"
         accelerator = profile.accelerator_bytes
@@ -73,17 +73,19 @@ class Admission:
             return "waiting for a system RAM reading"
         if demand is None or None in estimates:
             return "waiting for a RAM estimate for the current jobs"
-        # An already admitted call has a reservation in active.
-        reserve = 0
-        if not interactive and not call_active:
-            reserve = max(0, max(self.reserve_bytes, call_reserve) - call_resident)
-        committed = sum(estimates) + reserve
-        if demand + committed > available:
-            detail = (f"{_mib(demand, round_up=True)} needed, "
-                      f"{_mib(max(0, available - committed))} available for this job")
-            if committed:
-                detail += f", {_mib(committed)} reserved for other work"
-            return f"waiting for RAM ({detail})"
+        # An admitted call already contributes its current reservation.
+        headroom = self.headroom_bytes if not interactive and not call_active else 0
+        reserved = sum(estimates)
+        usable = available - reserved - headroom
+        if demand > usable:
+            details = [f"{_mib(demand, round_up=True)} needed",
+                       f"{_mib(max(0, usable))} available for this job",
+                       f"{_mib(available)} system RAM available"]
+            if headroom:
+                details.append(f"{_mib(headroom, round_up=True)} headroom")
+            if reserved:
+                details.append(f"{_mib(reserved, round_up=True)} reserved for active work")
+            return f"waiting for RAM ({', '.join(details)})"
         return None
 
     def allows_remote(self, profile):

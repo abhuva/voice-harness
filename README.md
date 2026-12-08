@@ -36,6 +36,8 @@ synthesis, JevOS scoring, and local text completion.
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)
+- **Processes.** Inspect the local Voice Harness services, Codex sessions, and
+  model workers with their PIDs and resource readings. [Processes](docs/operations.md#processes)
 - **Agent sessions.** **Codex → New Codex panel** creates a session on this
   machine or a configured Office PC. Use **Codex → Session Manager** to reopen
   sessions and review local worktree cleanup. **Codex → Agent Skills** shows

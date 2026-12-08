@@ -36,6 +36,8 @@ estimates and available memory, with a call reservation and conservative
 handling of unknown demand. Earlier working-set measurements provide advisory
 estimates for a sole foreground job. The operator can opt into strict memory
 checking. Concurrent work still requires admission against the budget.
+The current idle background memory policy is recorded in
+[ADR-064](064-live-memory-admission.md).
 
 ## Alternatives considered
 

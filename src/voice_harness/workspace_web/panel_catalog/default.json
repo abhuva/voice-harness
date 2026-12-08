@@ -4,6 +4,7 @@
     "name": "Monitor",
     "panels": [
       "nodes",
+      "processes",
       "timeline",
       "log",
       "diagnostics",

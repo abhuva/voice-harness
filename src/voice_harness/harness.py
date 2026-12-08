@@ -58,7 +58,6 @@ class Harness:
         self._lock = Lock()
         self._changed = Condition(self._lock)
         self._active = None
-        self._last_call_models = ()
         self._background = {}
         self._reservations = {}
         self._profilers = {}
@@ -197,19 +196,24 @@ class Harness:
             profiler = self._profilers.get(ident)
         return profiler.ready() if profiler is not None else None
 
-    def ready(self, job):
+    def ready(self, job, *, cold_recognition_bytes=0):
         sample = self.mark_ready(job.id)
-        if job.label == "Call" and sample is not None and None not in (sample.host_bytes, sample.pocket_bytes):
+        if job.label == "Call":
             # Host available memory already excludes the live working sets. Keep room for
             # the call's transient allocations even on a first run with no calibration.
             with self._lock:
                 held = self._reservations[job.id]
-                if held.memory is None or held.advisory_memory:
-                    used = sample.host_bytes + sample.pocket_bytes
-                    remaining = 256 * 1024 ** 2
-                    if not job.recognition_on_demand:
-                        remaining = max(remaining, (job.profile.memory or 0) - used)
+                measured = sample is not None and None not in (sample.host_bytes, sample.pocket_bytes)
+                if measured and (held.memory is None or held.advisory_memory):
+                    if job.recognition_on_demand:
+                        expected = max(cold_recognition_bytes, job.profile.extra_bytes or 0)
+                    else:
+                        expected = (job.profile.memory or 0) - sample.host_bytes - sample.pocket_bytes
+                    remaining = max(256 * 1024 ** 2, expected)
                     self._reservations[job.id] = replace(held, resident_bytes=0, extra_bytes=remaining)
+                elif job.recognition_on_demand and held.memory is not None:
+                    extra = max(held.extra_bytes, job.profile.extra_bytes or 0, cold_recognition_bytes)
+                    self._reservations[job.id] = replace(held, extra_bytes=extra)
         return sample
 
     def _admit_desktop(self, job, waiting):
@@ -231,8 +235,6 @@ class Harness:
                         raise VoiceError("Could not claim the desktop job.")
                     self._admitted = True
                     self._reservations[job.id] = profile
-                    if job.label == "Call":
-                        self._last_call_models = job.models
                     return True
             if self.models.evict_idle(keep=job.models, scope=job.work.scope):
                 continue
@@ -331,8 +333,6 @@ class Harness:
             if self._background:
                 return None, "waiting for another background job"
             call_active = self._active is not None and self._active.label == "Call"
-            reserve = self.queue.call_reservation() if not call_active else 0
-            resident = self.models.credit(self._last_call_models) if not call_active else 0
             reason = "waiting for a queued job"
             active = tuple(self._reservations.values())
             for work in self.queue.queued():
@@ -349,7 +349,6 @@ class Harness:
                               else "waiting for the current reply to finish")
                     continue
                 blocker = self.admission.blocker(profile, active, interactive=False, call_active=call_active,
-                                                 call_reserve=reserve, call_resident=resident,
                                                  accelerator_available=accelerator_available)
                 if blocker:
                     reason = blocker

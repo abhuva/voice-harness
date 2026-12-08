@@ -3,6 +3,7 @@ import { viewType } from "./view.js";
 import { nodes } from "./nodes.js";
 import { timeline, log } from "./activity.js";
 import { diagnostics } from "./diagnostics.js";
+import { processPanel } from "./processes.js";
 import { routing, settings } from "./configuration.js";
 import { workspaceControls, zoomablePanels } from "./workspace_controls.js";
 import { bindDock, bindSidebar, navigationClient } from "./workspace_navigation.js";
@@ -300,6 +301,7 @@ async function start() {
     ...Object.fromEntries(Object.entries(specs).map(([id, spec]) =>
       [id, viewType(spec, store, panelInputs[id] ?? voiceInputs)])),
     ...monitorUiPanels(preferences, themes),
+    processes: processPanel(request),
     navigation: navigationPanel(navigation, id => store.openPanel(id), id => launchers[id]?.icon, images, preferences),
     codex: codexPanel(request, codexStream, editors.openCodexLink, () => store.openPanel("codexManager")),
     codexManager: codexManager(request, params => store.openPanel("codex", params)),

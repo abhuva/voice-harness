@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes import wintypes
+from math import isfinite
 import os
 import re
 
@@ -33,10 +34,12 @@ def group_by_pid(items, combine):
 
 
 class GpuCounters:
-    def __init__(self):
+    def __init__(self, *, adapter_memory=False):
         self.query = None
         self.adapters = []
         self.adapters_stale = True
+        self.adapter_memory = None
+        self.adapter_dedicated_bytes = None
         if os.name != "nt":
             return
         try:
@@ -56,6 +59,8 @@ class GpuCounters:
             self.query = query
             self.engines = self._counter(r"\GPU Engine(*)\Utilization Percentage")
             self.memory = self._counter(r"\GPU Process Memory(*)\Dedicated Usage")
+            if adapter_memory:
+                self.adapter_memory = self._counter(r"\GPU Adapter Memory(*)\Dedicated Usage")
             self.pdh.PdhCollectQueryData(self.query)
 
     def _counter(self, path):
@@ -64,7 +69,7 @@ class GpuCounters:
             return counter
         return None
 
-    def _values(self, counter):
+    def _values(self, counter, *, require_all=False):
         if counter is None:
             return None
         size = wintypes.DWORD()
@@ -79,11 +84,12 @@ class GpuCounters:
         if get(counter, _DOUBLE, ctypes.byref(size), ctypes.byref(count), buffer):
             return None
         items = ctypes.cast(buffer, ctypes.POINTER(_Item))
-        return [(items[index].name, items[index].value.value) for index in range(count.value)
-                if items[index].value.status in (0, 1)]
+        values = [(item.name, item.value.value) for item in items[:count.value] if item.value.status in (0, 1)]
+        return None if require_all and len(values) != count.value else values
 
     def read(self):
         self.adapters_stale = True
+        self.adapter_dedicated_bytes = None
         if self.query is None or self.pdh.PdhCollectQueryData(self.query):
             return None, None
         values = self._values(self.engines)
@@ -92,6 +98,10 @@ class GpuCounters:
             self.adapters = self._adapter_readings(values)
             self.adapters_stale = False
         memory = group_by_pid(self._values(self.memory), lambda left, right: left + right)
+        if self.adapter_memory is not None:
+            readings = self._values(self.adapter_memory, require_all=True)
+            if readings and all(isfinite(value) and value >= 0 for _, value in readings):
+                self.adapter_dedicated_bytes = int(sum(value for _, value in readings))
         return engines, memory
 
     @staticmethod

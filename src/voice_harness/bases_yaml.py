@@ -65,7 +65,9 @@ def mapping(data, label):
 
 
 def frontmatter_source(stream):
+    start = stream.tell()
     if stream.readline(16).removeprefix(b"\xef\xbb\xbf").rstrip(b"\r\n") != b"---":
+        stream.seek(start)
         return b""
     data = bytearray()
     while len(data) <= YAML_LIMIT:

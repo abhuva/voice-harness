@@ -8,11 +8,12 @@ from time import time
 from uuid import uuid4
 
 from .contracts import VoiceError
-from .local_files import local_file, path_parts
+from .local_files import MARKDOWN_TYPES, local_file, path_parts
 
 
 EXCLUDED_FOLDERS = frozenset({".git", ".obsidian", ".trash"})
 HEARTBEAT_SECONDS = 15
+NOTE_ROWS = "ext IN (" + ", ".join(f"'{ext}'" for ext in sorted(MARKDOWN_TYPES)) + ")"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runtime (id INTEGER PRIMARY KEY CHECK(id=1), heartbeat REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS roots (
@@ -26,10 +27,18 @@ CREATE TABLE IF NOT EXISTS entries (
     path TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
     size INTEGER NOT NULL, mtime INTEGER NOT NULL, ctime INTEGER NOT NULL,
     stamp TEXT NOT NULL, properties TEXT NOT NULL, error TEXT, generation INTEGER NOT NULL, digest TEXT NOT NULL,
+    tags TEXT, link_path TEXT, link_name TEXT, link_digest TEXT,
     PRIMARY KEY (root, path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS entries_kind ON entries(root, ext, folder, path);
 CREATE INDEX IF NOT EXISTS entries_generation ON entries(root, generation, path);
+CREATE TABLE IF NOT EXISTS note_links (
+    root TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL, fallback TEXT NOT NULL,
+    PRIMARY KEY (root, source, target, fallback),
+    FOREIGN KEY (root, source) REFERENCES entries(root, path) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS note_links_target ON note_links(root, target, source);
+CREATE INDEX IF NOT EXISTS note_links_fallback ON note_links(root, fallback, source) WHERE fallback<>'';
 """
 
 
@@ -44,8 +53,16 @@ class BasesStore:
             db.execute("PRAGMA journal_mode=WAL")
             with db:
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-                if "digest" not in {row[1] for row in db.execute("PRAGMA table_info(entries)")}:
+                entry_columns = {row[1] for row in db.execute("PRAGMA table_info(entries)")}
+                if "digest" not in entry_columns:
                     db.execute("ALTER TABLE entries ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
+                if "tags" not in entry_columns:
+                    db.execute("ALTER TABLE entries ADD COLUMN tags TEXT")
+                for name in ("link_path", "link_name", "link_digest"):
+                    if name not in entry_columns:
+                        db.execute(f"ALTER TABLE entries ADD COLUMN {name} TEXT")
+                db.execute("CREATE INDEX IF NOT EXISTS entries_link_path ON entries(root, link_path)")
+                db.execute("CREATE INDEX IF NOT EXISTS entries_link_name ON entries(root, link_name)")
                 if "reconcile_unavailable" not in {row[1] for row in db.execute("PRAGMA table_info(roots)")}:
                     db.execute("ALTER TABLE roots ADD COLUMN reconcile_unavailable INTEGER NOT NULL DEFAULT 0")
 
@@ -147,8 +164,8 @@ class BasesStore:
                 return {"online": online, "roots": roots, "bases": [], "issues": [], "indexed": 0}
             bases = [row[0] for row in db.execute("SELECT path FROM entries WHERE root=? AND ext='.base' ORDER BY path",
                                                   (root,))]
-            indexed, issues = db.execute("""SELECT count(*), count(error) FROM entries
-                                           WHERE root=? AND ext<>'.base'""", (root,)).fetchone()
+            indexed, issues = db.execute(f"""SELECT count(*), count(error) FROM entries
+                                            WHERE root=? AND {NOTE_ROWS}""", (root,)).fetchone()
             details = [dict(row) for row in db.execute("""SELECT path, error FROM entries WHERE root=?
                                                           AND ext<>'.base' AND error IS NOT NULL
                                                           ORDER BY path LIMIT 20""", (root,))]

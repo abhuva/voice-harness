@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -35,7 +36,7 @@ class HarnessContractTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.state = State(self.directory)
-        self.harness = Harness(self.state, admission=Admission(lambda: 2048, reserve_bytes=750))
+        self.harness = Harness(self.state, admission=Admission(lambda: 2048, headroom_bytes=750))
 
     def worker(self, handler, estimate=SMALL, *, capability="analysis", cloud=False):
         return WorkerSpec("fixture-worker", {capability: handler}, lambda _: estimate, cloud)
@@ -136,9 +137,9 @@ class HarnessContractTests(unittest.TestCase):
         self.assertEqual(restarted.queue.status(repeatable.scope.job_id), "queued")
         self.assertEqual(restarted.queue.status(effect.scope.job_id), "interrupted")
 
-    def test_claims_enforce_call_reservation_and_explicit_cloud_budgets(self):
+    def test_claims_enforce_headroom_and_explicit_cloud_budgets(self):
         harness = Harness(self.state, admission=Admission(
-            lambda: 1000, reserve_bytes=800, remote_requests=1, remote_cost_microunits=8,
+            lambda: 1000, headroom_bytes=800, remote_requests=1, remote_cost_microunits=8,
         ))
         harness.submit_work(WorkRequest("analysis"))
         large = ResourceProfile(200, 100, 1)
@@ -157,6 +158,32 @@ class HarnessContractTests(unittest.TestCase):
         self.assertIsNotNone(harness.run_next(remote))
         self.assertIsNone(harness.run_next(remote))
         self.assertEqual(readings, [b"private"])
+
+    def test_idle_claim_checks_live_ram_even_with_a_large_saved_call_peak(self):
+        mib = 1024 ** 2
+        available = 279 * mib
+        harness = Harness(self.state, admission=Admission(lambda: available))
+        prior = harness.queue.enqueue(WorkRequest("desktop.Call"), foreground=True)
+        harness.queue.claim(prior, "desktop", CALL)
+        sample = {"startup_seconds": 1, "peak_host_bytes": 1750 * mib, "peak_child_bytes": 950 * mib}
+        with self.state.connect() as db:
+            db.execute("INSERT INTO measurement(job, sample) VALUES (?, ?)",
+                       (prior.scope.job_id, json.dumps(sample)))
+        harness.queue.finish(prior, "desktop", "completed")
+
+        queued = harness.submit_work(WorkRequest("analysis"))
+        worker = self.worker(lambda *_: None, estimate=ResourceProfile(16 * mib, 8 * mib, 1))
+        notices = []
+        self.assertIsNone(harness.run_next(worker, waiting=notices.append))
+        self.assertEqual(notices, [
+            "waiting for RAM (24 MiB needed, 23 MiB available for this job, "
+            "279 MiB system RAM available, 256 MiB headroom)",
+        ])
+        self.assertEqual(harness.queue.status(queued.scope.job_id), "queued")
+
+        available = 280 * mib
+        self.assertEqual(harness.run_next(worker), queued)
+        self.assertEqual(harness.queue.status(queued.scope.job_id), "completed")
 
     def test_observed_ram_estimate_does_not_block_a_sole_call_by_default(self):
         mib = 1024 ** 2
@@ -203,6 +230,26 @@ class HarnessContractTests(unittest.TestCase):
         self.assertIn("631 MiB available", notices[0])
         self.assertIn("Stop to change SST settings", notices[0])
 
+    def test_listening_call_reserves_cold_recognition_memory(self):
+        mib = 1024 ** 2
+        harness = Harness(self.state, admission=Admission(lambda: 1024 * mib))
+        profile = ResourceProfile(resident_bytes=200 * mib, extra_bytes=100 * mib, advisory_memory=True)
+        call = harness.submit("Call", profile=profile, recognition_on_demand=True)
+        queued = harness.submit_work(WorkRequest("analysis"))
+        worker = self.worker(lambda *_: self.fail("Background work used the cold recognition reserve."),
+                             ResourceProfile(resident_bytes=700 * mib, extra_bytes=0, cpu_threads=1))
+
+        def listen(_stop):
+            with patch.object(harness, "mark_ready", return_value=ResourceSample(200 * mib, 0, .1, 0, .2)):
+                harness.ready(call, cold_recognition_bytes=600 * mib)
+            notices = []
+            self.assertIsNone(harness.run_next(worker, waiting=notices.append))
+            self.assertIn("600 MiB reserved for active work", notices[0])
+            self.assertEqual(harness.queue.status(queued.scope.job_id), "queued")
+            return "Fixture complete"
+
+        self.assertEqual(harness.execute(call, listen), "Fixture complete")
+
     def test_cold_recognition_in_a_listening_call_yields_background_ram(self):
         harness = self.harness
         call = harness.submit("Call", profile=CALL, recognition_on_demand=True)
@@ -238,7 +285,7 @@ class HarnessContractTests(unittest.TestCase):
         self.assertEqual(harness.queue.status(queued.scope.job_id), "queued")
 
     def test_waiting_call_has_priority_over_additional_background_work(self):
-        harness = Harness(self.state, admission=Admission(lambda: 1000, reserve_bytes=100))
+        harness = Harness(self.state, admission=Admission(lambda: 1000, headroom_bytes=100))
         background_started, release, waiting, call_started = (Event() for _ in range(4))
         profile = ResourceProfile(850, 20, 2)
 

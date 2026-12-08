@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from hashlib import sha256
+from io import TextIOWrapper
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -10,19 +11,21 @@ from stat import S_ISDIR, S_ISREG
 from threading import Event, Lock, Thread
 from time import monotonic, time, time_ns
 
+from .bases_links import link_keys, path_key, yaml_links
 from .bases_store import EXCLUDED_FOLDERS
+from .bases_tags import scan_markdown, tag_key
 from .bases_watch import DirectoryWatch
 from .bases_yaml import base_source, frontmatter_source, loader, mapping
 from .contracts import VoiceError
 from .harness import WorkerSpec
-from .local_files import MARKDOWN_TYPES, is_link_or_junction
+from .local_files import MARKDOWN_TYPES, RASTER_TYPES, is_link_or_junction
 from .work_types import ResourceProfile, WorkRequest
 
 
 CAPABILITY = "bases.index"
 RESOURCE = ResourceProfile(resident_bytes=16 * 1024**2, extra_bytes=8 * 1024**2, cpu_threads=1,
-                           basis="Bases estimate for bounded YAML and batched filesystem reads")
-DOCUMENT_TYPES = MARKDOWN_TYPES | {".base"}
+                           basis="Bases estimate for bounded YAML, streamed metadata, and batched filesystem reads")
+DOCUMENT_TYPES = MARKDOWN_TYPES | RASTER_TYPES.keys() | {".base"}
 BATCH_SIZE = 256
 RECONCILE_SECONDS = 1800
 RETRY_SECONDS = 30
@@ -62,23 +65,31 @@ def walk(store, root):
             yield UnavailableDirectory(directory)
 
 
-def describe(root, path, old, *, force):
+def describe(root, path, old, *, force, interrupted):
     info = path.lstat()
     if is_link_or_junction(info) or not S_ISREG(info.st_mode):
         raise FileNotFoundError
     ctime = getattr(info, "st_birthtime_ns", info.st_ctime_ns)
     stamp = f"{info.st_ino}:{info.st_ctime_ns}"
     metadata = info.st_size, info.st_mtime_ns, ctime, stamp
-    if not force and os.name != "nt" and old and metadata == tuple(old[:4]):
-        return None
     ext = path.suffix.lower()
+    markdown = ext in MARKDOWN_TYPES
+    same_metadata = old is not None and metadata == tuple(old[:4])
+    if not force and os.name != "nt" and same_metadata and (
+            not markdown or old["tags"] is not None and old["link_digest"] is not None):
+        return None
     source, error = b"", None
+    tags, links = set(), set()
     # Exact casing also discards the old path reported for a case-only Windows rename.
     if str(path.resolve(strict=True)) != str(path):
         raise FileNotFoundError
     try:
-        with path.open("rb") as stream:
-            source = frontmatter_source(stream) if ext in MARKDOWN_TYPES else base_source(stream)
+        if markdown or ext == ".base":
+            with path.open("rb") as stream:
+                source = frontmatter_source(stream) if markdown else base_source(stream)
+                if markdown:
+                    with TextIOWrapper(stream, encoding="utf-8-sig", errors="replace") as body:
+                        tags, links = scan_markdown(body, interrupted)
     except VoiceError as exc:
         error = str(exc)
     current = path.lstat()
@@ -86,21 +97,39 @@ def describe(root, path, old, *, force):
             current.st_ino, current.st_mtime_ns, current.st_size, current.st_ctime_ns):
         raise OSError
     digest = sha256(source).hexdigest() if error is None else error
-    if old and old["digest"] == digest:
-        if metadata == tuple(old[:4]):
-            return None
+    same_source = old is not None and old["digest"] == digest
+    if same_source:
         properties, error = old["properties"], old["error"]
     else:
         value = {}
-        if error is None:
+        if source and error is None:
             try:
-                value = mapping(source, "Frontmatter" if ext in MARKDOWN_TYPES else "Base definition")
+                value = mapping(source, "Frontmatter" if markdown else "Base definition")
             except VoiceError as exc:
                 error = str(exc)
         properties = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     relative = path.relative_to(root)
+    relative_path = relative.as_posix()
+    indexed_tags = link_path = link_name = link_digest = references = None
+    if markdown:
+        frontmatter = json.loads(properties)
+        frontmatter_tags = frontmatter.get("tags")
+        if isinstance(frontmatter_tags, list):
+            tags.update(key for value in frontmatter_tags if (key := tag_key(value)))
+        indexed_tags = json.dumps(sorted(tags), ensure_ascii=False, separators=(",", ":"))
+        links.update(yaml_links(frontmatter))
+        references = link_keys(relative_path, links)
+        link_digest = sha256(json.dumps(references, ensure_ascii=False).encode("utf-8")).hexdigest()
+        if old is not None and old["link_digest"] == link_digest:
+            references = None
+    if markdown or ext in RASTER_TYPES:
+        link_path, link_name = path_key(relative_path), path_key(path.name)
+    if same_source and same_metadata and old["tags"] == indexed_tags and old["link_digest"] == link_digest:
+        return None
     folder = "/".join(relative.parts[:-1])
-    return (relative.as_posix(), folder, path.name, ext, *metadata, properties, error, digest)
+    values = (relative_path, folder, path.name, ext, *metadata, properties, error, digest, indexed_tags,
+              link_path, link_name, link_digest)
+    return values, references
 
 
 @dataclass
@@ -116,6 +145,7 @@ class Scan:
     workflow: str | None = None
     waiting: str | None = None
     work: object = None
+    pending_path: Path | None = None
     unverified_files: set = field(default_factory=set)
     unverified_dirs: set = field(default_factory=set)
     prune_after: str = ""
@@ -145,31 +175,43 @@ class Scan:
             return
         changes, seen, deleted = [], [], []
         deadline = monotonic() + 0.12
+
+        def interrupted():
+            return stop.is_set() or closing.is_set()
+
         with store.connect() as db:
             for _ in range(BATCH_SIZE):
                 if closing.is_set():
                     stop.set()
                 if self.exhausted or stop.is_set() or monotonic() >= deadline:
                     break
-                try:
-                    path = next(self.paths)
-                except StopIteration:
-                    self.exhausted = True
-                    break
+                if self.pending_path is not None:
+                    path, self.pending_path = self.pending_path, None
+                else:
+                    try:
+                        path = next(self.paths)
+                    except StopIteration:
+                        self.exhausted = True
+                        break
                 if isinstance(path, UnavailableDirectory):
                     self.unavailable += 1
                     self.unverified_dirs.add(path.path.relative_to(self.directory).as_posix())
                 elif path is not None:
                     relative = path.relative_to(self.directory).as_posix()
-                    old = db.execute("""SELECT size, mtime, ctime, stamp, properties, error, digest FROM entries
+                    old = db.execute("""SELECT size, mtime, ctime, stamp, properties, error, digest, tags, link_digest
+                                       FROM entries
                                        WHERE root=? AND path=?""", (self.root, relative)).fetchone()
                     self.examined += 1
                     try:
-                        values = describe(self.directory, path, old, force=not self.generation)
+                        values = describe(self.directory, path, old, force=not self.generation, interrupted=interrupted)
                         if values is not None:
                             changes.append(values)
                         elif old and self.generation:
                             seen.append(relative)
+                    except InterruptedError:
+                        self.examined -= 1
+                        self.pending_path = path
+                        break
                     except (FileNotFoundError, NotADirectoryError):
                         if not self.generation:
                             deleted.append(relative)
@@ -185,13 +227,21 @@ class Scan:
                 stop.set()
                 return
             db.executemany("""INSERT INTO entries
-                           (root,path,folder,name,ext,size,mtime,ctime,stamp,properties,error,digest,generation)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                           (root,path,folder,name,ext,size,mtime,ctime,stamp,properties,error,digest,tags,
+                            link_path,link_name,link_digest,generation)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                            ON CONFLICT(root,path) DO UPDATE SET folder=excluded.folder, name=excluded.name,
                            ext=excluded.ext, size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
                            stamp=excluded.stamp, properties=excluded.properties, error=excluded.error,
-                           generation=excluded.generation, digest=excluded.digest""",
-                           ((self.root, *values, self.generation) for values in changes))
+                           generation=excluded.generation, digest=excluded.digest, tags=excluded.tags,
+                           link_path=excluded.link_path, link_name=excluded.link_name, link_digest=excluded.link_digest""",
+                           ((self.root, *values, self.generation) for values, _ in changes))
+            refreshed = [(values[0], links) for values, links in changes if links is not None]
+            db.executemany("DELETE FROM note_links WHERE root=? AND source=?",
+                           ((self.root, source) for source, _ in refreshed))
+            db.executemany("INSERT INTO note_links(root, source, target, fallback) VALUES (?, ?, ?, ?)",
+                           ((self.root, source, target, fallback) for source, links in refreshed
+                            for target, fallback in links))
             db.executemany("UPDATE entries SET generation=? WHERE root=? AND path=?",
                            ((self.generation, self.root, path) for path in seen))
             removed = db.executemany("DELETE FROM entries WHERE root=? AND path=?",

@@ -19,6 +19,7 @@ function choices(select, items, selected) {
 function display(value) {
   if (value === null) return "";
   if (Array.isArray(value)) return value.map(display).join(", ");
+  if (value?.$link && typeof value.label === "string") return value.label;
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
@@ -50,7 +51,8 @@ export function basesPanel(request, openNote) {
       const viewport = element("div", "bases-viewport");
       const table = element("table");
       table.setAttribute("aria-label", "Base results");
-      viewport.append(table);
+      const tiles = element("div", "bases-tiles");
+      viewport.append(table, tiles);
       const pages = element("nav", "bases-controls");
       pages.setAttribute("aria-label", "Base results pages");
       const prev = button(pages, "Previous", () => move(-1));
@@ -63,6 +65,7 @@ export function basesPanel(request, openNote) {
 
       let folder = "", base = "", view = 0, page = 0, sort = null;
       let stamp, sequence = 0, timer, mutating = false;
+      let stopCovers = () => {};
 
       function report(message = "") {
         setText(error, message);
@@ -76,7 +79,9 @@ export function basesPanel(request, openNote) {
         page = 0;
         sort = null;
         stamp = undefined;
+        stopCovers();
         table.replaceChildren();
+        tiles.replaceChildren();
         pages.hidden = true;
       }
 
@@ -85,8 +90,55 @@ export function basesPanel(request, openNote) {
         void load(true);
       }
 
-      function results(data) {
-        page = data.page;
+      function noteButton(parent, path, text) {
+        const selectedRoot = folder;
+        const target = button(parent, text || path, () => {
+          void openNote(selectedRoot, path, origin, signal).catch(failure => {
+            if (!signal.aborted) report(failure.message);
+          });
+        });
+        target.title = path;
+      }
+
+      function renderValue(parent, value) {
+        const text = display(value);
+        if (value?.$link === "note" && typeof value.target === "string") {
+          noteButton(parent, value.target, text);
+        } else if (value?.$link === "url" && /^https?:\/\//i.test(value.target ?? "")) {
+          const anchor = element("a", "", text);
+          anchor.href = value.target;
+          anchor.target = "_blank";
+          anchor.rel = "noopener noreferrer";
+          parent.append(anchor);
+        } else {
+          parent.textContent = text;
+        }
+      }
+
+      function groupedRows(data) {
+        const summaries = new Map(data.summaries.map(item => [JSON.stringify(item.group), item.values]));
+        if (!data.grouped) return [{ rows: data.rows, summary: summaries.get("null") ?? [] }];
+        const groups = new Map();
+        for (const row of data.rows) {
+          const key = JSON.stringify(row.group);
+          if (!groups.has(key)) groups.set(key, { label: display(row.group), rows: [], summary: summaries.get(key) ?? [] });
+          groups.get(key).rows.push(row);
+        }
+        return [...groups.values()];
+      }
+
+      function summaryRow(items, width) {
+        const row = element("tr", "bases-summary");
+        const byColumn = new Map(items.map(item => [item.index, item]));
+        for (let index = 0; index < width; index += 1) {
+          const item = byColumn.get(index);
+          const text = item ? `${item.label} ${display(item.value)}` : "";
+          row.append(element("td", "", text));
+        }
+        return row;
+      }
+
+      function renderTable(data, groups) {
         const head = element("thead");
         const headers = element("tr");
         const body = element("tbody");
@@ -109,27 +161,133 @@ export function basesPanel(request, openNote) {
           headers.append(cell);
         }
         head.append(headers);
-        for (const row of data.rows) {
-          const line = element("tr");
-          const values = fileColumn < 0 ? [...row.values, row.path] : row.values;
-          values.forEach((value, index) => {
-            const text = display(value);
-            const cell = element("td");
-            if (index === fileColumn || index === data.columns.length) {
-              const target = button(cell, text || row.path, () => {
-                void openNote(folder, row.path, origin, signal).catch(failure => {
-                  if (!signal.aborted) report(failure.message);
-                });
-              });
-              target.title = row.path;
-            } else {
-              cell.textContent = text;
-            }
-            line.append(cell);
-          });
-          body.append(line);
+        const width = data.columns.length + Number(fileColumn < 0);
+        for (const group of groups) {
+          if (data.grouped) {
+            const heading = element("tr", "bases-group");
+            const label = element("th", "", group.label || "No value");
+            label.colSpan = width;
+            heading.append(label);
+            body.append(heading);
+            if (group.summary.length) body.append(summaryRow(group.summary, width));
+          }
+          for (const row of group.rows) {
+            const line = element("tr");
+            const cells = fileColumn < 0 ? [...row.values, row.path] : row.values;
+            cells.forEach((value, index) => {
+              const cell = element("td");
+              if (!row.attachment && (index === fileColumn || index === data.columns.length)) {
+                noteButton(cell, row.path, display(value));
+              } else {
+                renderValue(cell, value);
+              }
+              line.append(cell);
+            });
+            body.append(line);
+          }
         }
         table.replaceChildren(head, body);
+        if (!data.grouped && groups[0]?.summary.length) {
+          const foot = element("tfoot");
+          foot.append(summaryRow(groups[0].summary, width));
+          table.append(foot);
+        }
+      }
+
+      function renderTiles(data, groups) {
+        const selectedRoot = folder;
+        const controller = new AbortController();
+        const pending = [];
+        let active = 0;
+        function nextCover() {
+          if (controller.signal.aborted || active >= 2 || !pending.length) return;
+          const img = pending.shift();
+          active += 1;
+          void request(endpoint, { action: "cover", root: selectedRoot, path: img.dataset.path }, false, controller.signal)
+            .then(({ image }) => {
+              if (!controller.signal.aborted) img.src = image;
+            })
+            .catch(() => img.remove())
+            .finally(() => {
+              active -= 1;
+              nextCover();
+            });
+        }
+        const observer = new IntersectionObserver(items => {
+          for (const item of items) {
+            if (!item.isIntersecting) continue;
+            observer.unobserve(item.target);
+            pending.push(item.target);
+            nextCover();
+          }
+        }, { root: viewport, rootMargin: "100px" });
+        stopCovers = () => {
+          observer.disconnect();
+          controller.abort();
+        };
+        tiles.className = `bases-tiles bases-${data.layout.type}`;
+        tiles.style.setProperty("--base-card-size", `${data.layout.cardSize}px`);
+        tiles.style.setProperty("--base-aspect", data.layout.imageAspectRatio);
+        tiles.style.setProperty("--base-fit", data.layout.imageFit);
+        tiles.replaceChildren();
+        for (const group of groups) {
+          if (data.grouped) tiles.append(element("h3", "bases-group-label", group.label || "No value"));
+          if (group.summary.length) {
+            tiles.append(element("p", "bases-summary", group.summary.map(item =>
+              `${data.columns[item.index].label} ${item.label} ${display(item.value)}`).join(" · ")));
+          }
+          const list = element("ul", "bases-items");
+          for (const row of group.rows) {
+            const item = element("li", "bases-item");
+            if (row.cover?.color) {
+              const swatch = element("span", "bases-cover");
+              swatch.style.backgroundColor = row.cover.color;
+              item.append(swatch);
+            } else if (row.cover?.path) {
+              const img = element("img", "bases-cover");
+              img.alt = "";
+              img.dataset.path = row.cover.path;
+              item.append(img);
+              observer.observe(img);
+            }
+            const details = element("div", data.layout.indentProperties ? "bases-properties indented" : "bases-properties");
+            const title = element("strong");
+            const titleIndex = data.columns.findIndex((column, index) => ["file.name", "file.path"].includes(column.property)
+              || (row.values[index]?.$link === "note" && row.values[index].target === row.path));
+            const titleText = titleIndex < 0 ? row.path.split("/").at(-1) : display(row.values[titleIndex]);
+            if (row.attachment) title.textContent = titleText;
+            else noteButton(title, row.path, titleText);
+            details.append(title);
+            row.values.forEach((value, index) => {
+              if (index === titleIndex || display(value) === "") return;
+              const property = element("div", "bases-property");
+              property.append(element("span", "muted", data.columns[index].label));
+              const text = element("span");
+              renderValue(text, value);
+              property.append(text);
+              details.append(property);
+            });
+            item.append(details);
+            list.append(item);
+          }
+          tiles.append(list);
+        }
+      }
+
+      function results(data) {
+        page = data.page;
+        stopCovers();
+        const isTable = data.layout.type === "table";
+        table.hidden = !isTable;
+        tiles.hidden = isTable;
+        const groups = groupedRows(data);
+        if (isTable) {
+          tiles.replaceChildren();
+          renderTable(data, groups);
+        } else {
+          table.replaceChildren();
+          renderTiles(data, groups);
+        }
         const from = page * data.pageSize;
         setText(count, data.total ? `${from + 1}–${from + data.rows.length} of ${data.total}` : "No matching notes");
         prev.disabled = page === 0;
@@ -232,6 +390,7 @@ export function basesPanel(request, openNote) {
       void load();
       return () => {
         clearTimeout(timer);
+        stopCovers();
         lifetime.abort();
       };
     },

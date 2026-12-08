@@ -1,0 +1,7 @@
+{
+  "id": "processes",
+  "title": "Processes",
+  "category": "Monitor",
+  "summary": "See the local Voice Harness services, Codex sessions, and model workers holding CPU, RAM, or VRAM.",
+  "tags": ["runtime", "headless", "CPU", "RAM", "VRAM"]
+}

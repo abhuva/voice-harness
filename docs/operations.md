@@ -93,7 +93,7 @@ catalog and can be added to your sidebar from there.
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel, Session Manager, Agent Skills |
 | Planning | Inbox, Tasks, Task Settings |
-| Monitor | Nodes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Bases, Supernote, Web Viewer |
+| Monitor | Nodes, Processes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Bases, Supernote, Web Viewer |
 | UI | Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -154,7 +154,7 @@ The headless harness discovers files in subfolders when running. The panel
 shows saved results with the harness stopped or during catch-up. Start the
 harness to index a newly approved folder.
 
-Select a Base and its table view. Click a column heading to sort, use
+Select a Base and its saved table, list, or cards view. Click a table column heading to sort, use
 **Previous** and **Next** to page, or click a note to open it in the Monitor
 editor. **Refresh view** reloads the table against the current index.
 **Remove folder** clears the approval and derived entries from the local
@@ -167,7 +167,7 @@ open it in the text editor.
 filters:
   and:
     - 'file.inFolder("Projects")'
-    - 'note.tags.contains("active")'
+    - 'file.hasTag("active")'
 properties:
   note.owner:
     displayName: Owner
@@ -183,29 +183,75 @@ views:
         direction: ASC
 ```
 
-The index uses YAML frontmatter and filesystem metadata. A note without
-frontmatter has empty note properties. Dates from YAML and file times are
+The index uses YAML frontmatter, inline tags, and filesystem metadata. A note
+without frontmatter has empty note properties. Dates from YAML and file times are
 available as ISO strings. The supported file fields are `name`, `path`,
-`folder`, `ext`, `size` in bytes, `mtime`, and `ctime`. The table shows
+`folder`, `ext`, `size` in bytes, `mtime`, `ctime`, and `backlinks`. The table shows
 per-file frontmatter errors. Keep frontmatter and Base definitions within
 64 KiB, with unique text keys and ordinary YAML values.
 
-Bases supports table views, global and per-view filters, `and`, `or`, `not`,
+Bases supports global and per-view filters, `and`, `or`, `not`,
 property references, scalar comparisons, basic arithmetic, `if()`,
-`file.inFolder()`, and `.contains()` on strings and lists. Formulas can refer
-to other formulas. Tables support ordered columns, display names, sort rules,
-and row limits. Use `note.tags.contains("active")` for a YAML tags list.
+`file.inFolder()`, `file.hasTag()`, and `.contains()` on strings and lists.
+Formulas can refer to other formulas. Tables support ordered columns, display
+names, sort rules, and row limits.
 Unsupported expressions and view features report an error.
+Table definitions can carry the saved `cardSize` setting from Obsidian.
+
+Use `groupBy` to group by a file, note, or formula property. Built-in column
+`summaries` such as `Sum`, `Average`, or `Filled` use the whole filtered,
+limited result. Group summaries cover the entire group, including rows on
+other pages. [Obsidian table settings](https://obsidian.md/help/bases/views/table)
+
+`file.asLink("Label")` links to the current note. `link("Projects/Overview", "Label")`
+links to another note in the approved folder. HTTP and HTTPS links open on
+click. In filters, link matching compares the destination, including when a
+YAML wikilink has its own display label. [Obsidian Bases functions](https://obsidian.md/help/bases/functions)
+
+List and cards views can show a cover selected by `image`. Use a local PNG,
+JPEG, GIF, WebP, or BMP path or wikilink, or a hex color. A gallery with
+`image: file.file` can include indexed raster attachments as rows. Covers
+load as local previews when they scroll into view. Monitor applies JPEG
+orientation and decodes one cover at a time across all open Bases panels.
+[Obsidian card image settings](https://obsidian.md/help/bases/views/cards)
+
+`file.hasTag("active", "review")` matches either tag in the YAML `tags` list
+or Markdown body. Matching ignores case and includes nested tags such as
+`#active/urgent`. Inline scanning skips fenced code, same-line code spans,
+comments, escaped hashtags, and link destinations. Use
+`note.tags.contains("active")` to check the YAML list directly.
+[Obsidian tag syntax](https://obsidian.md/help/tags)
+
+`file.backlinks` lists the paths of other indexed notes that link to the current
+note. Each source appears once. Use `file.backlinks.length` for the count in a
+formula, or `file.backlinks.contains("Projects/Overview.md")` in a filter.
+Bases reads wikilinks and inline Markdown links in the body and in YAML
+properties. Qualified paths are relative to the approved folder. Links beginning
+with `./` or `../` start from the source note's folder. A bare name prefers a note
+in the source folder and otherwise requires a unique match in the approved folder.
+[Obsidian internal links](https://obsidian.md/help/links)
 
 Windows change notifications update changed files. At startup and periodically,
-the worker checks file metadata and verifies the frontmatter bytes on Windows.
-It reuses the parsed properties of unchanged notes. The harness gives
-interactive work priority. An interrupted or inaccessible folder retains its
+the worker checks file metadata and verifies the frontmatter, inline tags, and
+note links on Windows. It reuses unchanged YAML properties. Existing folders
+backfill tags and backlinks on the first check after an upgrade. Queries on those
+fields become available once the old rows have been checked. The harness gives
+interactive work priority. When the harness is idle, each indexing batch needs
+24 MiB for the job and 256 MiB of headroom. If Bases is waiting for RAM, the
+status shows the live system RAM reading and the amount available to the job.
+During a call, the active reservation includes known cold recognition needs
+between turns when speech recognition is on demand.
+Indexing resumes automatically when the batch fits. To check the system reading,
+press **Ctrl+Shift+Esc** to open Windows Task Manager, then select
+**Performance → Memory** and look at **Available**.
+An interrupted or inaccessible folder retains its
 saved rows until a successful check. Verified deletions in the rest of the
 root are still applied.
-The cache lives at `var/bases/index.sqlite3` and contains local paths and YAML
-properties. The crawler skips links, junctions, Obsidian metadata, Git
-metadata, and the harness runtime directory.
+The cache lives at `var/bases/index.sqlite3` and contains local paths, YAML
+properties, derived tag names, internal note references, and raster attachment
+metadata for image galleries. The crawler skips
+filesystem links, junctions, Obsidian metadata, Git metadata, and the harness
+runtime directory.
 
 The Windows headless launcher checks for PyYAML in the speech bundle. For an
 older bundle, it uses `uv` to install PyYAML under `var/bases-runtime` in the
@@ -1138,11 +1184,13 @@ against an existing host's state. For manual runtime setup, run
 **Settings → Open playback receiver** opens the phone receiver page in your
 browser. [Monitor design](adr/029-standalone-monitor.md) · [Trellis workspace](adr/030-trellis-workspace.md) · [Windows embedding](adr/031-embedded-monitor-window.md)
 
-If Monitor goes black when you resize or maximize it, close the Monitor window
-and try `.\scripts\start.ps1 -Monitor -SoftwareRendering`. With an installed
-package, pass `--software-rendering` to `voice-harness-monitor`. This mode
-bypasses Chromium GPU acceleration for that Monitor launch and can make
-animations slower.
+On Windows, Monitor uses software compositing to avoid growing graphics
+allocations on affected drivers. If resizing or maximizing still leaves a
+black window, close Monitor and try
+`.\scripts\start.ps1 -Monitor -SoftwareRendering`. With an installed package,
+pass `--software-rendering` to `voice-harness-monitor`. This mode disables
+Chromium GPU acceleration for that launch and can make animations slower.
+[Monitor rendering decision](adr/031-embedded-monitor-window.md#workspace-compositing-on-windows)
 
 Click the current theme in the top bar to cycle your selected palettes.
 Use **UI → Color Themes** to manage the cycle. Use the sidebar's **Workspace**
@@ -1254,6 +1302,32 @@ order. Dark and Light are included by default.
 The applied theme, customized colors, and cycle list are shared by
 all workspaces in this Monitor installation and saved in
 `var/monitor-settings.json`.
+
+### Processes
+
+Open **Monitor → Processes** in the sidebar, or use **Open Navigation** and
+search for **Processes**. The panel samples Voice Harness processes on this
+machine while visible. Expand a service to see its child processes, PIDs, and
+start times. Click **CPU**, **RAM**, or **Attributed VRAM** to sort groups.
+
+- **Monitor**, **Voice host**, **Codex service**, and recognized standalone
+  launchers can appear as separate groups. A running service remains visible
+  when its workspace panels are closed.
+- The **Voice host** includes model workers and shows shared models on the
+  process that hosts them. The **Codex service** can show the session name,
+  checkout, and turn state for running App Servers. Earlier services can
+  appear with generic process labels.
+- **RAM** is the process working set. Group totals can count shared pages
+  more than once. Windows reports per-process dedicated GPU memory as
+  **Attributed VRAM** and device-wide dedicated memory as **Adapter VRAM in
+  use**. A dash marks an unavailable reading, including an incomplete set
+  of adapter readings. An asterisk marks a partial group total.
+
+The panel provides read-only observation. For Windows acceptance, check that
+the panel lists Monitor and the Codex service while the voice host is stopped.
+Expand the Codex group during a disposable turn and again after it completes.
+The offline fixtures verify authorization, grouping, reused PIDs, and
+unavailable readings. [ADR-065](adr/065-local-process-observation.md)
 
 ### Nodes and activity
 
