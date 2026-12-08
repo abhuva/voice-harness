@@ -696,6 +696,10 @@ class CodexTests(unittest.TestCase):
         base = "/api/codex/local/sessions"
         a, _ = self.create(base)
         b, _ = self.create(base, access="full")
+        route = "/v1/processes"
+        self.assertEqual(self.monitor.codex.local_processes()["sessions"], [])
+        self.assertEqual(self.request("GET", route, key="x" * 43, server=self.service)[0], 403)
+        self.assertEqual(self.request("GET", route, key=self.service.remote.key, server=self.service.remote)[0], 404)
         self.assertEqual(self.request("GET", base, key="unauthorized")[0], 403)
         first = {"id": uuid4().hex, "text": "First fixture"}
         second = {"id": uuid4().hex, "text": "Second fixture"}
@@ -711,6 +715,9 @@ class CodexTests(unittest.TestCase):
         with self.response("GET", a + "/events") as reconnected, self.response("GET", b + "/events") as other:
             self.assertEqual(self.until(reconnected, lambda state: state["approvals"])["approvals"][0]["id"], approval)
             self.assertEqual(self.until(other, lambda state: state["approvals"])["activeRequest"], second["id"])
+            session_processes = self.monitor.codex.local_processes()["sessions"]
+            self.assertEqual([process["state"] for process in session_processes], ["Waiting for approval"] * 2)
+            live_pids = {process["pid"] for process in session_processes}
             decision = {"id": approval, "decision": "accept"}
             self.assertEqual(self.request("PUT", b + "/approve", decision)[0], 409)
             self.assertEqual(self.request("PUT", a + "/send", second)[0], 409)
@@ -721,6 +728,9 @@ class CodexTests(unittest.TestCase):
             interrupted = self.until(other, lambda state: not state["session"]["active"])
             self.assertIn("Fixture **reply**", json.dumps(completed))
             self.assertEqual(interrupted["turns"][-1]["status"], "interrupted")
+        idle = self.monitor.codex.local_processes()["sessions"]
+        self.assertEqual({process["pid"] for process in idle}, live_pids)
+        self.assertEqual([process["state"] for process in idle], ["Idle", "Idle"])
         self.assertEqual(self.request("PUT", a + "/send", first)[0], 202)
         with self.response("GET", a + "/events") as stream:
             self.assertFalse(self.until(stream, lambda _: True)["session"]["active"])

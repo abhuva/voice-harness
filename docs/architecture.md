@@ -187,8 +187,10 @@ The foreground slot covers the call, typed session replies, local import, previe
 encoding, and playground completion.
 A background capability can claim work when the declared memory and CPU demand
 fit the budget. An awaiting foreground claim blocks additional background work.
-The default reserve is 1 GiB or the observed call peak with headroom, whichever
-is higher. Call estimates use recent profiles matching the selected recognizer,
+Background admission compares job demand with current system RAM available
+after accounting for active reservations. With no call active, it keeps
+256 MiB of headroom. [ADR-064](adr/064-live-memory-admission.md) records the
+policy. Call estimates use recent profiles matching the selected recognizer,
 thread count, recognition residency mode, and TTS class. The app borrows TTS
 for a call. In dynamic mode it borrows STT for each spoken turn and keeps the
 released model warm until its silence deadline. Cold STT can yield preemptible

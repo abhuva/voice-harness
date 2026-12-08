@@ -32,6 +32,7 @@ from voice_harness.supernote_render import RenderedPage
 from voice_harness.workspace_app import WorkspaceServer
 from voice_harness.workspace_documents import DocumentChanged, WorkspaceDocuments
 from voice_harness.workspace_host import STARTUP_TIMEOUT, WorkspaceHost
+from voice_harness.workspace_images import cover_preview
 
 try:
     from voice_harness.workspace_window import WorkspaceWindow
@@ -141,6 +142,87 @@ class WorkspaceTests(unittest.TestCase):
         path = self.root / name
         self.assertTrue(image.save(str(path)))
         return path
+
+    def test_bases_previews_scale_and_apply_jpeg_orientation(self):
+        image = QImage(800, 400, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.darkCyan)
+        png = self.root / "cover.png"
+        jpeg = self.root / "cover.jpg"
+        self.assertTrue(image.save(str(png)))
+        self.assertTrue(image.save(str(jpeg)))
+        original = jpeg.read_bytes()
+        # Little-endian EXIF with a single Orientation tag set to 6 (rotate 90 degrees).
+        exif = (b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0"
+                b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
+        jpeg.write_bytes(original[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + original[2:])
+        for path, dimensions in ((png, (480, 240)), (jpeg, (240, 480))):
+            with self.subTest(path=path.name):
+                result = cover_preview(path)["image"]
+                preview = QImage.fromData(b64decode(result.split(",", 1)[1]))
+                self.assertEqual((preview.width(), preview.height()), dimensions)
+
+    def test_processes_require_the_authenticated_workspace(self):
+        response = {"state": "sampling", "at": None, "groups": []}
+        with patch.object(self.server.processes, "read", return_value=response) as read:
+            self.assertEqual(self.request("GET", "/api/processes", auth=False)[0], 403)
+            self.assertEqual(self.request("PUT", "/api/processes", {})[0], 404)
+            read.assert_not_called()
+            self.assertEqual(self.request("GET", "/api/processes"), (200, response))
+            read.assert_called_once_with()
+        code, catalog = self.request("GET", "/api/module-catalog")
+        self.assertEqual(code, 200)
+        self.assertIn(("processes", "Processes"), {(module["id"], module["title"]) for module in catalog})
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_processes_expands_the_idle_codex_worker_and_sorts_live_measurements(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        mib = 1024 ** 2
+        at = 1_798_000_000
+        monitor = {"id": "1:1", "pid": 1, "depth": 0, "name": "Monitor", "state": "Running",
+                   "cpu": 4.0, "ram": 100 * mib, "vram": 5000 * mib, "details": [], "image": "monitor.exe", "started": at}
+        codex = {**monitor, "id": "2:2", "pid": 2, "name": "Codex service", "cpu": 1.0, "ram": 100 * mib, "vram": None}
+        child = {**codex, "id": "3:3", "pid": 3, "depth": 1, "name": "Fixture task", "state": "Idle",
+                 "cpu": 0.0, "ram": 200 * mib, "image": "codex.exe", "details": ["codex/fixture"]}
+        response = {"state": "ready", "at": at, "adapter_vram": 449 * mib, "groups": [
+            {"id": "1:1", "name": "Monitor", "state": "Running", "processes": [monitor]},
+            {"id": "2:2", "name": "Codex service", "state": "Running", "processes": [codex, child]},
+        ]}
+        self.enterContext(patch.object(self.server.processes, "read", return_value=response))
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        launcher = "[...document.querySelectorAll('#workspace-sidebar .launcher')]" \
+                   ".find(button => button.lastChild.textContent === 'Processes')"
+        wait_for(f"Boolean({launcher})")
+        javascript(f"{launcher}.click()")
+        wait_for("document.querySelector('.process-group button')?.textContent === 'Codex service'")
+        self.assertTrue(javascript("document.querySelector('.process-sampled').textContent.includes('Adapter VRAM in use 449 MiB')"))
+        self.assertTrue(javascript("document.querySelector('.process-table th:last-child button').textContent === 'Attributed VRAM'"))
+        self.assertTrue(javascript("document.querySelector('.process-group')?.textContent.includes('300 MiB')"))
+        javascript("document.querySelector('.process-group button').click()")
+        wait_for("[...document.querySelectorAll('.process-child')].some(row => "
+                 "row.textContent.includes('Fixture task') && row.textContent.includes('Idle') "
+                 "&& row.textContent.includes('200 MiB') && row.textContent.includes('codex/fixture'))")
+        javascript("[...document.querySelectorAll('.process-table th button')]"
+                   ".find(button => button.textContent === 'CPU').click()")
+        wait_for("document.querySelector('.process-group button')?.textContent === 'Monitor'")
+        javascript("document.querySelector('.process-toolbar button').click()")
+        wait_for("!document.querySelector('.process-toolbar button')?.disabled && "
+                 "document.querySelectorAll('.process-child').length === 2")
 
     def existing_bookmark_links(self, identifier):
         navigation = self.request("GET", "/api/navigation")[1]
@@ -591,10 +673,38 @@ class WorkspaceTests(unittest.TestCase):
         code, result = self.request("PUT", endpoint, command)
         self.assertEqual(code, 200, result)
         vault = result["root"]
-        (self.root / "Tasks.base").write_text("views: [{type: table, name: Tasks, order: [file.name, note.score]}]",
-                                             encoding="utf-8")
-        (self.root / "a.md").write_text("---\nscore: 10\n---\n# First note", encoding="utf-8")
-        (self.root / "b.md").write_text("---\nscore: 2\n---\n# Second note", encoding="utf-8")
+        (self.root / "Tasks.base").write_text(
+            """filters: file.hasTag("active")
+formulas: {heading: 'file.asLink(note.title)'}
+views:
+  - type: table
+    name: Tasks
+    cardSize: 250
+    order: [file.name, note.score, file.backlinks]
+  - type: table
+    name: Groups
+    order: [formula.heading, note.score]
+    groupBy: {property: note.section, direction: ASC}
+    summaries: {note.score: Sum}
+  - type: list
+    name: Covers
+    image: note.cover
+    order: []
+""",
+            encoding="utf-8",
+        )
+        (self.root / "a.md").write_text(
+            '---\nscore: 10\ntags: [active]\ntitle: First title\nsection: Reading\ncover: "[[Badge.png]]"\n---\n'
+            "# First note\n[[b]]", encoding="utf-8",
+        )
+        (self.root / "b.md").write_text(
+            "---\nscore: 2\ntitle: Second title\nsection: Reading\n---\n# Second note\n#ACTIVE/review",
+            encoding="utf-8",
+        )
+        (self.root / "c.md").write_text("---\nscore: 1\n---\nA code span `#active`", encoding="utf-8")
+        image = QImage(8, 8, QImage.Format.Format_RGB32)
+        image.fill(0x447799)
+        self.assertTrue(image.save(str(self.root / "Badge.png"), "PNG"))
         store = self.server.bases
         runner = BasesRunner(store, Harness(State(store.local), admission=Admission(available=lambda: 16 * 1024**3)))
         runner.start()
@@ -609,6 +719,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(runner.stopped)
         self.assertEqual(self.request("PUT", endpoint, {"action": "open-note", "root": vault,
                                                         "path": "../outside.md"})[0], 409)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "cover", "root": vault,
+                                                        "path": "../Badge.png"})[0], 409)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "cover", "root": vault,
+                                                        "path": "Badge.png"}, auth=False)[0], 403)
         layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
                   "root": {"kind": "panel", "id": "bases", "views": ["base-view"], "selected": "base-view"},
                   "views": {"base-view": {"type": "bases"}}}
@@ -628,11 +742,27 @@ class WorkspaceTests(unittest.TestCase):
                 QTest.qWait(20)
 
         wait_for("document.querySelector('.bases tbody td button')?.textContent === 'a.md'")
+        self.assertEqual(javascript("document.querySelectorAll('.bases tbody tr').length"), 2)
         self.assertTrue(javascript("document.querySelector('.bases [role=status]').textContent.includes('saved index')"))
         javascript("document.querySelectorAll('.bases th button')[1].click()")
         wait_for("document.querySelector('.bases tbody td button')?.textContent === 'b.md'")
+        self.assertEqual(javascript("document.querySelector('.bases tbody tr td:last-child').textContent"), "a.md")
         javascript("document.querySelector('.bases tbody td button').click()")
         wait_for("document.querySelector('.file-editor textarea')?.value.includes('# Second note')")
+        javascript("""{
+          const select = document.querySelectorAll('.bases select')[2];
+          select.value = '1';
+          select.dispatchEvent(new Event('change'));
+        }""")
+        wait_for("document.querySelector('.bases-group')?.textContent === 'Reading'")
+        self.assertIn("Sum 12", javascript("document.querySelector('.bases-summary').textContent"))
+        self.assertEqual(javascript("document.querySelector('.bases tbody td button').textContent"), "First title")
+        javascript("""{
+          const select = document.querySelectorAll('.bases select')[2];
+          select.value = '2';
+          select.dispatchEvent(new Event('change'));
+        }""")
+        wait_for("document.querySelector('.bases-items img')?.complete && document.querySelector('.bases-items img').naturalWidth > 0")
 
     def test_task_inbox_and_managed_documents_use_local_workspace_contract(self):
         endpoint = "/api/tasks"

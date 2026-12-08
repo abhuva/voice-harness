@@ -19,13 +19,14 @@ from .codex_bridge import CodexBridge
 from .code_graph_worker import CodeGraphWorker
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
-from .local_files import MARKDOWN_TYPES
+from .local_files import MARKDOWN_TYPES, RASTER_TYPES
 from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
+from .process_monitor import ProcessReadings, ProcessSampler
 from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
 from .workspace_explorer import WorkspaceExplorer
 from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, WorkspaceDocuments
-from .workspace_images import IMAGE_REQUEST_LIMIT, WorkspaceImages
+from .workspace_images import IMAGE_REQUEST_LIMIT, WorkspaceImages, cover_preview
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
 from .workspace_preferences import WorkspacePreferences
@@ -48,6 +49,8 @@ ASSETS = {
     "/codex_manager.js": ("codex_manager.js", "text/javascript"),
     "/agent_skills.js": ("agent_skills.js", "text/javascript"),
     "/agent_skills.css": ("agent_skills.css", "text/css"),
+    "/processes.js": ("processes.js", "text/javascript"),
+    "/processes.css": ("processes.css", "text/css"),
     "/file_explorer.js": ("file_explorer.js", "text/javascript"),
     "/file_explorer.css": ("file_explorer.css", "text/css"),
     "/code_graph.js": ("code_graph.js", "text/javascript"),
@@ -148,16 +151,29 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
+        self.processes = ProcessReadings(ProcessSampler(root.resolve(), self.voice_processes, self.codex.local_processes))
         self.supernote = SupernoteImport(root / "var" / "supernote" / "inbox.sqlite3")
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
 
     def server_close(self):
+        self.processes.close()
         self.code_graph.close()
         self.supernote.close()
         self.explorer.close()
         super().server_close()
+
+    def voice_processes(self):
+        try:
+            try:
+                return monitor_exchange(self.root, "processes")
+            except VoiceError as exc:
+                if str(exc) != "Unsupported Monitor command.":
+                    return None
+                return monitor_exchange(self.root, "snapshot")
+        except (OSError, ValueError, VoiceError):
+            return None
 
     def select_prompt_file(self, path):
         with self.import_lock:
@@ -258,7 +274,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if not image_request and self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
                              "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/code-graph",
-                             "/api/web-viewer"):
+                             "/api/web-viewer", "/api/processes"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
@@ -269,6 +285,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(404, {"error": "The saved image is unavailable."})
             except OSError:
                 return self.json(500, {"error": "Could not read the saved image."})
+        if self.path == "/api/processes":
+            return self.json(200, self.server.processes.read())
         if self.path == "/api/code-graph":
             try:
                 return self.json(200, self.server.code_graph.current())
@@ -448,6 +466,9 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                               page=data.get("page", 0), sort=data.get("sort"))
         if action == "views":
             return {"views": list_views(store, root, data.get("base"))}
+        if action == "cover":
+            _, _, image = store.entry_path(root, data.get("path"), RASTER_TYPES)
+            return cover_preview(image)
         if action == "open-note":
             directory, parts, _ = store.entry_path(root, data.get("path"), MARKDOWN_TYPES)
             return self.server.documents.open_managed(directory, parts)
@@ -496,6 +517,16 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         return self.json(200, {"snapshot": snapshot})
 
 
+def monitor_qt_args(program, *, software_rendering, windows):
+    if software_rendering:
+        return [program, "--webEngineArgs", "--disable-gpu"]
+    if windows:
+        # QTBUG-151620: the Windows texture-sharing path can retain a texture
+        # for each frame. Let Chromium send software-composited frames to Qt.
+        return [program, "--webEngineArgs", "--disable-gpu-compositing"]
+    return [program]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Open the Voice Harness Monitor workspace.")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Directory used by the running harness")
@@ -513,10 +544,8 @@ def main():
                              "The Monitor window requires Qt WebEngine. Run scripts/setup-monitor.ps1.")
         return 1
 
-    qt_args = [sys.argv[0]]
-    if args.software_rendering:
-        qt_args.extend(["--webEngineArgs", "--disable-gpu"])
-    app = QApplication(qt_args)
+    app = QApplication(monitor_qt_args(sys.argv[0], software_rendering=args.software_rendering,
+                                       windows=sys.platform == "win32"))
     app.setApplicationDisplayName("Voice Harness Monitor")
     with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,

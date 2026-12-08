@@ -70,3 +70,5 @@ reviewed: 2026-12-02
 | [ADR-061 Index committed source for Code Graph](061-committed-code-graph.md) | Accepted |
 | [ADR-062 Open local websites in Trellis panels](062-monitor-web-viewer.md) | Accepted |
 | [ADR-063 Index Markdown frontmatter for Bases](063-headless-markdown-bases.md) | Accepted |
+| [ADR-064 Admit idle background work using live available RAM](064-live-memory-admission.md) | Accepted |
+| [ADR-065 Observe owned local processes from Monitor](065-local-process-observation.md) | Accepted |

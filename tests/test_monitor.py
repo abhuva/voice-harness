@@ -42,7 +42,7 @@ from voice_harness.settings import Settings
 from voice_harness.state import State
 from voice_harness.telemetry import TurnTiming
 from voice_harness.work_types import Lineage, ResourceProfile, WorkRequest
-from voice_harness.workspace_app import monitor_exchange
+from voice_harness.workspace_app import monitor_exchange, monitor_qt_args
 
 
 class MonitorTests(unittest.TestCase):
@@ -72,6 +72,36 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(dropped, dict(first, stale=True))
         self.assertEqual(unreadable, dropped)
         self.assertEqual(recovered, dict(first, used=20))
+
+    def test_monitor_uses_software_compositing_on_windows(self):
+        self.assertEqual(monitor_qt_args("Monitor", software_rendering=False, windows=True),
+                         ["Monitor", "--webEngineArgs", "--disable-gpu-compositing"])
+        self.assertEqual(monitor_qt_args("Monitor", software_rendering=True, windows=True),
+                         ["Monitor", "--webEngineArgs", "--disable-gpu"])
+        self.assertEqual(monitor_qt_args("Monitor", software_rendering=False, windows=False), ["Monitor"])
+
+    def test_adapter_dedicated_memory_and_process_attribution_are_independent(self):
+        with patch("ctypes.WinDLL", side_effect=OSError, create=True):
+            counters = GpuCounters(adapter_memory=True)
+        counters.query = object()
+        counters.engines, counters.memory, counters.adapter_memory = object(), object(), object()
+        counters.pdh = SimpleNamespace(PdhCollectQueryData=Mock(side_effect=(0, 0, 0, 1)))
+        mib = 1024 ** 2
+        process_memory = [("pid_42_luid_0x0_0x1_phys_0", 5_033 * mib)]
+        adapter_memory = [("luid_0x0_0x1_phys_0", 445 * mib), ("luid_0x0_0x2_phys_0", 4 * mib)]
+        partial = [adapter_memory[0], ("luid_0x0_0x2_phys_0", float("nan"))]
+        with patch.object(counters, "_values", side_effect=([], process_memory, adapter_memory,
+                                                            [], process_memory, partial,
+                                                            [], process_memory, None)) as values:
+            self.assertEqual(counters.read(), ({}, {42: 5_033 * mib}))
+            self.assertEqual(counters.adapter_dedicated_bytes, 449 * mib)
+            values.assert_called_with(counters.adapter_memory, require_all=True)
+            self.assertEqual(counters.read(), ({}, {42: 5_033 * mib}))
+            self.assertIsNone(counters.adapter_dedicated_bytes)
+            self.assertEqual(counters.read(), ({}, {42: 5_033 * mib}))
+            self.assertIsNone(counters.adapter_dedicated_bytes)
+            self.assertEqual(counters.read(), (None, None))
+            self.assertIsNone(counters.adapter_dedicated_bytes)
 
     def test_failed_background_readings_keep_the_last_sample_and_recover(self):
         with TemporaryDirectory() as directory:
@@ -272,6 +302,7 @@ sys.exit(host.main())
                 self.assertIsNone(child.poll())
                 self.assertEqual(monitor_exchange(root, "host_status"),
                                  {"state": "running", "mode": "headless", "phone": False})
+                self.assertGreater(monitor_exchange(root, "processes")["host"]["pid"], 0)
                 try:
                     self.wait_for(lambda: bases.status(vault_id)["roots"][0]["checked"])
                 except AssertionError:

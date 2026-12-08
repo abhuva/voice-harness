@@ -85,8 +85,9 @@ and admission decisions separate.
 
 Priority decides the order in which work runs. A CPU cap needs a defined unit
 and platform enforcement. Memory admission accounts for models that remain in
-RAM or accelerator memory while idle. Start with a memory reservation for the
-call and priority over competing background work.
+RAM or accelerator memory while idle. Use live available capacity, allow a
+small margin for idle background work, and reserve memory for an admitted call.
+Give foreground work priority over pending and preemptible background work.
 
 ## Shared references and delayed work
 

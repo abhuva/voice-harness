@@ -71,6 +71,8 @@ nav = [
         { "059 · Workspace desktop stage" = "adr/059-workspace-desktop-stage.md" },
         { "060 · Shared hands-free turns" = "adr/060-shared-hands-free-turns.md" },
         { "061 · Committed code graph" = "adr/061-committed-code-graph.md" },
+        { "064 · Live memory admission" = "adr/064-live-memory-admission.md" },
+        { "065 · Local process observation" = "adr/065-local-process-observation.md" },
     ] },
 ]
 

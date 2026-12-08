@@ -33,7 +33,7 @@
   text-align: left;
 }
 
-.bases th {
+.bases thead th {
   position: sticky;
   top: 0;
   background: var(--surface);
@@ -59,6 +59,71 @@
 
 .bases [aria-sort="ascending"] button::after { content: " ↑"; }
 .bases [aria-sort="descending"] button::after { content: " ↓"; }
+
+.bases-group th, .bases-summary {
+  background: var(--surface);
+}
+
+.bases-summary {
+  font-variant-numeric: tabular-nums;
+}
+
+.bases-items {
+  display: grid;
+  gap: .55rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bases-cards .bases-items {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--base-card-size)), 1fr));
+}
+
+.bases-item {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  overflow: hidden;
+}
+
+.bases-list .bases-item {
+  display: flex;
+  align-items: flex-start;
+}
+
+.bases-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: var(--base-aspect);
+  object-fit: var(--base-fit);
+  background: var(--surface);
+}
+
+.bases-list .bases-cover {
+  flex: 0 0 3rem;
+  width: 3rem;
+}
+
+.bases-properties {
+  min-width: 0;
+  padding: .5rem;
+  overflow-wrap: anywhere;
+}
+
+.bases-property {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem .5rem;
+}
+
+.bases-properties.indented .bases-property {
+  margin-inline-start: .6rem;
+}
+
+.bases-group-label, .bases-tiles .bases-summary {
+  margin: .55rem 0;
+}
 
 .bases-issues ul {
   max-height: 11rem;

@@ -30,6 +30,20 @@ queries. The CLI and Monitor use the same contract. The Trellis panel renders
 the result and opens notes through the existing editor. The Markdown files
 and `.base` definitions on disk remain the editable sources.
 
+The worker also derives a tag list from the YAML `tags` property and
+the Markdown body for `file.hasTag()`. It stores the extracted tag names
+in SQLite. Root reconciliation backfills the new field for existing notes.
+
+The worker records outgoing note references in the same SQLite transaction
+as the source note. Queries use an index on the destination to derive
+`file.backlinks` from the saved snapshot. A newly indexed target or a deleted
+source changes the reverse lookup without requiring a second walk of the folder.
+
+Monitor uses the paged query contract for tables, lists, and cards. Grouping and
+summaries operate on the selected SQLite snapshot. Image galleries include
+raster attachment metadata from the approved folder. The Monitor reads and
+scales local covers when needed by the displayed page.
+
 We considered extending the Explorer cache, which follows visible folders and
 shares Monitor's lifetime. We also considered a standalone index service,
 which would add a process lifecycle for work the headless harness already

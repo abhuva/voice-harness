@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import asdict
+from os import getpid
 from socket import gethostname
 from time import monotonic, time
 from urllib.parse import urlsplit
@@ -205,6 +206,11 @@ class MonitorService:
             return self.operator.dispatch(command, argument)
         if command == "host_status":
             return self.host_status()
+        if command == "processes":
+            diagnostics = (self.snapshot or {}).get("diagnostics", {})
+            return {"host": {**self.host_status(), "pid": getpid()},
+                    "diagnostics": {key: diagnostics.get(key, []) for key in ("models", "modules")},
+                    "voice": {"operation": self.application.operation_status}}
         if command == "stop_host":
             if not self.headless:
                 raise VoiceError("Close the old Voice Harness desktop before starting a headless host.")

@@ -26,5 +26,26 @@ letting each window load its own checkout's code and state. First launch
 provisions the environment if needed. Subsequent launches verify it before
 opening the window.
 
+## Workspace compositing on Windows
+
+On 2026-12-07 Marc reported continuously increasing Monitor graphics memory
+with updating panels open. An isolated Qt WebEngine redraw probe on the
+affected AMD laptop reproduced the growth. Chromium software compositing
+kept the probe's attributed GPU memory stable. The observed behavior matches
+the reported Qt texture-sharing issue.
+[Qt issue QTBUG-151620](https://qt-project.atlassian.net/browse/QTBUG-151620)
+
+Standard Windows Monitor launches pass `--disable-gpu-compositing` so
+Chromium supplies software-composited frames to Qt. Full software rendering
+remains an operator option for graphics initialization failures.
+
+Offline checks exercise startup option selection.
+
+On 2026-12-08 the running Monitor's attributed VRAM climbed from 8,546 to
+8,719 MiB in eight seconds. Device-wide dedicated usage held at 404 MiB.
+After relaunching with software compositing, Monitor held at 69 MiB
+attributed VRAM throughout a 45-second live check. The same Monitor process
+remained running for the duration. [Operator instructions](../operations.md#monitor)
+
 Related [ADR-029](029-standalone-monitor.md) and
 [ADR-030](030-trellis-workspace.md).

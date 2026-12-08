@@ -1,6 +1,7 @@
 """Headless ownership of Codex threads, turns and approval decisions."""
 
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import logging
 import os
@@ -47,9 +48,22 @@ def branch(root):
     return ("Detached HEAD" if name == "HEAD" else name[:240]) if result.returncode == 0 else ""
 
 
+@lru_cache(maxsize=1)
+def source_revision():
+    root = Path(__file__).resolve().parents[2]
+    try:
+        result = subprocess.run(["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+                                capture_output=True, timeout=1, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    revision = result.stdout.decode("ascii", "replace").strip()
+    return revision if result.returncode == 0 and re.fullmatch(r"[a-f0-9]{7,64}", revision) else None
+
+
 class CodexSessions:
     def __init__(self, directory, root, command, remote_config=None):
         self.directory, self.root, self.command = directory, root, command
+        self.source_revision = source_revision()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.roots = (remote_config or {}).get("roots", {})
         self.remote_full = (remote_config or {}).get("allow_full") is True
@@ -114,6 +128,12 @@ class CodexSessions:
             sessions = reversed(list(self.sessions.values()))
         return [session.info() for session in sessions
                 if session.record["scope"] == scope and not session.record.get("deleted")]
+
+    def processes(self):
+        with self.lock:
+            sessions = tuple(self.sessions.values())
+        children = [row for session in sessions if (row := session.runtime_process()) is not None]
+        return {"pid": os.getpid(), "revision": self.source_revision, "sessions": children}
 
     def usage(self):
         deadline = monotonic() + USAGE_SECONDS
@@ -342,6 +362,16 @@ class CodexSession:
                     if worktree.get(key):
                         info["worktree"][key] = worktree[key]
             return info
+
+    def runtime_process(self):
+        with self.changed:
+            rpc = self.rpc
+            if self.record["scope"] != "local" or rpc is None or rpc.closed or rpc.process.poll() is not None:
+                return None
+            state = ("Waiting for approval" if self.approvals else "Running" if self.active
+                     else "Opening" if self.loading else "Idle")
+            return {"pid": rpc.process.pid, "name": self.record["name"], "state": state,
+                    "folder": Path(self.record["root"]).name, "branch": self.record["branch"]}
 
     def signal(self):
         self.revision += 1

@@ -189,19 +189,19 @@ class DecisionTests(unittest.TestCase):
         self.assertTrue(self.closed.is_set())
         self.assertEqual(self.harness.models.snapshot(), ())
 
-    def test_gpu_ram_status_uses_the_budget_left_after_call_reserve(self):
+    def test_gpu_ram_status_uses_available_memory_after_headroom(self):
         mib = 2**20
-        self.available = 1800 * mib
+        self.available = 1407 * mib
         self.vram = 3 * 2**30
         self.decisions.configure(replace(self.decisions.settings, backend="vulkan"))
         for number in range(3):
             self.message(number, str(number))
         self.wait_for(lambda: "waiting for RAM" in self.decisions.status[0])
-        self.assertIn("1,152 MiB needed, 776 MiB available for this job", self.decisions.status[0])
-        self.assertIn("1,024 MiB reserved", self.decisions.status[0])
+        self.assertIn("1,152 MiB needed, 1,151 MiB available for this job", self.decisions.status[0])
+        self.assertIn("256 MiB headroom", self.decisions.status[0])
         self.assertFalse(self.started.is_set())
 
-        self.available = 2176 * mib
+        self.available = 1408 * mib
         self.released.set()
         self.wait_for(lambda: self.decisions.history.latest(None)[1])
 

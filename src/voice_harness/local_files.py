@@ -11,6 +11,8 @@ from .contracts import VoiceError
 
 TEXT_LIMIT = 1024 * 1024
 MARKDOWN_TYPES = frozenset({".md", ".markdown", ".mdown", ".mkd"})
+RASTER_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif",
+                ".webp": "webp", ".bmp": "bmp"}
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 

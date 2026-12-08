@@ -141,15 +141,253 @@ class BasesTests(unittest.TestCase):
         self.scan()
         self.assertEqual(len(self.results()["rows"]), 50)
         self.assertEqual([row["path"] for row in self.results(page=20)["rows"]], ["50.md"])
-        for base, expected in (('filters: file.hasTag("x")', "note.tags.contains"),
+        for base, expected in (('filters: file.hasTag()', "Unsupported Bases function hasTag"),
                                ('filters: file.links.contains("x")', "Unsupported property file.links"),
                                ('formulas: {a: formula.b, b: formula.a}\nviews: [{order: [formula.a]}]', "Circular"),
-                               ('views: [{type: cards}]', "table views")):
+                               ('views: [{type: map}]', "table, list, and cards views")):
             self.write("Tasks.base", base)
             with self.assertRaisesRegex(VoiceError, expected.replace(".", r"\.")):
                 self.results()
         with self.assertRaises(VoiceError):
             query(self.store, self.ident, "../outside.base")
+
+    def test_has_tag_combines_body_and_frontmatter_with_nested_any_match(self):
+        self.write("Tasks.base", """filters: 'file.hasTag("active", "#SECOND", "café", "🍎")'
+formulas:
+  active: 'file.hasTag("active")'
+views: [{order: [file.path, formula.active]}]
+""")
+        self.write("body.md", "Project #ACTIVE/review and #other.")
+        self.write("frontmatter.md", '---\ntags: ["#second/child"]\n---\n')
+        self.write("unicode.md", "#CAFÉ\n")
+        self.write("emoji.md", "#🍎\n")
+        self.write("other.md", "#active-old #inactive #123\n")
+        self.write("syntax.md", """---
+description: "#active"
+---
+# Active heading
+\\#active
+`#active` and ``contains ` #second``
+```markdown
+#active
+```
+> ~~~
+> #second
+> ~~~
+<!-- hidden
+#active -->
+%% #second %%
+[jump](#active) [external](https://example.test/#café) ![[note#active]]
+""")
+        self.scan()
+        self.assertEqual(self.results()["rows"], [
+            {"path": "body.md", "values": ["body.md", True]},
+            {"path": "emoji.md", "values": ["emoji.md", False]},
+            {"path": "frontmatter.md", "values": ["frontmatter.md", False]},
+            {"path": "unicode.md", "values": ["unicode.md", False]},
+        ])
+
+    def test_existing_cache_backfills_tags_and_keeps_saved_properties_readable(self):
+        self.write("Tasks.base", "views: [{order: [note.status]}]")
+        self.write("note.md", "---\nstatus: saved\n---\n#active\n")
+        self.scan()
+        with self.store.connect(write=True) as db:
+            db.execute("ALTER TABLE entries DROP COLUMN tags")
+        self.assertEqual(self.results()["rows"][0]["values"], ["saved"])
+        self.write("Tasks.base", 'filters: file.hasTag("active")')
+        with self.assertRaisesRegex(VoiceError, "Tag indexing is pending"):
+            self.results()
+        self.store.prepare()
+        with self.assertRaisesRegex(VoiceError, "Tag indexing is pending"):
+            self.results()
+        self.scan()
+        self.assertEqual([row["path"] for row in self.results()["rows"]], ["note.md"])
+
+    def test_body_tag_edit_with_preserved_size_and_mtime_updates_saved_query(self):
+        self.write("Tasks.base", 'filters: file.hasTag("new")')
+        prefix = "---\nstatus: saved\n---\n" + "A line of Markdown body.\n" * 3000
+        note = self.write("note.md", prefix + "#old\n")
+        self.scan()
+        self.assertEqual(self.results()["total"], 0)
+        stat = note.stat()
+        self.write("note.md", prefix + "#new\n")
+        os.utime(note, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual((note.stat().st_size, note.stat().st_mtime_ns), (stat.st_size, stat.st_mtime_ns))
+        with patch("voice_harness.bases_index.mapping", side_effect=AssertionError("Unchanged YAML reparsed")):
+            self.scan()
+        self.assertEqual(self.results()["total"], 1)
+
+    def test_interrupted_tag_read_retries_the_same_note_in_the_next_batch(self):
+        self.write("Tasks.base", 'filters: file.hasTag("active")')
+        note = self.write("note.md", "#active\n")
+        scan = Scan(self.ident, self.vault, iter([note]))
+        stop = Event()
+
+        def interrupt(_lines, _interrupted):
+            stop.set()
+            raise InterruptedError
+
+        with patch("voice_harness.bases_index.scan_markdown", side_effect=interrupt):
+            scan.batch(self.store, self.job, stop, Event())
+        self.assertEqual(self.results()["total"], 0)
+        self.assertEqual(scan.examined, 0)
+
+        while not scan.complete:
+            scan.batch(self.store, self.job, Event(), Event())
+        self.assertEqual([row["path"] for row in self.results()["rows"]], ["note.md"])
+        self.assertEqual(scan.examined, 1)
+
+    def test_backlinks_list_and_count_include_body_and_yaml_links_in_saved_table(self):
+        self.write("Tasks.base", """filters: 'file.name == "Target.md"'
+formulas: {incoming: file.backlinks.length}
+views:
+  - type: table
+    cardSize: 260
+    order: [file.path, file.backlinks, formula.incoming]
+    sort: [{property: formula.incoming, direction: DESC}]
+""")
+        self.write("Notes/Target.md", "A self-link [[Notes/Target]].")
+        self.write("Archive/Target.md", "A note sharing the same basename.")
+        self.write("Notes/local.md", "[[TARGET#Heading|label]] and [repeat](/Notes/Target.md).")
+        self.write("source.md", """---
+related: ["[[Notes/Target]]", "[archive](Archive/Target.md)"]
+---
+""")
+        self.write("Sub/relative.md", "[link [with detail]](../Notes/Target.md)")
+        self.write("Sub/ambiguous.md", "[[Target]]")
+        self.write("noise.md", r"""---
+related: "[draft] then ](Notes/Target.md)"
+---
+`[[Notes/Target]]`
+%% [[Notes/Target]] %%
+\[[Archive/Target]]
+[draft] then ](Archive/Target.md)
+```md
+[[Notes/Target]]
+```
+[web](https://example.test/Notes/Target.md) [outside](../Notes/Target.md)
+""")
+        self.scan()
+        self.assertEqual(self.results()["rows"], [
+            {"path": "Notes/Target.md", "values": [
+                "Notes/Target.md", ["Notes/local.md", "Sub/relative.md", "source.md"], 3,
+            ]},
+            {"path": "Archive/Target.md", "values": ["Archive/Target.md", ["source.md"], 1]},
+        ])
+
+    def test_backlinks_resolve_new_targets_and_drop_deleted_sources(self):
+        self.write("Tasks.base", """filters: 'file.backlinks.contains("Sub/source.md")'
+views: [{order: [file.path]}]
+""")
+        self.write("Target Note.md", "Original target.")
+        body = "[label](Target%20Note.md#heading)"
+        source = self.write("Sub/source.md", body)
+        self.scan()
+        self.assertEqual([row["path"] for row in self.results()["rows"]], ["Target Note.md"])
+        self.write("Sub/Target Note.md", "Closer target.")
+        self.scan()
+        self.assertEqual([row["path"] for row in self.results()["rows"]], ["Sub/Target Note.md"])
+        stat = source.stat()
+        self.write("Sub/source.md", "[label](/Target%20Note.md)".ljust(len(body)))
+        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.scan()
+        self.assertEqual([row["path"] for row in self.results()["rows"]], ["Target Note.md"])
+        source.unlink()
+        self.scan()
+        self.assertEqual(self.results()["total"], 0)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM note_links").fetchone()[0], 0)
+
+    def test_backlinks_backfill_existing_cache(self):
+        self.write("Tasks.base", """formulas: {incoming: file.backlinks.length}
+filters: 'formula.incoming > 0'
+views: [{order: [file.name, formula.incoming]}]
+""")
+        self.write("target.md", "Target")
+        self.write("source.md", "[[target]]")
+        self.scan()
+        with self.store.connect(write=True) as db:
+            db.execute("DELETE FROM note_links")
+            db.execute("DROP INDEX entries_link_path")
+            db.execute("DROP INDEX entries_link_name")
+            for column in ("link_path", "link_name", "link_digest"):
+                db.execute(f"ALTER TABLE entries DROP COLUMN {column}")
+        with self.assertRaisesRegex(VoiceError, "Backlink indexing is pending"):
+            self.results()
+        self.store.prepare()
+        with self.assertRaisesRegex(VoiceError, "Backlink indexing is pending"):
+            self.results()
+        self.scan()
+        self.assertEqual(self.results()["rows"], [{"path": "target.md", "values": ["target.md", 1]}])
+
+    def test_grouped_summaries_cover_the_limited_view_across_pages(self):
+        self.write("Tasks.base", """views:
+  - type: table
+    order: [file.name, "note.reading-time"]
+    groupBy: {property: file.folder, direction: DESC}
+    sort: [{property: "note.reading-time", direction: DESC}]
+    summaries: {"reading-time": Sum}
+    limit: 53
+""")
+        for number in range(52):
+            self.write(f"Z/{number:02d}.md", "---\nreading-time: 2\n---\n")
+        self.write("A/one.md", "---\nreading-time: 8\n---\n")
+        self.write("A/two.md", "---\nreading-time: 4\n---\n")
+        self.scan()
+        first, second = self.results(), self.results(page=1)
+        self.assertEqual(first["total"], 53)
+        self.assertEqual({row["group"] for row in first["rows"]}, {"Z"})
+        self.assertEqual(first["summaries"], [
+            {"group": "Z", "values": [{"index": 1, "label": "Sum", "value": 104}]},
+        ])
+        self.assertEqual({row["path"] for row in second["rows"] if row["group"] == "A"}, {"A/one.md"})
+        self.assertEqual({group["group"]: group["values"][0]["value"] for group in second["summaries"]},
+                         {"A": 8, "Z": 104})
+
+    def test_link_comparison_and_labels_use_resolved_targets(self):
+        self.write("Tasks.base", """filters:
+  and:
+    - 'note.related.contains(link("Topics/Idea", "Ignored for matching"))'
+    - 'note.title.contains("label")'
+formulas:
+  heading: 'file.aslink(note.title)'
+  related: 'link("Topics/Idea", "Idea label")'
+  external: 'link("https://example.test/guide", "Guide")'
+  blocked: 'link("javascript:alert(1)")'
+views: [{order: [formula.heading, formula.related, formula.external, formula.blocked]}]
+""")
+        self.write("Topics/Idea.md", "Destination")
+        self.write("source.md", '---\ntitle: Source label\nrelated: ["[[Idea|Obsidian alias]]"]\n---\n')
+        self.scan()
+        row, = self.results()["rows"]
+        self.assertEqual(row["path"], "source.md")
+        own, related, external, blocked = row["values"]
+        self.assertEqual((own["target"], own["label"]), ("source.md", "Source label"))
+        self.assertEqual((related["target"], related["label"]), ("Topics/Idea.md", "Idea label"))
+        self.assertEqual((external["target"], external["label"]), ("https://example.test/guide", "Guide"))
+        self.assertIsNone(blocked)
+
+    def test_image_gallery_indexes_attachments_and_list_covers_keep_note_scope(self):
+        (self.vault / "Badge.png").write_bytes(b"fixture image metadata")
+        self.write("entry.md", '---\ncover: "[[Badge.png]]"\n---\n')
+        self.write("Tasks.base", """views:
+  - type: list
+    image: note.cover
+    order: []
+  - type: cards
+    image: file.file
+    filters: 'file.ext == "png"'
+  - type: table
+""")
+        self.scan()
+        self.assertEqual(self.results(view=0)["rows"], [
+            {"path": "entry.md", "values": ["entry.md"], "cover": {"path": "Badge.png"}},
+        ])
+        self.assertEqual(self.results(view=1)["rows"], [
+            {"path": "Badge.png", "values": ["Badge.png"], "cover": {"path": "Badge.png"}, "attachment": True},
+        ])
+        self.assertEqual(self.results(view=2)["total"], 1)
+        self.assertEqual(self.store.status(self.ident)["indexed"], 1)
 
     def test_warm_snapshot_is_readable_while_catch_up_waits_for_admission(self):
         self.write("Tasks.base", "{}")
@@ -252,7 +490,7 @@ class BasesTests(unittest.TestCase):
     def test_scheduler_replaces_a_cancelled_queued_batch(self):
         capacity = Event()
         harness = Harness(State(self.store.local), admission=Admission(
-            available=lambda: 16 * 1024**3 if capacity.is_set() else 1))
+            available=lambda: (280 if capacity.is_set() else 279) * 1024**2))
         runner = BasesRunner(self.store, harness)
         scan = Scan(self.ident, self.vault, iter([self.write("note.md", "body")]))
         self.assertFalse(runner.run_scan(scan))
@@ -275,13 +513,17 @@ class BasesTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows directory notifications")
     def test_windows_watcher_updates_rename_deletion_and_frontmatter_without_a_rescan(self):
-        self.write("Tasks.base", "views: [{order: [file.path, note.state]}]")
-        note = self.write("first.md", "---\nstate: old\n---\n")
+        self.write("Tasks.base", """formulas: {active: 'file.hasTag("active")'}
+views: [{order: [file.path, note.state, formula.active]}]
+""")
+        note = self.write("first.md", "---\nstate: old\n---\n#inactive\n")
         runner = self.runner()
         initial = self.wait(lambda: self.store.status(self.ident)["roots"][0]["checked"])
         self.assertTrue(runner.roots[self.ident].watch.thread.is_alive())
-        self.write("first.md", "---\nstate: fresh\n---\n")
-        self.wait(lambda: self.results()["rows"][0]["values"] == ["first.md", "fresh"])
+        self.write("first.md", "---\nstate: fresh\n---\n#inactive\n")
+        self.wait(lambda: self.results()["rows"][0]["values"] == ["first.md", "fresh", False])
+        self.write("first.md", "---\nstate: fresh\n---\n#active/review\n")
+        self.wait(lambda: self.results()["rows"][0]["values"] == ["first.md", "fresh", True])
         note.rename(note.with_name("second.md"))
         self.wait(lambda: [row["path"] for row in self.results()["rows"]] == ["second.md"])
         note.with_name("second.md").rename(note.with_name("SECOND.md"))

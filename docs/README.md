@@ -32,6 +32,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Choose a TTS model or clone a voice](operations.md#tts-and-voice-cloning) using local recordings.
 - [Adjust voice interruption](operations.md#during-a-call) or recover an uncertain delivery.
 - [Monitor nodes, resources, and live work](operations.md#monitor) or [configure Jevos](operations.md#jevos).
+- [Inspect local harness processes and their resource readings](operations.md#processes).
 - [Use a phone over Tailscale](operations.md#phone-calls).
 - [Create sessions and model profiles](operations.md#reply-profiles) or [place models on another node](operations.md#model-routing).
 - [Run text completion](operations.md#text-completion) on this machine or an approved Tailnet worker.

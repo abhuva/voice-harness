@@ -43,22 +43,6 @@ class WorkStore:
 
         return [decode(*row) for row in rows]
 
-    def call_reservation(self):
-        with self.state.connect() as db:
-            rows = db.execute("""
-                SELECT measurement.sample FROM measurement JOIN work ON work.id = measurement.job
-                WHERE json_extract(work.request, '$.capability') = 'desktop.Call'
-                  AND work.status IN ('completed', 'cancelled')
-                ORDER BY work.rowid DESC LIMIT 5
-            """).fetchall()
-        largest = 0
-        for (sample,) in rows:
-            data = json.loads(sample)
-            host, child = data["peak_host_bytes"], data["peak_child_bytes"]
-            if data["startup_seconds"] is not None and host is not None and child is not None:
-                largest = max(largest, host + child)
-        return (5 * largest + 3) // 4
-
     def calibrated(self, capability, profile):
         if profile.memory is not None:
             return profile

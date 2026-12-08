@@ -55,20 +55,33 @@ class CodexBridge:
     def local_directory(self, ident, route):
         if not isinstance(ident, str) or not IDENT.fullmatch(ident):
             raise VoiceError("Choose a local Codex session.")
-        http = HTTPConnection("127.0.0.1", PORT, timeout=3)
+        data = self.local_observation(route.format(ident))
+        if isinstance(data, dict) and isinstance(data.get("root"), str):
+            return data["root"]
+        raise VoiceError("The local Codex session directory is unavailable.")
+
+    def local_processes(self):
+        if os.name == "nt" and windows_listener_pids(PORT) == set():
+            return None
+        try:
+            return self.local_observation("/v1/processes", timeout=1)
+        except VoiceError:
+            return None
+
+    def local_observation(self, route, *, timeout=3):
+        http = HTTPConnection("127.0.0.1", PORT, timeout=timeout)
         try:
             key = self.authenticate_local(http)
-            http.request("GET", route.format(ident), headers={"Authorization": f"Bearer {key}"})
+            http.request("GET", route, headers={"Authorization": f"Bearer {key}"})
             with http.getresponse() as response:
                 if response.status == 200 and response.headers.get_content_type() == "application/json":
-                    data = json.loads(response.read(FRAME_LIMIT + 1))
-                    if isinstance(data, dict) and isinstance(data.get("root"), str):
-                        return data["root"]
+                    body = response.read(FRAME_LIMIT + 1)
+                    if len(body) <= FRAME_LIMIT:
+                        return json.loads(body)
         except (OSError, ValueError, HTTPException, RecursionError):
-            pass
+            return None
         finally:
             http.close()
-        raise VoiceError("The local Codex session directory is unavailable.")
 
     def local_state(self):
         if os.name == "nt" and windows_listener_pids(PORT) == set():

@@ -89,6 +89,11 @@ remote listener serves repository skills confined to a configured checkout or
 an authorized session worktree. The pane presents the document as read-only
 Markdown and displays its YAML frontmatter as text.
 
+Monitor reads `GET /v1/processes` through the authenticated local listener
+to label live App Servers in **Processes**. It reports PID, session name,
+checkout label, and turn state for existing local sessions. Monitor samples
+CPU, RAM, and VRAM on the execution machine. [Processes](operations.md#processes)
+
 ## Persistence and lifecycle
 
 A panel holds a reference to its service and session. Saving a Monitor

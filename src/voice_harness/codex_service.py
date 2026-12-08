@@ -191,6 +191,8 @@ class CodexHandler(BaseHTTPRequestHandler):
                           else sessions.skills.read(scope, self.read_body()))
                 return self.json(200, result)
             if self.command == "GET":
+                if self.path == "/v1/processes" and scope == "local":
+                    return self.json(200, sessions.processes())
                 if self.path == "/v1/catalog":
                     return self.json(200, sessions.catalog(scope))
                 if self.path == "/v1/usage":

@@ -107,6 +107,7 @@ class CallOperation:
         remote_tts = synthesis is not None and synthesis.client is not None
 
         vulkan = self.call_input.stt_backend == "vulkan"
+        cold_recognition_bytes = COLD_HOST_BYTES if vulkan and not remote_stt else 0
         vulkan_directory = self.settings.fluid_vulkan if vulkan else None
         stt_key = recognition_key(self.settings.dictate, self.call_input, vulkan_directory=vulkan_directory)
 
@@ -119,7 +120,7 @@ class CallOperation:
             return recognizer
 
         def recognition_startup(token, status):
-            return harness.recognition_startup(job, token, status, load_bytes=COLD_HOST_BYTES if vulkan else 0,
+            return harness.recognition_startup(job, token, status, load_bytes=cold_recognition_bytes,
                                                reclaim_decision=vulkan)
 
         @contextmanager
@@ -138,7 +139,7 @@ class CallOperation:
             return self.settings.synthesis.create(self.playback, process_started=lambda pid: harness.watch_process(job, pid))
 
         def ready():
-            sample = harness.ready(job)
+            sample = harness.ready(job, cold_recognition_bytes=cold_recognition_bytes)
             details = sample.description() if sample is not None else ""
             if self.phone is None and self.call_input.interrupt and self.speaker is not None and not enhancement.available:
                 details += "\nInstall the WebRTC audio package to interrupt during playback."
