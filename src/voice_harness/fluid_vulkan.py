@@ -144,13 +144,20 @@ class FluidVulkan:
         self.loaded = True
 
     def transcribe(self, samples):
+        return self._transcribe(samples, word_times=False)[0]
+
+    def transcribe_timed(self, samples):
+        """Return text and word end times in seconds from the start of the supplied PCM."""
+        return self._transcribe(samples, word_times=True)
+
+    def _transcribe(self, samples, *, word_times):
         if not len(samples):
-            return ""
+            return "", ()
         if not self.ready:
             raise VoiceError("Fluid Speech Pro Vulkan stopped. Start the call again or select CPU in SST.")
-        return self._decode(samples)
+        return self._decode(samples, word_times=word_times)
 
-    def _decode(self, samples, *, timeout=15):
+    def _decode(self, samples, *, timeout=15, word_times=False):
         pcm = np.asarray(samples, dtype=np.int16).reshape(-1)
         peak = float(np.abs(pcm.astype(np.float32)).max())
         if 0 < peak < 16_384:
@@ -159,16 +166,19 @@ class FluidVulkan:
         with wave.open(audio, "wb") as output:
             output.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
             output.writeframes(pcm.astype("<i2", copy=False).tobytes())
+        fields = {"response_format": "verbose_json", "timestamp_granularities[]": "word"} if word_times else None
         try:
             with self.client.post(self.url + "/v1/audio/transcriptions", timeout=(1, timeout),
                                   files={"file": ("chunk.wav", audio.getvalue(), "audio/wav")},
-                                  allow_redirects=False) as response:
+                                  data=fields, allow_redirects=False) as response:
                 if response.status_code != 200:
                     raise ValueError
-                text = response.json()["text"]
+                result = response.json()
+                text = result["text"]
                 if not isinstance(text, str):
                     raise ValueError
-                return text.strip()
+                words = result.get("words") if word_times else None
+                return text.strip(), word_end_times(words, len(pcm) / 16000)
         except (requests.RequestException, ValueError, KeyError, TypeError):
             self.close()
             raise VoiceError("Fluid Speech Pro Vulkan could not decode audio. Start the call again or select CPU in SST.") from None
@@ -186,3 +196,16 @@ class FluidVulkan:
         if self.client is not None:
             self.client.close()
             self.client = None
+
+
+def word_end_times(words, duration):
+    if not isinstance(words, list):
+        return ()
+    ends = []
+    for word in words:
+        end = word.get("end") if isinstance(word, dict) else None
+        # The model places words on an 80 ms encoder grid.
+        if type(end) not in (int, float) or not (ends[-1] if ends else 0) <= end <= duration + 0.08:
+            return ()
+        ends.append(end)
+    return tuple(ends)

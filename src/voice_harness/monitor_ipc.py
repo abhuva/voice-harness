@@ -22,7 +22,7 @@ VOICE_COMMANDS = frozenset({
 OPERATOR_COMMANDS = frozenset({
     "operator_catalog",
     "session_page", "session_select", "session_configure", "session_send", "session_play", "session_call",
-    "session_stop", "acknowledge_delivery", "save_model_profile", "save_prompt_profile",
+    "session_stop", "session_refresh_history", "acknowledge_delivery", "save_model_profile", "save_prompt_profile",
     "tune_playback", "save_playback", "completion_settings", "completion_start", "completion_stop", "completion_clear",
     "decision_save", "decision_worker_read", "decision_worker_save", "hermes_send", "hermes_cancel",
     "hermes_check", "hermes_ack", "hermes_save", "hermes_test", "hermes_page",

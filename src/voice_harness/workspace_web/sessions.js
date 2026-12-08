@@ -46,20 +46,31 @@ export const sessions = {
     const start = button(controls, "Call", () => send("session_call", current.id), true);
     const stop = button(controls, "Stop", () => send("session_stop", current.operation.id));
     const replay = button(controls, "Play last reply", () => send("session_play", current.id));
+    const refresh = button(controls, "Refresh history", async () => {
+      const id = current.id;
+      if (await send("session_refresh_history", id) !== undefined && current?.id === id) {
+        page = null;
+        renderPage();
+        history.scrollTop = history.scrollHeight;
+      }
+    });
     const review = button(controls, "I checked delivery", () => send("acknowledge_delivery"));
     root.append(controls);
     const operation = status(root);
     const delivery = status(root);
     let current, page, lastSession, lastProfile;
-    for (const control of [text, submit, start, stop, replay, review, older, latest]) control.disabled = true;
-    older.hidden = latest.hidden = review.hidden = true;
+    for (const control of [text, submit, start, stop, replay, refresh, review, older, latest]) control.disabled = true;
+    older.hidden = latest.hidden = review.hidden = refresh.hidden = true;
 
     function renderPage() {
       if (!current) return;
       const display = page ?? current.page;
       transcript(history, display.messages, JSON.stringify([display.id, page?.before, display.messages]), {
         outgoing: message => message.speaker === "Marc",
-        renderBody: renderMarkdown,
+        renderBody: (target, body, message) => {
+          if (message.id.startsWith("kindroid-history-")) setText(target, body);
+          else renderMarkdown(target, body);
+        },
       });
       older.hidden = display.before === null;
       latest.hidden = !page;
@@ -76,6 +87,8 @@ export const sessions = {
       const enabled = !!(current && !state.operatorPending && !state.saving && !current.controls.busy);
       for (const input of [text, submit, start, replay, review, older, latest]) input.disabled = !enabled;
       stop.disabled = !current?.controls.can_stop || state.operatorPending;
+      refresh.hidden = current?.provider !== "kindroid";
+      refresh.disabled = !enabled;
       if (!current) {
         setText(profileLabel, "Start the harness to open sessions.");
         return;

@@ -174,6 +174,55 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn(("processes", "Processes"), {(module["id"], module["title"]) for module in catalog})
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_hannah_refreshes_history_and_displays_provider_text_literally(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        ident = "f" * 32
+        session = {"id": ident, "title": "Fixture", "label": "Fixture Kin", "provider": "kindroid",
+                   "page": {"id": ident, "messages": [], "before": None, "has_reply": False},
+                   "operation": {}, "controls": {"busy": False, "can_call": True}}
+        self.monitor.operator = {"session": session}
+        dispatch = self.monitor.dispatch
+
+        def fixture(command, argument):
+            if command == "session_refresh_history":
+                self.monitor.commands.append((command, argument))
+                session["page"]["messages"] = [{"id": "kindroid-history-1", "body": "**Fixture** <img src=x>",
+                                                 "speaker": "Hannah", "origin": "Kindroid text"}]
+                session["operation"] = {"stage": "Kindroid history refreshed · 1 new message."}
+                return None
+            return dispatch(command, argument)
+
+        self.enterContext(patch.object(self.monitor, "dispatch", side_effect=fixture))
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "chat", "views": ["sessions"], "selected": "sessions"},
+                  "views": {"sessions": {"type": "sessions"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        refresh = ("[...document.querySelectorAll('.sessions-view button')]"
+                   ".find(button => button.textContent === 'Refresh history')")
+        wait_for(f"{refresh}?.disabled === false")
+        javascript(f"{refresh}.click()")
+        wait_for("document.querySelector('.sessions-view .message-markdown')?.textContent === '**Fixture** <img src=x>'")
+        self.assertFalse(javascript("Boolean(document.querySelector('.sessions-view .message-markdown :is(strong, img)'))"))
+        self.assertIn(("session_refresh_history", ident), self.monitor.commands)
+        session["provider"] = "local"
+        wait_for(f"{refresh}?.hidden === true")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_processes_expands_the_idle_codex_worker_and_sorts_live_measurements(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")

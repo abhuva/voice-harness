@@ -60,8 +60,8 @@ class Message:
 
 class AcceptAudio(Protocol):
     # A block may be shorter than the usual batch. None marks a discontinuity.
-    # Repaired frames carry audio for decoding but contribute no time to the finish window.
-    def __call__(self, block: object | None, active: bool, *, missing_frames: int = 0) -> bool | None: ...
+    # Repaired frame offsets are relative to the PCM block and contribute no received audio time.
+    def __call__(self, block: object | None, active: bool, *, repaired: tuple[int, ...] = ()) -> bool | None: ...
 
 
 class Microphone(Protocol):

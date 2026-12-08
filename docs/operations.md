@@ -763,10 +763,12 @@ the handset's recovery and replay behavior.
   its opening words and the audio captured after it are available to dictation.
 - **SST → Pause to finish (s)** sets the shared hands-free speech window, four seconds by
   default. The turn finishes when recognition has processed a window with fewer
-  than three words. Words can add up across chunks. A short follow-up stays in
-  the transcript, and steady noise only keeps the turn open if it produces
-  enough recognized words. Speech recorded while recognition catches up can
-  still extend the turn. Push-to-talk finishes on release.
+  than three words. Local **Fluid Speech Pro** on **Vulkan** uses the recognizer's
+  word times for this window. Text-only recognizers estimate word positions from
+  each audio chunk. The speech threshold still helps detect a new turn, split
+  chunks, and detect interruptions. Words can add up across chunks, including
+  audio recorded while recognition catches up. A short follow-up stays in the
+  transcript. Push-to-talk finishes on release.
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
@@ -874,6 +876,11 @@ and input. A GPU startup or decode failure appears in the call status. Select
    current generation, call, or playback. End the call to resume typing in the
    same session. **Play last reply** speaks the
    newest completed response again using the current TTS route and voice.
+   In a Kindroid session, **Refresh history** reads messages from the configured
+   Kin and adds them to the saved transcript. The first refresh looks back 24
+   hours, and later refreshes continue from the saved position. If the panel
+   reports more messages, wait at least 15 seconds before refreshing again.
+   **Stop** cancels an active refresh. The panel reports how many messages it added.
 3. Use **Change session profile** in **Profile** to apply different settings or the latest edits to a
    saved profile. Each session pins the effective model and prompt at creation
    or explicit change. Subsequent edits to reusable profiles apply when you
@@ -914,7 +921,7 @@ The harness stores model profiles, prompt profiles, and text transcripts in
 `var/sessions.sqlite3` under its settings root. The first launch imports saved
 legacy API reply profiles and turns their nonempty system prompts into prompt
 profiles. The previously selected reply profile seeds the initial **Conversation**.
-Earlier provider-side history remains with the provider. Raw audio stays
+Kindroid history is saved locally when you use **Refresh history**. Raw audio stays
 in the live audio path, with bounded handset replay during an active call.
 
 Treat the session database and its WAL sidecar as private conversation data.
@@ -2052,6 +2059,8 @@ The desktop call fixture discards short idle phrases across chunk pauses and
 keeps the audio buffered while the recognizer confirms a longer phrase.
 Dictation fixtures exercise the editable speech window under steady noise,
 retain short follow-ups, count across chunks, and wait for a delayed decode.
+They also check that the same recognized word times give the same finish
+point with quiet and above-threshold background audio.
 The same generated input through the Windows and WebRTC adapters verifies
 phrase confirmation across gaps, preservation of a confirmed draft, and
 completion based on received audio time.
@@ -2182,9 +2191,14 @@ Run `.\scripts\test.ps1 -Pattern test_sessions.py` for legacy profile import,
 settings snapshots, transcript paging, and delivery recovery. A synthetic
 local model answers a typed turn, then resumes through phone dictation after
 the app restarts. The provider fixture tests Kindroid credential references and
-uncertain sends. For operator acceptance, save a local model and prompt profile,
+uncertain sends. History fixtures check request spacing, cursor reuse, overlap
+with local turns, and paging after restart. For operator acceptance, save a local model and prompt profile,
 send a test message, restart, and continue the same session by voice. Use
 **Play last reply** and check that the saved transcript includes both input modes.
+
+With explicit approval and a disposable Kin, open its session in **Kindroid Hannah**
+and use **Refresh history**. Check that existing Kindroid messages appear and that
+refreshing again after the wait shows any newer messages once.
 
 Physical acceptance requires a normal Windows desktop with the intended microphone
 and output device. With explicit approval and a disposable Kin, choose a session

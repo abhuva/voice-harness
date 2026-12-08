@@ -348,13 +348,15 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         for denied in (IDENTITY, {"Origin": TAILNET_ORIGIN}, {**headers, "Origin": "https://other.invalid"}):
             async with self.client.post(urls["send"], headers=denied, json={"text": "No authority"}) as response:
                 self.assertEqual(response.status, 403)
-        for cursor in ("-1", "abc", str(2**63)):
+        for cursor in ("0", "abc", str(2**63), str(-(2**63))):
             async with self.client.get(urls["view"], headers=headers, params={"before": cursor}) as response:
                 self.assertEqual(response.status, 400)
         async with self.client.get(urls["view"], headers=headers, params={"before": "5"}) as response:
             self.assertEqual(response.status, 200)
             self.assertIsNone((await response.json())["stop_job"])
-        self.assertEqual(pages, [(ident, 5)])
+        async with self.client.get(urls["view"], headers=headers, params={"before": "-1"}) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(pages, [(ident, 5), (ident, -1)])
         async with self.client.post(urls["send"], headers=headers, json={"text": "\udc00"}) as response:
             self.assertEqual(response.status, 400)
         async with self.client.post(urls["send"], headers=headers, json={"text": "Fixture <b>text</b>"}) as response:

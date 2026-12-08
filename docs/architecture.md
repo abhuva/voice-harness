@@ -79,9 +79,11 @@ carry the qualifying phrase and its continuation into the draft.
 [Desktop turn confirmation](adr/044-desktop-turn-confirmation.md)
 Hands-free dictation decides when to finish using the three latest recognized words
 and audio time covered by completed decoding. Capture keeps supplying bounded
-chunks while recognition runs, even through sustained noise or a pause. The
-recognizer returns text per chunk, so word positions are estimated from that
-chunk's captured audio. [Shared hands-free turns](adr/060-shared-hands-free-turns.md)
+chunks while recognition runs, even through sustained noise or a pause.
+Local Fluid Speech Pro on Vulkan supplies word end times. For text-only
+recognizers, dictation estimates word positions from the captured chunk.
+[Shared hands-free turns](adr/060-shared-hands-free-turns.md) ·
+[Timed recognition](adr/067-use-word-times-for-hands-free-finish.md)
 Capture buffers overlap audio until the speaking span
 has enough sustained speech to interrupt, or the reply ends with speech still active.
 Hands-free capture fills brief losses with silence within a rolling budget.

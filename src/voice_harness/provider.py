@@ -1,8 +1,10 @@
 """Bounded Kindroid API operations owned by the job thread."""
 
 import codecs
+from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 import json
 import time
 
@@ -157,22 +159,38 @@ def decode_reply(packets, stop):
         raise VoiceError("Kindroid interrupted the reply. Check delivery before calling again.") from None
 
 
+@dataclass(frozen=True)
+class HistoryMessage:
+    id: str
+    timestamp: int
+    speaker: str
+    source: str
+    body: str
+
+
+@dataclass(frozen=True)
+class HistoryPage:
+    messages: tuple[HistoryMessage, ...]
+    through: int
+    more: bool = False
+
+
 def history_rows(payload, start_after):
     messages = payload["messages"]
     if not isinstance(messages, list) or len(messages) > 100:
         raise ValueError
-    rows = []
-    seen = set()
+    rows = {}
+    through = start_after
     for item in messages:
         timestamp = item.get("timestamp")
-        if not isinstance(timestamp, int) or timestamp <= start_after:
+        if type(timestamp) is not int or not start_after < timestamp < 2**63:
             continue
+        through = max(through, timestamp)
         ident = item.get("id")
         body = item.get("message")
-        if not isinstance(body, str) or not body.strip() or (ident and ident in seen):
+        if not isinstance(body, str) or not body.strip():
             continue
-        if ident:
-            seen.add(ident)
+        body.encode("utf-8")
         role = item.get("sender_type") or item.get("sender")
         speaker = {"user": "Marc", "ai": "Hannah"}.get(role, "Unknown speaker")
         if speaker == "Marc" and body.lstrip().startswith("[CODEX]:"):
@@ -180,8 +198,19 @@ def history_rows(payload, start_after):
         source = {"api": "API", "kindroid_text": "TK", "voice_call": "VK"}.get(item.get("source"), "?")
         if item.get("type") == "call_message" or item.get("voice_call_message_id"):
             source = "VK"
-        rows.append((speaker, source, body))
-    return rows[-10:], bool(payload.get("pagination", {}).get("hasMore"))
+        if not isinstance(ident, str) or not ident:
+            fingerprint = json.dumps([timestamp, speaker, source, body]).encode("ascii")
+            ident = "fallback:" + sha256(fingerprint).hexdigest()
+        ident.encode("utf-8")
+        rows.setdefault(ident, HistoryMessage(ident, timestamp, speaker, source, body))
+    pagination = payload.get("pagination", {})
+    more = bool(pagination.get("hasMore"))
+    cursor = pagination.get("lastTimestamp")
+    if type(cursor) is int and through <= cursor < 2**63:
+        through = cursor
+    if more and through == start_after:
+        raise ValueError
+    return HistoryPage(tuple(sorted(rows.values(), key=lambda row: row.timestamp)), through, more)
 
 
 def retry_delay(value):
@@ -197,8 +226,8 @@ def retry_delay(value):
         return 3600
 
 
-def read_history(get, key, kin_id, guard, stop):
-    """Read one recent page per launch, using Kindroid's forward timestamp cursor."""
+def read_history(get, key, kin_id, guard, stop, *, after=None):
+    """Read one page after the saved timestamp, initially looking back 24 hours."""
     import requests
 
     def defer(seconds):
@@ -207,11 +236,11 @@ def read_history(get, key, kin_id, guard, stop):
         tmp.replace(guard)
 
     try:
+        if stop.is_set():
+            return None
         if guard.exists() and float(guard.read_text(encoding="ascii")) > time.time():
             raise VoiceError("History read deferred by the request spacing or provider cooldown.")
-        if stop.is_set():
-            return [], False
-        start_after = int((time.time() - HISTORY_LOOKBACK_HOURS * 3600) * 1000)
+        start_after = after if after is not None else int((time.time() - HISTORY_LOOKBACK_HOURS * 3600) * 1000)
         defer(HISTORY_SPACING)
         with get(BASE + "get-chat-messages",
                  params={"ai_id": kin_id, "limit": 100, "start_after_timestamp": start_after},
@@ -225,7 +254,7 @@ def read_history(get, key, kin_id, guard, stop):
             body = bytearray()
             for chunk in response.iter_content(16384):
                 if stop.is_set():
-                    return [], False
+                    return None
                 body.extend(chunk)
                 if len(body) > 4 * 1024 * 1024:
                     raise VoiceError("History page exceeded the display limit.")
@@ -280,9 +309,9 @@ class KindroidClient:
                               on_submit=request.on_submit)
         return reply_events(chunks, stop, on_first_text=request.on_first_text, on_rejected=remember)
 
-    def history(self, guard, stop):
+    def history(self, guard, stop, *, after=None):
         import requests
 
         with requests.Session() as http:
             http.trust_env = False
-            return read_history(http.get, self.key, self.kin, guard, stop)
+            return read_history(http.get, self.key, self.kin, guard, stop, after=after)

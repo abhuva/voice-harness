@@ -484,6 +484,37 @@ class Application:
                           if target not in (LOCAL, self.placement.identity.ident) else None)
             return self.start_preview(preference or self.voice, text, limit=MAX_REPLY)
 
+    def refresh_session_history(self, ident):
+        with self._lock:
+            if not self._idle():
+                raise VoiceError("Finish the current operation before refreshing Kindroid history.")
+            if not isinstance(ident, str) or not ident:
+                raise ValueError
+            session = self.sessions.get(ident)
+            if session.config.model.provider != "kindroid":
+                raise VoiceError("Choose a session with a Kindroid profile to refresh its history.")
+            conversation = self._session_conversation(session)
+            if not self._start("Kindroid history", partial(self._refresh_kindroid_history, conversation),
+                               "Loading Kindroid history", session_id=ident):
+                raise VoiceError(self.operation_status["stage"])
+
+    def _refresh_kindroid_history(self, conversation, context, stop):
+        try:
+            client, destination = conversation.kindroid_client()
+            session = conversation.session
+            after = self.sessions.kindroid_history_cursor(session.id, destination)
+            page = client.history(self.settings.history_guard, stop, after=after)
+            with self._lock:
+                if stop.is_set() or page is None:
+                    return "Kindroid history stopped."
+                context.report("stage", f"Saving Kindroid history · {len(page.messages)} messages read")
+                added = self.sessions.save_kindroid_history(session, destination, page)
+        except StateError:
+            raise VoiceError("Could not save Kindroid history to the local session database.") from None
+        count = "1 new message" if added == 1 else f"{added} new messages"
+        status = f"Kindroid history refreshed · {count}"
+        return Outcome(status + (" · More available. Refresh again after 15 seconds." if page.more else "."))
+
     def start_import(self, paths):
         with self._lock:
             paths = tuple(paths)

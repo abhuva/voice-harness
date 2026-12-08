@@ -45,7 +45,7 @@ class SpeechInput:
         quiet = 0
         blocks = []
         block_active = False
-        block_missing = 0
+        block_repairs = []
         finish_decision = None
         last_active = None
         meter_frame = 0
@@ -55,18 +55,19 @@ class SpeechInput:
         stage("Listening · waiting for speech")
 
         def flush_block():
-            nonlocal block_active, block_missing, finish_decision
+            nonlocal block_active, finish_decision
             if blocks:
-                finish_decision = accept(np.concatenate(blocks), block_active, missing_frames=block_missing)
+                finish_decision = accept(np.concatenate(blocks), block_active, repaired=tuple(block_repairs))
                 blocks.clear()
                 block_active = False
-                block_missing = 0
+                block_repairs.clear()
 
         def append(samples, active, missing=False):
-            nonlocal block_active, block_missing
+            nonlocal block_active
+            if missing:
+                block_repairs.append(len(blocks))
             blocks.append(samples)
             block_active |= active
-            block_missing += missing
             if len(blocks) == DICTATION_BLOCK_FRAMES:
                 flush_block()
 

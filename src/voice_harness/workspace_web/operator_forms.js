@@ -195,7 +195,8 @@ export function transcript(root, entries, key, { outgoing, renderBody } = {}) {
     setText(row.firstChild, speaker);
     setText(meta, [origin, note].filter(Boolean).join(" · "));
     setHidden(meta, !origin && !note);
-    (renderBody ?? setText)(row.lastChild, body);
+    if (renderBody) renderBody(row.lastChild, body, message);
+    else setText(row.lastChild, body);
   });
   root.scrollTop = follow ? root.scrollHeight : scroll;
 }
