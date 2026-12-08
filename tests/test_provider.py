@@ -40,18 +40,21 @@ class ProviderTests(unittest.TestCase):
         get = Mock(return_value=response)
         with TemporaryDirectory() as directory, patch("voice_harness.provider.time.time", return_value=now):
             guard = Path(directory) / "next"
-            rows, more = read_history(get, "fixture", "example", guard, Event())
-            self.assertTrue(more)
-            self.assertEqual([r[1] for r in rows], ["?", "VK", "API"])
+            page = read_history(get, "fixture", "example", guard, Event())
+            self.assertTrue(page.more)
+            self.assertEqual(page.through, cursor + 3)
+            self.assertEqual([(r.id, r.speaker, r.source) for r in page.messages],
+                             [("0", "Marc", "?"), ("1", "Marc", "VK"), ("2", "Hannah", "API")])
             self.assertEqual(get.call_args.kwargs["params"],
                              {"ai_id": "example", "limit": 100, "start_after_timestamp": cursor})
             with self.assertRaisesRegex(VoiceError, "cooldown"):
-                read_history(get, "fixture", "example", guard, Event())
+                read_history(get, "fixture", "example", guard, Event(), after=page.through)
             guard.unlink()
             response.status_code = 429
             response.headers = {"Retry-After": "600"}
             with self.assertRaisesRegex(VoiceError, "429"):
-                read_history(get, "fixture", "example", guard, Event())
+                read_history(get, "fixture", "example", guard, Event(), after=page.through)
+            self.assertEqual(get.call_args.kwargs["params"]["start_after_timestamp"], page.through)
             self.assertEqual(float(guard.read_text()), now + 600)
             self.assertEqual(get.call_count, 2)
 

@@ -64,12 +64,29 @@ class FluidVulkanTests(unittest.TestCase):
         response = model.client.post.return_value.__enter__.return_value
         response.status_code = 200
         response.json.return_value = {"text": " "}
-        self.assertEqual(model._decode(np.zeros(1600, dtype=np.int16)), "")
+        self.assertEqual(model._decode(np.zeros(1600, dtype=np.int16)), ("", ()))
         kwargs = model.client.post.call_args.kwargs
         self.assertFalse(kwargs["allow_redirects"])
         with wave.open(BytesIO(kwargs["files"]["file"][1]), "rb") as audio:
             self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()),
                              (1, 2, 16000, 1600))
+
+    def test_timed_decode_requests_word_ends_and_preserves_text_with_invalid_times(self):
+        model = FluidVulkan(Path("."), 4, Mock())
+        model.client = MagicMock()
+        model.url = "http://127.0.0.1:1"
+        response = model.client.post.return_value.__enter__.return_value
+        response.status_code = 200
+        pcm = np.zeros(16_000, dtype=np.int16)
+        for words, expected in (([{"end": 0.32}, {"end": 0.8}], (0.32, 0.8)),
+                                ([{"end": 0.8}, {"end": 0.32}], ()),
+                                ([{"end": 0.32}, {"end": float("nan")}], ()),
+                                (None, ())):
+            with self.subTest(words=words):
+                response.json.return_value = {"text": " Fixture phrase ", "words": words}
+                self.assertEqual(model._decode(pcm, word_times=True), ("Fixture phrase", expected))
+        self.assertEqual(model.client.post.call_args.kwargs["data"],
+                         {"response_format": "verbose_json", "timestamp_granularities[]": "word"})
 
     @unittest.skipUnless(os.environ.get("VOICE_HARNESS_MODEL_FIXTURE"), "requires -LocalModels")
     def test_installed_vulkan_worker_warms_decodes_and_exits(self):

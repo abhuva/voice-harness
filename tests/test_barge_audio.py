@@ -335,6 +335,27 @@ class BargeAudioTests(unittest.TestCase):
                 self.assertGreaterEqual(device.read.call_count, endpoint * 10)
                 self.assertLessEqual(device.read.call_count, (endpoint + 2) * 10)
 
+    def test_word_timestamps_keep_the_finish_window_independent_of_loud_tail_noise(self):
+        class TimestampedRecognizer:
+            def transcribe_timed(self, samples):
+                return ("Starting our call", word_ends) if samples.max() == 4000 else ("", ())
+
+        endings = []
+        for noise, gap_at, word_ends in ((0, None, (0.18, 0.31, 0.44)),
+                                         (300, None, (0.18, 0.31, 0.44)),
+                                         (300, 5, (0.28, 0.41, 0.54)),
+                                         (300, 48, (0.18, 0.31, 0.44))):
+            mic, device = self.finish_input([4000] * 5 + [noise] * 70, gap_at=gap_at)
+            with patch("voice_harness.dictation.ThreadPoolExecutor", ImmediateDecoder):
+                result = capture_turn(mic, lambda *_: nullcontext(TimestampedRecognizer()),
+                                      CallInput(chunk=0.3, paragraph=10.0), Event(), Mock(), Mock(),
+                                      capture_started=Mock(), speech_started=Mock(),
+                                      reply_pending=lambda: False, hands_free=True)
+            self.assertEqual(result, "Starting our call")
+            endings.append(device.read.call_count)
+        self.assertEqual(endings, [endings[0]] * 4)
+        self.assertTrue(418 <= endings[0] <= 430, endings)
+
     def test_speech_buffered_after_the_deadline_can_extend_the_desktop_turn(self):
         deadline_result = Future()
         deadline_decode = None
@@ -403,14 +424,16 @@ class BargeAudioTests(unittest.TestCase):
         self.assertGreaterEqual(device.read.call_count, 700)
         self.assertLess(device.read.call_count, len(levels) * 10)
 
-    def finish_input(self, levels, before_read=lambda _: None):
+    def finish_input(self, levels, before_read=lambda _: None, *, gap_at=None):
         frames = iter(enumerate(level for level in levels for _ in range(10)))
         device, processor = Mock(), Mock()
 
         def read(_):
             for index, level in frames:
                 before_read(index)
-                return np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), index / 100, 0
+                missing = 10 if index == gap_at else 0
+                elapsed = (index + (10 if gap_at is not None and index >= gap_at else 0)) / 100
+                return np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), elapsed, missing
             return None
 
         device.read.side_effect = read

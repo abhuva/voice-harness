@@ -75,6 +75,8 @@ class OperatorService:
                 app.configure_session(**argument)
             case "session_send":
                 app.send_session_text(argument["id"], argument["text"])
+            case "session_refresh_history":
+                app.refresh_session_history(argument)
             case "session_play":
                 if not app.play_session_reply(argument):
                     raise VoiceError(app.operation_status.get("stage") or "Could not play the saved reply.")

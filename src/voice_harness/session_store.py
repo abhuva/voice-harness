@@ -51,7 +51,25 @@ class SessionStore:
                            " request_id TEXT NOT NULL, turn_id TEXT NOT NULL UNIQUE REFERENCES turn(id),"
                            " PRIMARY KEY(login, session_id, request_id))")
                 db.execute("PRAGMA user_version = 2")
-            elif version != 2:
+                version = 2
+            if version == 2:
+                db.execute("ALTER TABLE turn ADD COLUMN transcript_time INTEGER NOT NULL DEFAULT 0")
+                # The prior schema recorded only the last session update, so
+                # place the legacy turns together and retain their sequence order.
+                db.execute("UPDATE turn SET transcript_time = (SELECT CAST(updated * 1000 AS INTEGER) FROM session"
+                           " WHERE session.id = turn.session_id)")
+                db.execute("CREATE INDEX session_transcript_time ON turn(session_id, transcript_time, seq)")
+                db.execute("CREATE TABLE kindroid_history (seq INTEGER PRIMARY KEY,"
+                           " session_id TEXT NOT NULL REFERENCES session, destination TEXT NOT NULL,"
+                           " provider_id TEXT NOT NULL, timestamp INTEGER NOT NULL, speaker TEXT NOT NULL,"
+                           " source TEXT NOT NULL, body TEXT NOT NULL, local_id TEXT,"
+                           " UNIQUE(session_id, destination, provider_id), UNIQUE(session_id, local_id))")
+                db.execute("CREATE INDEX kindroid_transcript_time ON kindroid_history(session_id, timestamp, seq)"
+                           " WHERE local_id IS NULL")
+                db.execute("CREATE TABLE kindroid_history_cursor (session_id TEXT NOT NULL REFERENCES session,"
+                           " destination TEXT NOT NULL, timestamp INTEGER NOT NULL, PRIMARY KEY(session_id, destination))")
+                db.execute("PRAGMA user_version = 3")
+            elif version != 3:
                 raise VoiceError("The session database requires a different version of Voice Harness.")
             db.execute("UPDATE turn SET status = 'interrupted' WHERE status = 'pending'")
             db.executemany("UPDATE turn SET status = 'uncertain' WHERE id = ? AND status IN ('interrupted', 'uncertain')"
@@ -226,9 +244,11 @@ class SessionStore:
 
     def begin(self, session, ident, text, mode, *, submission=None):
         with self.connect() as db:
-            db.execute("INSERT INTO turn (id, session_id, input_mode, text, config, status) VALUES (?, ?, ?, ?, ?, 'pending')",
-                       (ident, session.id, mode, text, encode(session.config.encode())))
-            db.execute("UPDATE session SET updated = ? WHERE id = ?", (time(), session.id))
+            now = time()
+            db.execute("INSERT INTO turn (id, session_id, input_mode, text, config, status, transcript_time)"
+                       " VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+                       (ident, session.id, mode, text, encode(session.config.encode()), int(now * 1000)))
+            db.execute("UPDATE session SET updated = ? WHERE id = ?", (now, session.id))
             if submission is not None:
                 login, request_id = submission
                 db.execute("INSERT INTO phone_submission VALUES (?, ?, ?, ?)", (login, session.id, request_id, ident))
@@ -280,6 +300,52 @@ class SessionStore:
                               " ORDER BY seq DESC LIMIT 8", (ident,)).fetchall()
         return tuple((row["text"], row["reply"]) for row in reversed(rows))
 
+    def kindroid_history_cursor(self, ident, destination):
+        with self.connect() as db:
+            row = db.execute("SELECT timestamp FROM kindroid_history_cursor WHERE session_id = ? AND destination = ?",
+                             (ident, destination)).fetchone()
+        return row[0] if row is not None else None
+
+    def save_kindroid_history(self, session, destination, page):
+        added = 0
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            candidates = {}
+            for turn in db.execute(
+                "SELECT id, text, reply_id, reply, transcript_time FROM turn WHERE session_id = ?"
+                " AND delivery_confirmed = 1 AND (destination_ref = ? OR"
+                " (destination_ref IS NULL AND config = ?)) ORDER BY seq DESC LIMIT 100",
+                (session.id, destination, encode(session.config.encode())),
+            ):
+                candidates.setdefault(("Marc", turn["text"].strip()), []).append((turn["id"], turn["transcript_time"]))
+                if turn["reply_id"] and turn["reply"]:
+                    candidates.setdefault(("Hannah", turn["reply"].strip()), []).append(
+                        (turn["reply_id"], turn["transcript_time"]))
+            matched = {row[0] for row in db.execute(
+                "SELECT local_id FROM kindroid_history WHERE session_id = ? AND local_id IS NOT NULL", (session.id,))}
+            for message in page.messages:
+                local_id = None
+                if message.source in ("API", "?"):
+                    matches = candidates.get((message.speaker, message.body.strip()), ())
+                    nearby = ((abs(timestamp - message.timestamp), ident) for ident, timestamp in matches
+                              if ident not in matched and abs(timestamp - message.timestamp) <= 300_000)
+                    _, local_id = min(nearby, key=lambda match: match[0], default=(None, None))
+                inserted = db.execute(
+                    "INSERT INTO kindroid_history"
+                    " (session_id, destination, provider_id, timestamp, speaker, source, body, local_id)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, destination, provider_id) DO NOTHING",
+                    (session.id, destination, message.id, message.timestamp, message.speaker, message.source,
+                     message.body, local_id)).rowcount
+                if inserted:
+                    if local_id is None:
+                        added += 1
+                    else:
+                        matched.add(local_id)
+            db.execute("INSERT INTO kindroid_history_cursor VALUES (?, ?, ?)"
+                       " ON CONFLICT(session_id, destination) DO UPDATE"
+                       " SET timestamp = MAX(timestamp, excluded.timestamp)", (session.id, destination, page.through))
+        return added
+
     def transcript(self, ident, *, limit=100, before=None):
         with self.connect() as db:
             return self._transcript(db, ident, limit, before)
@@ -293,14 +359,42 @@ class SessionStore:
 
     @staticmethod
     def _transcript(db, ident, limit, before):
+        boundary = None
+        if before is not None:
+            if before > 0:
+                boundary = db.execute("SELECT transcript_time FROM turn WHERE session_id = ? AND seq = ?",
+                                      (ident, before)).fetchone()
+            else:
+                boundary = db.execute("SELECT timestamp FROM kindroid_history WHERE session_id = ? AND seq = ?",
+                                      (ident, -before)).fetchone()
+            if boundary is None:
+                return (), None
+        # Local and imported rows have independent sequences. The cursor's sign
+        # identifies the source while preserving the original positive turn cursors.
+        cutoff = (before, boundary[0] if boundary else 0, abs(before or 0), before)
         rows = db.execute(
-            "SELECT current.*, (SELECT previous.config FROM turn AS previous"
+            "WITH local_page AS (SELECT current.seq AS cursor, current.seq AS position,"
+            " current.transcript_time, current.id, current.text,"
+            " current.config, current.status, current.input_mode, current.reply_id, current.speaker, current.reply,"
+            " current.delivery_confirmed, NULL AS source, (SELECT previous.config FROM turn AS previous"
             " WHERE previous.session_id = current.session_id AND previous.seq < current.seq"
             " ORDER BY previous.seq DESC LIMIT 1) AS previous_config FROM turn AS current"
-            " WHERE session_id = ? AND (? IS NULL OR seq < ?) ORDER BY seq DESC LIMIT ?",
-            (ident, before, before, limit + 1)).fetchall()
+            " WHERE session_id = ? AND (? IS NULL OR (transcript_time, seq, seq) < (?, ?, ?))"
+            " ORDER BY transcript_time DESC, seq DESC LIMIT ?),"
+            " imported_page AS (SELECT -seq, seq, timestamp, 'kindroid-history-' || seq, body,"
+            " NULL, NULL, NULL, NULL, speaker, NULL, 0, source, NULL FROM kindroid_history"
+            " WHERE session_id = ? AND local_id IS NULL AND (? IS NULL OR (timestamp, seq, -seq) < (?, ?, ?))"
+            " ORDER BY timestamp DESC, seq DESC LIMIT ?)"
+            " SELECT * FROM local_page UNION ALL SELECT * FROM imported_page"
+            " ORDER BY transcript_time DESC, position DESC, cursor DESC LIMIT ?",
+            (ident, *cutoff, limit + 1, ident, *cutoff, limit + 1, limit + 1)).fetchall()
         turns = []
         for row in reversed(rows[:limit]):
+            if row["source"] is not None:
+                origin = {"API": "Kindroid API", "TK": "Kindroid text", "VK": "Kindroid voice"}.get(
+                    row["source"], "Kindroid")
+                turns.append(Message(row["id"], row["speaker"], row["text"], origin=origin))
+                continue
             mode = "Voice" if row["input_mode"] == "voice" else "Typed"
             status = {"complete": "", "pending": "Sending", "uncertain": "Delivery unconfirmed", "checked": "Delivery checked",
                       "not_sent": "Not sent", "interrupted": "Interrupted", "failed": "Reply incomplete"}.get(row["status"], "")
@@ -313,7 +407,7 @@ class SessionStore:
             turns.append(Message(row["id"], "Marc", row["text"], " · ".join(filter(None, (mode, label, status)))))
             if row["reply_id"]:
                 turns.append(Message(row["reply_id"], row["speaker"], row["reply"]))
-        return tuple(turns), rows[limit - 1]["seq"] if len(rows) > limit else None
+        return tuple(turns), rows[limit - 1]["cursor"] if len(rows) > limit else None
 
     @staticmethod
     def _latest_reply(db, ident):

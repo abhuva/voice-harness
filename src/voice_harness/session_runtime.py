@@ -43,22 +43,25 @@ class SessionConversation:
     def settle(self, ident, status, reply=None):
         self.store.settle(ident, status, reply)
 
+    def kindroid_client(self):
+        references = self.session.config.model.settings
+        if references == DEFAULT_KINDROID.settings:
+            key, ai_id = self.settings.credentials()
+        else:
+            key, ai_id = (self.settings.reply_key(references[field]) for field in ("key", "ai_id"))
+        identity = sha256(ai_id.encode("utf-8")).hexdigest()
+        self.store.bind_provider(self.session.id, references["ai_id"], identity)
+        return KindroidClient(key, ai_id, cooldown=self.cooldown), "kindroid:" + identity
+
     def provider(self, context):
         config = self.session.config
         model = config.model
         if model.provider == "local":
             return LocalSessionProvider(self, context)
         if model.provider == "kindroid":
-            references = model.settings
-            if references == DEFAULT_KINDROID.settings:
-                key, ai_id = self.settings.credentials()
-            else:
-                key, ai_id = (self.settings.reply_key(references[field]) for field in ("key", "ai_id"))
-            identity = sha256(ai_id.encode("utf-8")).hexdigest()
-            self.store.bind_provider(self.session.id, references["ai_id"], identity)
-            client = KindroidClient(key, ai_id, cooldown=self.cooldown)
+            client, destination = self.kindroid_client()
             return SimpleNamespace(label=model.name, speaker="Hannah", send=client.send,
-                                   destination_ref="kindroid:" + identity)
+                                   destination_ref=destination)
         profile = model.api(config.prompt)
         client = ChatClient(profile, self.settings.reply_key(profile.credential))
 

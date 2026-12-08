@@ -25,7 +25,7 @@ class PauseChunks:
         self.chunk_start = 0
         self.last_active = 0
 
-    def accept(self, block, active, missing_frames=0):
+    def accept(self, block, active, repaired=()):
         if active:
             if self.quiet >= self.paragraph_blocks:
                 self.flush()
@@ -39,19 +39,19 @@ class PauseChunks:
             self.quiet += 1
         start = self.position
         # Repaired silence can help decoding but contributes no received audio time.
-        self.position += len(block) // FRAME_SAMPLES - missing_frames
+        self.position += len(block) // FRAME_SAMPLES - len(repaired)
         if active:
             if self.onset is None:
                 self.onset = start
             self.last_active = self.position
         if not self.frames:
             if not active and (self.decode_interval is None or self.onset is None):
-                self.preroll.append(block)
+                self.preroll.append((block, repaired))
                 return
             self.chunk_start = start
             self.frames.extend(self.preroll)
             self.preroll = deque(maxlen=3)
-        self.frames.append(block)
+        self.frames.append((block, repaired))
         pause = self.quiet >= self.pause_blocks
         if self.decode_interval is not None:
             # Keep sending audio during a long pause, without decoding every quiet block.
@@ -73,6 +73,14 @@ class PauseChunks:
             trim = max(0, self.quiet - 2) if self.decode_interval is None else 0
             end = len(self.frames) - trim
             speech_at = self.last_active if self.last_active > self.chunk_start else self.position
-            self.submit(np.concatenate(self.frames[:end]), self.paragraph, self.phrase, self.position, speech_at)
+            blocks = self.frames[:end]
+            repair_offsets = []
+            offset = 0
+            for block, repaired in self.frames:
+                repair_offsets.extend(offset + frame for frame in repaired)
+                offset += len(block) // FRAME_SAMPLES
+            audio_start = self.position - offset + len(repair_offsets)
+            self.submit(np.concatenate([block for block, _ in blocks]), self.paragraph, self.phrase,
+                        audio_start, tuple(repair_offsets), self.position, speech_at)
             self.preroll.extend(self.frames[end:])
             self.frames.clear()

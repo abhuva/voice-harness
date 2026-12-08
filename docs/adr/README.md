@@ -72,3 +72,5 @@ reviewed: 2026-12-02
 | [ADR-063 Index Markdown frontmatter for Bases](063-headless-markdown-bases.md) | Accepted |
 | [ADR-064 Admit idle background work using live available RAM](064-live-memory-admission.md) | Accepted |
 | [ADR-065 Observe owned local processes from Monitor](065-local-process-observation.md) | Accepted |
+| [ADR-066 Save explicitly refreshed Kindroid history](066-kindroid-history-refresh.md) | Accepted |
+| [ADR-067 Use word times for hands-free finish when available](067-use-word-times-for-hands-free-finish.md) | Accepted |

@@ -6,7 +6,7 @@ from .display_text import bounded_text, json_text_size
 
 
 def session_page(app, ident=None, before=None):
-    if before is not None and (type(before) is not int or not 1 <= before < 2**63):
+    if before is not None and (type(before) is not int or not 0 < abs(before) < 2**63):
         raise ValueError
     current = app.sessions.get(ident)
     limit = 50

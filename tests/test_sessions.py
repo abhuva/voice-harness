@@ -2,6 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -11,9 +12,11 @@ from voice_harness.completion import CompletionResult, GenerationSettings
 from voice_harness.contracts import DeliveryConfirmed, Message, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
 from voice_harness.harness import Harness
 from voice_harness.llm import ChatClient, LlmProfile
+from voice_harness.monitor_operator import OperatorService
 from voice_harness.node_protocol import Offer
 from voice_harness.phone_audio import PhoneAudio
 from voice_harness.presets import OutputSettings
+from voice_harness.provider import HistoryMessage, HistoryPage
 from voice_harness.session_profiles import ModelProfile
 from voice_harness.session_store import PromptProfile, SessionStore
 from voice_harness.settings import Settings
@@ -21,6 +24,36 @@ from voice_harness.state import State
 
 
 class SessionStoreTests(unittest.TestCase):
+    def test_upgraded_turns_keep_their_order_and_match_only_nearby_history(self):
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch)
+            store = SessionStore(path)
+            session = store.get()
+            destination = "kindroid:fixture"
+            for ident, text in (("earlier", "Earlier saved turn"), ("latest", "ok")):
+                store.begin(session, ident, text, "typed")
+                store.delivery_destination(ident, destination)
+                store.confirm_delivery(ident)
+                store.settle(ident, "complete", Message(ident + "-reply", "Hannah", "Reply to " + ident))
+            timestamp = int(store.get().updated_at * 1000)
+            with store.connect() as db:
+                # Recreate the previous schema while keeping the legacy rows.
+                db.execute("DROP INDEX session_transcript_time")
+                db.execute("ALTER TABLE turn DROP COLUMN transcript_time")
+                db.execute("DROP TABLE kindroid_history")
+                db.execute("DROP TABLE kindroid_history_cursor")
+                db.execute("PRAGMA user_version = 2")
+            upgraded = SessionStore(path)
+            history = HistoryPage((
+                HistoryMessage("unrelated-ok", timestamp - 600_000, "Marc", "API", "ok"),
+                HistoryMessage("saved-ok", timestamp + 10, "Marc", "API", "ok"),
+            ), timestamp + 10)
+            self.assertEqual(upgraded.save_kindroid_history(session, destination, history), 1)
+            messages, _ = upgraded.transcript(session.id)
+            self.assertEqual([message.body for message in messages],
+                             ["ok", "Earlier saved turn", "Reply to earlier", "ok", "Reply to latest"])
+            self.assertEqual([message.origin for message in messages if message.body == "ok"], ["Kindroid API", "API"])
+
     def test_import_snapshots_switching_and_pagination(self):
         legacy = LlmProfile(name="Existing profile", system_prompt="Original system")
         with TemporaryDirectory() as scratch:
@@ -125,6 +158,91 @@ class SessionWorkflowTests(unittest.TestCase):
         with reopened.sessions.connect() as db:
             self.assertEqual(db.execute("SELECT destination_ref FROM turn").fetchone()[0],
                              "kindroid:fixture-destination")
+
+    def test_kindroid_history_refresh_merges_pages_and_survives_restart(self):
+        app = self.app
+        session = app.sessions.get()
+        operator = OperatorService(app, None)
+        now = int(time() * 1000)
+        started, release = Event(), Event()
+        read = Mock()
+        with (patch.object(self.settings, "credentials", return_value=("fixture", "fixture")),
+              patch("voice_harness.session_runtime.KindroidClient", return_value=read)):
+            _, destination = app._session_conversation(session).kindroid_client()
+            app.sessions.begin(session, "local-turn", "Typed here", "typed")
+            app.sessions.delivery_destination("local-turn", destination)
+            app.sessions.confirm_delivery("local-turn")
+            app.sessions.settle("local-turn", "complete", Message("local-reply", "Hannah", "Replied here"))
+            app.sessions.begin(session, "uncertain-turn", "Uncertain draft", "typed")
+            app.sessions.settle("uncertain-turn", "uncertain")
+            app.harness.state.claim_delivery("uncertain-turn", destination="Fixture")
+            app.harness.state.mark_delivery_uncertain("uncertain-turn")
+            first = HistoryMessage("provider-1", now - 1000, "Codex", "TK", "[CODEX]: Fixture")
+            overlap = HistoryMessage("provider-2", now + 40, "Marc", "API", "Typed here")
+            answer = HistoryMessage("provider-3", now + 80, "Hannah", "API", "Replied here")
+            latest = HistoryMessage("provider-4", now + 10000, "Hannah", "VK", "<b>A voice reply</b>")
+
+            def blocked_read(*_args, **_kwargs):
+                started.set()
+                release.wait(3)
+                return HistoryPage((first, overlap, answer, latest), latest.timestamp, more=True)
+
+            read.history.side_effect = blocked_read
+            operator.dispatch("session_refresh_history", session.id)
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertEqual(app.operator_session()["operation"]["stage"], "Loading Kindroid history")
+                with self.assertRaisesRegex(VoiceError, "current operation"):
+                    operator.dispatch("session_refresh_history", session.id)
+            finally:
+                release.set()
+            self.assertTrue(self.finished.wait(3))
+            self.assertIn("2 new messages", app.operation_status["stage"])
+            self.assertIn("More available", app.operation_status["stage"])
+            self.finished.clear()
+            read.history.side_effect = None
+            read.history.return_value = HistoryPage((latest,), latest.timestamp)
+            operator.dispatch("session_refresh_history", session.id)
+            self.assertTrue(self.finished.wait(3))
+            self.assertEqual(read.history.call_args.kwargs["after"], latest.timestamp)
+            self.assertIn("0 new messages", app.operation_status["stage"])
+            read.send.assert_not_called()
+        self.assertTrue(app.harness.state.pending_delivery())
+        self.close_app(app)
+        resumed = self.open()
+        messages = resumed.operator_session()["page"]["messages"]
+        self.assertEqual([m["body"] for m in messages],
+                         [first.body, overlap.body, answer.body, "Uncertain draft", latest.body])
+        self.assertEqual((messages[0]["speaker"], messages[-1]["origin"]), ("Codex", "Kindroid voice"))
+        _, before = resumed.sessions.transcript(session.id, limit=1)
+        self.assertLess(before, 0)
+        earlier = resumed.transcript_page(session.id, before)["messages"]
+        self.assertEqual(earlier, messages[:-1])
+        self.assertEqual(resumed.sessions.history(session.id), ((overlap.body, answer.body),))
+
+    def test_kindroid_history_stop_discards_the_in_flight_page(self):
+        session = self.app.sessions.get()
+        started = Event()
+        message = HistoryMessage("late", int(time() * 1000), "Hannah", "TK", "Late result")
+
+        def finish_after_stop(_guard, stop, *, after):
+            started.set()
+            stop.wait(3)
+            return HistoryPage((message,), message.timestamp)
+
+        reader = SimpleNamespace(history=finish_after_stop)
+        with (patch.object(self.settings, "credentials", return_value=("fixture", "fixture")),
+              patch("voice_harness.session_runtime.KindroidClient", return_value=reader)):
+            self.app.refresh_session_history(session.id)
+            try:
+                self.assertTrue(started.wait(3))
+            finally:
+                self.app.stop()
+            self.assertTrue(self.finished.wait(3))
+            _, destination = self.app._session_conversation(session).kindroid_client()
+            self.assertIsNone(self.app.sessions.kindroid_history_cursor(session.id, destination))
+        self.assertIn("stopped", self.app.operation_status["stage"])
+        self.assertEqual(self.app.operator_session()["page"]["messages"], [])
 
     def test_phone_submission_retry_and_receipt_survive_restart(self):
         session = self.app.sessions.get()

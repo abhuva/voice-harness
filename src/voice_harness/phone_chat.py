@@ -52,7 +52,7 @@ class PhoneChat:
     async def view(self, request):
         login, ident = self.scope(request)
         before = request.query.get("before")
-        if before is not None and (not re.fullmatch("[1-9][0-9]{0,18}", before) or int(before) > 2**63 - 1):
+        if before is not None and (not re.fullmatch("-?[1-9][0-9]{0,18}", before) or abs(int(before)) >= 2**63):
             raise web.HTTPBadRequest()
         try:
             state = self.application.phone_session_view(ident, int(before) if before else None)
