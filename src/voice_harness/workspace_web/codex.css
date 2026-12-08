@@ -1,5 +1,7 @@
 .codex-panel { height: 100%; container-type: size; }
 .codex-setup { display: grid; gap: .55rem; align-content: start; max-width: 32rem; margin-inline: auto; }
+.codex-local-folder { display: flex; flex-wrap: wrap; align-items: end; gap: .35rem; }
+.codex-local-folder .field { flex: 1 1 12rem; min-width: 0; }
 .codex-chat { display: flex; flex-direction: column; gap: .55rem; height: 100%; }
 .codex-chat > :not(.codex-transcript, .codex-approvals) { flex-shrink: 0; }
 .codex-setup[hidden], .codex-chat[hidden], .codex-panel .field[hidden] { display: none; }

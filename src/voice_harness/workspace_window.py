@@ -26,7 +26,7 @@ class WorkspacePage(QWebEnginePage):
     fullscreen_requested = pyqtSignal()
 
     def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None,
-                 codex_directory=None, codex_session_directory=None, allow_web_frame=None):
+                 codex_directory=None, codex_session_directory=None, allow_web_frame=None, *, codex_picker_root=None):
         super().__init__(profile, parent)
         self.origin = origin
         self.choose_recordings = choose_recordings
@@ -34,6 +34,7 @@ class WorkspacePage(QWebEnginePage):
         self.explorer = explorer
         self.codex_directory = codex_directory
         self.codex_session_directory = codex_session_directory
+        self.codex_picker_root = codex_picker_root
         self.allow_web_frame = allow_web_frame
         self._codex_folders = {}
         self._codex_folder_result = CodexFolderResult()
@@ -106,6 +107,11 @@ class WorkspacePage(QWebEnginePage):
                 self.explorer_action(url)
         elif url.path() in ("/native/codex/open-folder", "/native/codex/open-session-folder"):
             self.open_codex_folder(url)
+        elif url.path() == "/native/codex/choose-folder":
+            ident = QUrlQuery(url).queryItemValue("request")
+            path = QFileDialog.getExistingDirectory(self.parent(), "Choose a Codex project folder",
+                                                    str(self.codex_picker_root or ""))
+            self.publish_selection("codex-project-folder", {"request": ident, "path": path})
         elif url.path() in ("/native/tasks/choose-repository", "/native/tasks/choose-office-config"):
             self.choose_task_path(url)
         elif url.path().startswith("/native/picker/"):
@@ -187,14 +193,15 @@ class WorkspacePage(QWebEnginePage):
 
 class WorkspaceWindow(QMainWindow):
     def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None,
-                 codex_directory=None, codex_session_directory=None, allow_web_frame=None):
+                 codex_directory=None, codex_session_directory=None, allow_web_frame=None, codex_picker_root=None):
         super().__init__()
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1240, 800)
         self.profile = QWebEngineProfile(app)
         self.web_view = QWebEngineView(self)
         self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
-                                            explorer, codex_directory, codex_session_directory, allow_web_frame))
+                                            explorer, codex_directory, codex_session_directory, allow_web_frame,
+                                            codex_picker_root=codex_picker_root))
         self.web_view.page().fullscreen_requested.connect(self.toggle_fullscreen)
         fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
         fullscreen_shortcut.setAutoRepeat(False)
