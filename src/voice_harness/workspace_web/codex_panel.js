@@ -191,8 +191,16 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
       const host = field(setup, "Machine", "select");
       const reload = button(setup, "Refresh hosts and models", () => loadHosts());
       button(setup, "Session Manager", openManager);
-      const localRoot = field(setup, "Root folder on this machine", "text", { spellcheck: false });
-      localRoot.parentElement.hidden = true;
+      const localFolder = element("div", "codex-local-folder");
+      localFolder.hidden = true;
+      setup.append(localFolder);
+      const localRoot = field(localFolder, "Root folder on this machine", "text", { readOnly: true });
+      const browseFolder = button(localFolder, "Browse folders…", () => {
+        folderRequest = requestId();
+        setupControls();
+        window.open(`/native/codex/choose-folder?request=${folderRequest}`, "_blank");
+      });
+      browseFolder.setAttribute("aria-haspopup", "dialog");
       const remoteRoot = field(setup, "Project folder on selected machine", "select");
       remoteRoot.parentElement.hidden = true;
       const sessionName = field(setup, "Session name (optional)", "text", { maxLength: 80 });
@@ -295,7 +303,7 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
       actions.append(usage);
       const feedback = status(chat);
 
-      let machines = new Map(), catalog, generation = 0, creating = false, createKey;
+      let machines = new Map(), catalog, generation = 0, creating = false, createKey, folderRequest;
       let route, online = false, current, busy = false, draft, sessionWorktree;
       let selection, previousSettings, usageTimer, attachedCatalog;
       let deleted = false;
@@ -322,6 +330,13 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
           setDisabled(openFolder, folderUnavailable);
           setText(folderStatus, event.detail.error);
         }
+      }, { signal });
+
+      window.addEventListener("codex-project-folder", ({ detail }) => {
+        if (detail.request !== folderRequest) return;
+        folderRequest = undefined;
+        if (detail.path) localRoot.value = detail.path;
+        setupControls();
       }, { signal });
 
       let renderedHistory;
@@ -400,7 +415,8 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
         reload.disabled = creating;
         const ready = Boolean(catalog?.signedIn && catalog.models.length && !creating);
         for (const control of [localRoot, remoteRoot, sessionName, model, effort, access]) control.disabled = !ready;
-        begin.disabled = !ready || (host.value !== "local" && !catalog.roots.length);
+        browseFolder.disabled = !ready || Boolean(folderRequest);
+        begin.disabled = !ready || Boolean(folderRequest) || (host.value !== "local" && !catalog.roots.length);
         isolate.hidden = !catalog?.isolatedWorktrees;
         isolate.disabled = begin.disabled;
       }
@@ -428,7 +444,7 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
         catalog = null;
         setupControls();
         const local = host.value === "local";
-        localRoot.parentElement.hidden = !local;
+        localFolder.hidden = !local;
         remoteRoot.parentElement.hidden = local;
         setupStatus.textContent = local ? "Checking and starting local Codex if needed…"
           : "Checking Codex on the selected machine…";
@@ -446,7 +462,7 @@ export function codexPanel(request, stream, openCodexLink, openManager) {
           const models = await request(`${base}/catalog`);
           if (signal.aborted || ticket !== generation) return;
           catalog = models;
-          if (!localRoot.value) localRoot.value = catalog.defaultRoot;
+          if (local && !localRoot.value) localRoot.value = catalog.defaultRoot;
           choiceList(remoteRoot, catalog.roots.map(name => [name, name]), catalog.roots[0] ?? "");
           const selected = catalog.models.find(item => item.default) ?? catalog.models[0];
           choiceList(model, catalog.models.map(item => [item.id, item.name]), selected?.id ?? "");

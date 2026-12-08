@@ -1296,7 +1296,8 @@ class CodexTests(unittest.TestCase):
 
         window = WorkspaceWindow(self.monitor.origin, self.monitor.token, self.app,
                                  codex_directory=delayed_worktree,
-                                 codex_session_directory=self.monitor.codex.local_session_root)
+                                 codex_session_directory=self.monitor.codex.local_session_root,
+                                 codex_picker_root=self.root)
         self.addCleanup(sip.delete, window)
         window.show()
         window.load_workspace()
@@ -1332,11 +1333,27 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(javascript(f"{setup_options}.map(field => field.value)"), ["fixture-flex", "high", "full"])
         badge = "document.querySelector('[data-type=codex] [data-trellis-part=tab-badge]')"
         self.assertTrue(javascript(f"{badge}.hidden"))
+        root_field = "document.querySelector('.codex-local-folder input')"
+        browse = "document.querySelector('.codex-local-folder button')"
+        self.assertTrue(javascript(f"{root_field}.readOnly"))
+        self.assertEqual(javascript(f"{root_field}.value"), str(self.root))
+        javascript("window.fixtureFolderSelections = 0; window.addEventListener('codex-project-folder', "
+                   "() => window.fixtureFolderSelections++);")
+        with patch("PyQt6.QtWidgets.QFileDialog.getExistingDirectory", side_effect=[str(self.project), ""]) as picker:
+            browser = window.web_view.focusProxy()
+            browser.setFocus()
+            for count in (1, 2):
+                javascript(f"{browse}.focus()")
+                QTest.keyClick(browser, Qt.Key.Key_Space)
+                wait_for(f"window.fixtureFolderSelections === {count} && !{browse}.disabled")
+                self.assertEqual(javascript(f"{root_field}.value"), str(self.project))
+            self.assertEqual(picker.call_count, 2)
+            for call in picker.call_args_list:
+                self.assertEqual(call.args, (window.web_view, "Choose a Codex project folder", str(self.root)))
         isolate = """[...document.querySelectorAll('.codex-setup button:not([hidden])')]
             .find(button => button.textContent === 'Create task in an isolated worktree')"""
         wait_for(f"({isolate})?.disabled === false")
-        javascript(f"document.querySelector('.codex-setup input[type=text]').value = {json.dumps(str(self.project))};"
-                   f"({isolate}).click()")
+        javascript(f"({isolate}).click()")
         wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')", 15)
         host = "document.querySelector('.codex-host')"
         worktree = "document.querySelector('.codex-path')"

@@ -552,7 +552,7 @@ def main():
                                  choose_prompt=server.select_prompt_file, explorer=server.explorer,
                                  codex_directory=server.codex.local_worktree_root,
                                  codex_session_directory=server.codex.local_session_root,
-                                 allow_web_frame=server.websites.allows_frame)
+                                 allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:

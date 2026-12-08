@@ -16,6 +16,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--disable-gpu"
 
 from PyQt6 import sip
+from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -35,7 +36,7 @@ def main():
             patch.object(server.codex.startup, "ensure", return_value={"state": "running"}):
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True)
         thread.start()
-        window = WorkspaceWindow(server.origin, server.token, app)
+        window = WorkspaceWindow(server.origin, server.token, app, codex_picker_root=server.root)
         page = window.web_view.page()
 
         def javascript(source):
@@ -57,9 +58,14 @@ def main():
             wait_for("!!document.querySelector('[data-navigation-group=codex] button')")
             javascript("document.querySelector('[data-navigation-group=codex] button').click()")
             wait_for("!!document.querySelector('.codex-setup button.primary:enabled')")
-            javascript(
-                f"document.querySelector('.codex-setup input[type=text]').value = {json.dumps(address['worktree'])};"
-                "document.querySelector('.codex-setup button.primary').click()")
+            browser = window.web_view.focusProxy()
+            browser.setFocus()
+            with patch("PyQt6.QtWidgets.QFileDialog.getExistingDirectory", return_value=address["worktree"]):
+                javascript("document.querySelector('.codex-local-folder button').focus()")
+                QTest.keyClick(browser, Qt.Key.Key_Space)
+                wait_for("document.querySelector('.codex-local-folder input').value === "
+                         + json.dumps(address["worktree"]))
+            javascript("document.querySelector('.codex-setup button.primary').click()")
             wait_for("!!document.querySelector('.codex-chat:not([hidden]) button.primary:enabled')")
             javascript("document.querySelector('.codex-chat textarea').value = 'Enclave Monitor fixture';"
                        "document.querySelector('.codex-chat button.primary').click()")

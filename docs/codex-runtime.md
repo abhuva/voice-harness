@@ -142,9 +142,14 @@ retry coordination, concurrent sessions, routing scope, approvals, Stop,
 turn settings, allowance, image payloads, and recovery across service restarts.
 Run the native fixture in the Monitor WebEngine environment to check the composer,
 weekly allowance bar, transcript controls, machine and worktree details, and
-the directory passed to Windows Explorer. The native
-fixture also checks that idle panels retain their geometry and DOM while a
-neighboring Codex session runs and an idle stream reconnects.
+the directory passed to Windows Explorer. It also checks the folder picker
+handoff, its starting directory, and cancellation in the local session setup.
+The native fixture also checks that idle panels retain their geometry and DOM
+while a neighboring Codex session runs and an idle stream reconnects.
+For visible Windows acceptance, open **Browse folders…** in a new local panel,
+confirm that the picker starts at the Voice Harness repository root, and choose
+a disposable project. Open the picker again and cancel to check that the chosen
+path stays in the form.
 The isolated-task fixture sends two edits to the same committed file through
 separate sessions, stages and commits each edit, and checks their branches and
 the source checkout. For visible Windows acceptance, repeat this with a

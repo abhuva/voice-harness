@@ -491,6 +491,9 @@ for CLI sign-in and the service. Monitor displays sign-in status.
 
 1. In Monitor's sidebar, open **Codex → New Codex panel**. Choose the machine, a
    root folder on that machine, a Codex model, reasoning effort, and access.
+   On **This machine**, click **Browse folders…** to open the Windows folder
+   picker. It starts at the Voice Harness repository root each time. On
+   **Office PC**, choose a registered project from the list.
    Give the session an optional name to distinguish it from others using the
    same checkout. New sessions default to **High** reasoning when the model
    offers it and **Full access** when the machine allows it. Other models use
