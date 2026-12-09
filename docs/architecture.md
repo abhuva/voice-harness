@@ -42,7 +42,7 @@ audio. Desktop and phone calls share that slot and the turn sequence.
 | `provider.py`, `llm.py` | Translate provider requests into explicit delivery, text, and terminal events. Kindroid uses provider-side persona history. Compatible APIs receive bounded context from the session. |
 | `reply.py`, `segments.py` | Coordinate typed reply events and bounded synthesis segments. |
 | `synthesis.py`, `engine.py` | Prepare Pocket TTS or Silencio-2, manage the resident child and return sample-rate-tagged PCM. The Pocket CPU path uses the native engine. CUDA Pocket and CPU or CUDA Silencio use the Python worker. |
-| `speaker.py`, `playback.py` | Connect synthesis and output with one segment rendering ahead. The playback adapter owns tuning, levels, drain, and device teardown for local audio. |
+| `speaker.py`, `playback.py` | Buffer rendered call audio ahead of the output. The playback adapter owns tuning, levels, drain, and device teardown. |
 | `phone_server.py`, `phone_audio.py`, `phone_rtc.py`, `receiver.py` | Authorize browser clients at the loopback gateway and adapt push-to-talk PCM or WebRTC to the call's audio contracts. A connected receiver can play replies separately from the microphone. |
 | `tailnet.py`, `nodes.py` | Read Tailscale presence without widgets. The Nodes view displays connected phones, playback endpoints, and approved worker capabilities. |
 | `monitor_voice.py`, `voice_jobs.py` | Validate voice settings and selections and submit import, clone, and preview operations through the foreground gate. Publish progress and saved preset IDs. |
@@ -77,13 +77,14 @@ through model preparation. A new hands-free turn that begins while listening sta
 provisional until STT finds three words in one phrase. The same decoded chunks
 carry the qualifying phrase and its continuation into the draft.
 [Desktop turn confirmation](adr/044-desktop-turn-confirmation.md)
-Hands-free dictation decides when to finish using the three latest recognized words
-and audio time covered by completed decoding. Capture keeps supplying bounded
-chunks while recognition runs, even through sustained noise or a pause.
-Local Fluid Speech Pro on Vulkan supplies word end times. For text-only
-recognizers, dictation estimates word positions from the captured chunk.
+Hands-free dictation measures the finish pause from the last credible speech
+in the active turn. Recognized words use supporting audio, and a short voiced
+sound can extend the pause by itself. Uncertain activity can add a bounded
+grace period. Capture supplies bounded chunks and keeps reading while
+recognition checks the finish point. Local Fluid Speech Pro on Vulkan supplies
+word end times. Text-only recognizers use the audio in the captured chunk.
 [Shared hands-free turns](adr/060-shared-hands-free-turns.md) ·
-[Timed recognition](adr/067-use-word-times-for-hands-free-finish.md)
+[Speech evidence for finish](adr/070-finish-after-last-speech.md)
 Capture buffers overlap audio until the speaking span
 has enough sustained speech to interrupt, or the reply ends with speech still active.
 Hands-free capture fills brief losses with silence within a rolling budget.
@@ -92,8 +93,10 @@ starts a fresh finish window on the same turn. The finish clock measures
 received frames. Any prior delivery retains its original claim and
 confirmation path.
 Live replies are limited to 512 KiB at the provider boundary and eight queued
-speech segments of at most 480 characters in the player. Backpressure slows reply
-consumption when playback falls behind. The playback worker owns render-ahead
+text segments of at most 480 characters. The speech worker renders independently
+of playback and aims to start with 0.8 seconds of playable audio. If playback
+catches up to synthesis, it aims to refill 0.5 seconds before resuming. Queued
+PCM and text both apply backpressure upstream. The playback worker owns render-ahead
 while the microphone stays open. The call advances after the previous exchange
 settles, including playback completion or interruption. After Stop, the harness holds admission until the active job actually settles.
 Playback interruption cancels local synthesis and queued PCM independently of

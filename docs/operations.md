@@ -816,14 +816,21 @@ the handset's recovery and replay behavior.
   and defaults to one second. A brief “yeah” or “mhm” alone stays out of the
   transcript. The mic keeps buffering during the check. Once a phrase qualifies,
   its opening words and the audio captured after it are available to dictation.
-- **SST → Pause to finish (s)** sets the shared hands-free speech window, four seconds by
-  default. The turn finishes when recognition has processed a window with fewer
-  than three words. Local **Fluid Speech Pro** on **Vulkan** uses the recognizer's
-  word times for this window. Text-only recognizers estimate word positions from
-  each audio chunk. The speech threshold still helps detect a new turn, split
-  chunks, and detect interruptions. Words can add up across chunks, including
-  audio recorded while recognition catches up. A short follow-up stays in the
-  transcript. Push-to-talk finishes on release.
+- **SST → Pause to finish (s)** sets how long the app waits after the last
+  evidence of speech in an active hands-free turn. It defaults to four seconds.
+  One recognized word with supporting audio, or a voiced sound such as a
+  hesitation, can restart the pause. The app compares the audio with its
+  recent level so steady background sound can be present during the pause.
+  Uncertain activity near the deadline adds at most half a second for that
+  pause. Local **Fluid Speech Pro** on **Vulkan** matches words to nearby audio
+  using their timestamps. Text-only recognizers use the audio in the chunk.
+  The mic keeps listening while recognition catches up and checks the end of
+  the turn. Push-to-talk finishes on release.
+- Live replies start with about 0.8 seconds of synthesized audio ready at
+  the current playback speed. Short replies can play as soon as synthesis
+  finishes. If playback catches up to synthesis, **Refilling reply audio**
+  indicates that the host is waiting for about half a second of audio before
+  resuming. A slow reply provider or synthesis worker can add time to either wait.
 - Speak for about three seconds by default to interrupt a pending or playing
   reply. The detector measures the elapsed span of sustained speech, allowing
   gaps between words and brief microphone dropouts. If the overlap ends
@@ -2133,10 +2140,11 @@ Audio fixtures also exercise two seconds of pre-roll, capture during a cold load
 short overlaps, and sustained speech with brief microphone loss during a reply.
 The desktop call fixture discards short idle phrases across chunk pauses and
 keeps the audio buffered while the recognizer confirms a longer phrase.
-Dictation fixtures exercise the editable speech window under steady noise,
-retain short follow-ups, count across chunks, and wait for a delayed decode.
-They also check that the same recognized word times give the same finish
-point with quiet and above-threshold background audio.
+Dictation fixtures exercise the editable pause, retain short follow-ups, and
+wait for a delayed decode. A generated hum without recognized text keeps
+an active Windows or WebRTC turn open over steady noise. Repeated words
+reported on steady noise exercise the bounded grace period. Timed fixtures
+also compare the end of the pause with quiet and above-threshold background audio.
 The same generated input through the Windows and WebRTC adapters verifies
 phrase confirmation across gaps, preservation of a confirmed draft, and
 completion based on received audio time.
@@ -2280,10 +2288,12 @@ Physical acceptance requires a normal Windows desktop with the intended micropho
 and output device. With explicit approval and a disposable Kin, choose a session
 with that Kin configured. While the call is listening, make incidental sounds or
 say “yeah” and wait through a finish pause. Check that the call stays open without
-a new transcript or send. Speak a phrase of at least three words, then add a
-short follow-up before the finish pause and check that both arrive in one message.
-Repeat with steady background noise after speaking and check that the call
-submits one message after the speech window. Try a different **Pause to finish**
+a new transcript or send. Speak a phrase of at least three words, pause
+mid-sentence, say “mhhh,” pause again, then continue. Time the pauses so
+each is shorter than the setting and the two together exceed it. Check that
+the whole sentence arrives as one message. Repeat with steady background
+noise, then stop speaking and check that the call submits once around the
+configured pause after your final speech. Try a different **Pause to finish**
 value on the next call and compare how long you can pause mid-thought.
 Repeat the start and finish checks in a hands-free handset call.
 Use two planned utterances
@@ -2312,6 +2322,9 @@ paging, typed job ownership, original-audio replay over receive-only WebRTC,
 peak-limited gain, and two-way WebRTC. Run
 `.\scripts\test.ps1 -Pattern test_phone.py` and
 `.\scripts\test.ps1 -Pattern test_sessions.py` with the phone runtime installed.
+Run `.\scripts\test.ps1 -Pattern test_speaker.py` for prefill at different
+playback speeds, delayed synthesis during playback, short replies, and
+interruption while the queue is full.
 Build and lint the Android client with the Gradle wrapper.
 
 For Android device acceptance, select a disposable local-model conversation.
@@ -2321,6 +2334,11 @@ reply, then return to Hannah and check the same call and transcript. End the
 call from its notification. Repeat on Wi-Fi and mobile data, and verify
 playback on the handset speaker and a headset. Try typed send, Stop, paging,
 and **Play last reply** after the call.
+For reply buffering, listen to a reply with a short opening sentence and a
+longer continuation. Interrupt a later reply during **Buffering reply audio**
+or **Refilling reply audio** and check that the old reply does not resume.
+Compare the same completed reply in **Play last reply** if you hear artifacts
+during the call.
 
 For live Kindroid phone acceptance, use an approved disposable conversation. Place one
 call in each mode from the phone on Wi-Fi and mobile data. Check phone capture,

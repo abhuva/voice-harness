@@ -133,7 +133,6 @@ def receive_reply(speaker, open_stream, stop, stage, update, *, interrupt=None,
                 enqueue(segments.finish())
             input_done.set()
             if playing is not None:
-                reply_stage("Finishing reply playback" + prompt)
                 playing.result()
             if reply:
                 status = "Stopped" if stop.is_set() else "Interrupted" if interrupt.is_set() else ""
