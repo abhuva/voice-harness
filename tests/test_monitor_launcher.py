@@ -81,7 +81,7 @@ throw 'Fixture stops before launching a graphical window.'
         (worktree / "var" / "monitor-runtime").mkdir(parents=True)
         self.launch_to_fixture_setup(worktree, worktree)
 
-    def test_setup_adds_pyyaml_without_reinstalling_the_working_qt_runtime(self):
+    def test_setup_adds_bases_dependencies_without_reinstalling_the_working_qt_runtime(self):
         setup = self.root / "scripts" / "setup-monitor.ps1"
         shutil.copyfile(SCRIPTS / setup.name, setup)
         (setup.parent / "monitor-runtime.ps1").write_text(
@@ -114,10 +114,44 @@ function Get-Command {
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual((self.fixture / "uv.txt").read_text().splitlines(), [
             "pip", "install", "--python", str(self.root / "var/monitor-runtime/Scripts/python.exe"),
-            "--only-binary", ":all:", "--reinstall-package", "PyYAML", "PyYAML>=6,<7",
+            "--only-binary", ":all:", "--reinstall-package", "PyYAML", "--reinstall-package", "regex",
+            "PyYAML>=6,<7", "regex>=2024.11.6", "Pillow>=11.3,<14",
         ])
 
-    def test_headless_yaml_install_targets_state_and_keeps_the_bundle_unchanged(self):
+    def test_runtime_probes_require_regex_when_yaml_and_monitor_core_import(self):
+        runtime = self.fixture / "isolated"
+        created = self.run_child([sys.executable, "-m", "venv", "--without-pip", str(runtime)])
+        self.assertEqual(created.returncode, 0, created.stderr)
+        packages = runtime / "Lib" / "site-packages"
+        for name, source in (
+            ("yaml.py", ""),
+            ("PyQt6/QtWebEngineWidgets.py", "QWebEngineView = object\n"),
+            ("PyQt6/QtMultimedia.py", "QMediaPlayer = object\n"),
+            ("supernotelib/converter.py", "ImageConverter = TextConverter = object\n"),
+        ):
+            target = packages / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(source, encoding="ascii")
+        probe = self.fixture / "probe.ps1"
+        probe.write_text(
+            """param([string]$Scripts, [string]$Runtime)
+. (Join-Path $Scripts 'monitor-runtime.ps1')
+. (Join-Path $Scripts 'bases-runtime.ps1')
+[string](Test-MonitorRuntime $Runtime -CoreOnly)
+[string](Test-MonitorRuntime $Runtime)
+[string](Test-BasesRuntime (Join-Path $Runtime 'Scripts/python.exe') $Runtime)
+""", encoding="ascii",
+        )
+        command = [ENGINE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe), str(SCRIPTS), str(runtime)]
+        missing = self.run_child(command)
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertEqual(missing.stdout.splitlines(), ["True", "False", "False"])
+        (packages / "regex.py").write_text("", encoding="ascii")
+        available = self.run_child(command)
+        self.assertEqual(available.returncode, 0, available.stderr)
+        self.assertEqual(available.stdout.splitlines(), ["True", "True", "True"])
+
+    def test_headless_bases_install_targets_state_and_keeps_the_bundle_unchanged(self):
         helper = SCRIPTS / "bases-runtime.ps1"
         log = self.fixture / "bases-uv.txt"
         uv = self.fixture / "uv.ps1"
@@ -149,5 +183,5 @@ Initialize-BasesRuntime -Root $Root -Python 'fixture-python.exe'
         self.assertEqual(completed.stdout.strip(), str(target))
         self.assertEqual(log.read_text().splitlines(), [
             "pip", "install", "--target", str(target), "--python", "fixture-python.exe",
-            "--only-binary", ":all:", "PyYAML>=6,<7",
+            "--only-binary", ":all:", "PyYAML>=6,<7", "regex>=2024.11.6",
         ])

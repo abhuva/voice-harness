@@ -201,7 +201,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
         previewText = doc.text;
         previewParts = splitFrontmatter(doc.text);
         setText(metadataText, previewParts.frontmatter);
-        renderMarkdown(body, previewParts.body, { tables: true, links: true });
+        renderMarkdown(body, previewParts.body, { tables: true, links: true, blocks: true });
       }
       if (showingPreview && doc.anchor) {
         const fragment = doc.anchor;
@@ -233,10 +233,12 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     }
 
     function jumpToHeading(fragment) {
-      const slug = headingSlug(fragment);
-      const heading = [...body.querySelectorAll("[data-heading]")].find(node => node.dataset.heading === slug);
+      const block = fragment.startsWith("^");
+      const slug = block ? fragment.slice(1) : headingSlug(fragment);
+      const heading = [...body.querySelectorAll(block ? "[data-block]" : "[data-heading]")]
+        .find(node => node.dataset[block ? "block" : "heading"] === slug);
       if (!heading) {
-        setText(linkFeedback, "The linked heading could not be found.");
+        setText(linkFeedback, block ? "The linked block could not be found." : "The linked heading could not be found.");
         return;
       }
       heading.scrollIntoView({ block: "start", container: "nearest" });
@@ -358,8 +360,13 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       const target = await request("/api/tasks", { action: "open-task", id }, false, signal);
       if (!signal.aborted) showDocument(target, origin);
     },
-    async openBaseNote(root, path, origin, signal) {
-      const target = await request("/api/bases", { action: "open-note", root, path }, false, signal);
+    async openBaseNote(root, path, origin, signal, fragment = "") {
+      if (!/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
+        const query = new URLSearchParams({ root, path }).toString().replaceAll("+", "%20");
+        window.open("/native/bases/open?" + query, "_blank");
+        return;
+      }
+      const target = await request("/api/bases", { action: "open-note", root, path, fragment }, false, signal);
       if (!signal.aborted) showDocument(target, origin);
     },
     embed(root, view, target) {

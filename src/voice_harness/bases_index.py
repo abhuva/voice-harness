@@ -11,21 +11,21 @@ from stat import S_ISDIR, S_ISREG
 from threading import Event, Lock, Thread
 from time import monotonic, time, time_ns
 
-from .bases_links import link_keys, path_key, yaml_links
+from .bases_links import REFERENCE_TYPES, link_keys, path_key, yaml_links
 from .bases_store import EXCLUDED_FOLDERS
 from .bases_tags import scan_markdown, tag_key
 from .bases_watch import DirectoryWatch
 from .bases_yaml import base_source, frontmatter_source, loader, mapping
 from .contracts import VoiceError
 from .harness import WorkerSpec
-from .local_files import MARKDOWN_TYPES, RASTER_TYPES, is_link_or_junction
+from .local_files import MARKDOWN_TYPES, is_link_or_junction
 from .work_types import ResourceProfile, WorkRequest
 
 
 CAPABILITY = "bases.index"
 RESOURCE = ResourceProfile(resident_bytes=16 * 1024**2, extra_bytes=8 * 1024**2, cpu_threads=1,
                            basis="Bases estimate for bounded YAML, streamed metadata, and batched filesystem reads")
-DOCUMENT_TYPES = MARKDOWN_TYPES | RASTER_TYPES.keys() | {".base"}
+DOCUMENT_TYPES = REFERENCE_TYPES
 BATCH_SIZE = 256
 RECONCILE_SECONDS = 1800
 RETRY_SECONDS = 30
@@ -75,11 +75,12 @@ def describe(root, path, old, *, force, interrupted):
     ext = path.suffix.lower()
     markdown = ext in MARKDOWN_TYPES
     same_metadata = old is not None and metadata == tuple(old[:4])
-    if not force and os.name != "nt" and same_metadata and (
-            not markdown or old["tags"] is not None and old["link_digest"] is not None):
+    if not force and os.name != "nt" and same_metadata and old["link_path"] and old["link_name"] and (
+            not markdown or old["tags"] is not None and old["link_digest"] is not None
+            and old["outgoing"] is not None):
         return None
     source, error = b"", None
-    tags, links = set(), set()
+    tags, links = set(), {}
     # Exact casing also discards the old path reported for a case-only Windows rename.
     if str(path.resolve(strict=True)) != str(path):
         raise FileNotFoundError
@@ -110,25 +111,27 @@ def describe(root, path, old, *, force, interrupted):
         properties = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     relative = path.relative_to(root)
     relative_path = relative.as_posix()
-    indexed_tags = link_path = link_name = link_digest = references = None
+    indexed_tags = link_digest = references = outgoing = None
     if markdown:
         frontmatter = json.loads(properties)
         frontmatter_tags = frontmatter.get("tags")
         if isinstance(frontmatter_tags, list):
             tags.update(key for value in frontmatter_tags if (key := tag_key(value)))
         indexed_tags = json.dumps(sorted(tags), ensure_ascii=False, separators=(",", ":"))
-        links.update(yaml_links(frontmatter))
-        references = link_keys(relative_path, links)
+        outgoing_links = dict.fromkeys(yaml_links(frontmatter))
+        outgoing_links.update(links)
+        outgoing = json.dumps(list(outgoing_links), ensure_ascii=False, separators=(",", ":"))
+        references = link_keys(relative_path, outgoing_links)
         link_digest = sha256(json.dumps(references, ensure_ascii=False).encode("utf-8")).hexdigest()
         if old is not None and old["link_digest"] == link_digest:
             references = None
-    if markdown or ext in RASTER_TYPES:
-        link_path, link_name = path_key(relative_path), path_key(path.name)
-    if same_source and same_metadata and old["tags"] == indexed_tags and old["link_digest"] == link_digest:
+    link_path, link_name = path_key(relative_path), path_key(path.name)
+    if (same_source and same_metadata and old["tags"] == indexed_tags and old["link_digest"] == link_digest
+            and old["link_path"] == link_path and old["link_name"] == link_name and old["outgoing"] == outgoing):
         return None
     folder = "/".join(relative.parts[:-1])
     values = (relative_path, folder, path.name, ext, *metadata, properties, error, digest, indexed_tags,
-              link_path, link_name, link_digest)
+              link_path, link_name, link_digest, outgoing)
     return values, references
 
 
@@ -198,7 +201,8 @@ class Scan:
                     self.unverified_dirs.add(path.path.relative_to(self.directory).as_posix())
                 elif path is not None:
                     relative = path.relative_to(self.directory).as_posix()
-                    old = db.execute("""SELECT size, mtime, ctime, stamp, properties, error, digest, tags, link_digest
+                    old = db.execute("""SELECT size, mtime, ctime, stamp, properties, error, digest, tags, link_digest,
+                                       link_path, link_name, outgoing
                                        FROM entries
                                        WHERE root=? AND path=?""", (self.root, relative)).fetchone()
                     self.examined += 1
@@ -228,13 +232,14 @@ class Scan:
                 return
             db.executemany("""INSERT INTO entries
                            (root,path,folder,name,ext,size,mtime,ctime,stamp,properties,error,digest,tags,
-                            link_path,link_name,link_digest,generation)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            link_path,link_name,link_digest,outgoing,generation)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                            ON CONFLICT(root,path) DO UPDATE SET folder=excluded.folder, name=excluded.name,
                            ext=excluded.ext, size=excluded.size, mtime=excluded.mtime, ctime=excluded.ctime,
                            stamp=excluded.stamp, properties=excluded.properties, error=excluded.error,
                            generation=excluded.generation, digest=excluded.digest, tags=excluded.tags,
-                           link_path=excluded.link_path, link_name=excluded.link_name, link_digest=excluded.link_digest""",
+                           link_path=excluded.link_path, link_name=excluded.link_name, link_digest=excluded.link_digest,
+                           outgoing=excluded.outgoing""",
                            ((self.root, *values, self.generation) for values, _ in changes))
             refreshed = [(values[0], links) for values, links in changes if links is not None]
             db.executemany("DELETE FROM note_links WHERE root=? AND source=?",

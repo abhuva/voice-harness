@@ -183,6 +183,25 @@ editor. **Refresh view** reloads the table against the current index.
 **Remove folder** clears the approval and derived entries from the local
 Bases index.
 
+In a table, open **Properties** and check or uncheck a property to show or
+hide its column. Drag a heading to reorder columns or drag the thin divider
+at its right edge to resize it. With a heading focused, **Alt+Left** and
+**Alt+Right** move it. With a divider focused, **Left** and **Right** resize
+it. Monitor saves visibility and order in the view's `order` and widths in
+`columnSize` in the `.base` file. Hidden columns can still drive filters,
+sorting, and grouping.
+
+Double-click a note property cell, or focus it and press **Enter**, to edit
+the source Markdown property. Use **Save** to commit, **Clear** to empty the
+property, or **Escape** to cancel. Monitor uses the note's YAML type and can
+infer the type of an empty cell from indexed values. Text, numbers, list
+items, and tags offer suggestions from other uses of the same property
+across the approved folder. Type to narrow the list, use **Up** or **Down**
+and **Enter** to choose, or enter a new value. The harness picks up the
+saved note for filters, groups, summaries, and suggestions when it next
+indexes the file. If the property changed on disk while you were editing,
+Monitor keeps your draft and lets you check the current value.
+
 Save a file such as `Projects.base` in the approved folder. File Explorer can
 open it in the text editor.
 
@@ -207,35 +226,52 @@ views:
 ```
 
 The index uses YAML frontmatter, inline tags, and filesystem metadata. A note
-without frontmatter has empty note properties. Dates from YAML and file times are
-available as ISO strings. The supported file fields are `name`, `path`,
-`folder`, `ext`, `size` in bytes, `mtime`, `ctime`, and `backlinks`. The table shows
-per-file frontmatter errors. Keep frontmatter and Base definitions within
-64 KiB, with unique text keys and ordinary YAML values.
+without frontmatter has empty note properties. File fields include `name`,
+`basename`, `path`, `folder`, `ext`, `size` in bytes, `mtime`, `ctime`, `tags`,
+`properties`, `links`, `embeds`, `backlinks`, and the typed `file.file` value.
+The table shows per-file frontmatter errors. Keep frontmatter and Base
+definitions within 64 KiB, with unique text keys and ordinary YAML values.
 
-Bases supports global and per-view filters, `and`, `or`, `not`,
-property references, scalar comparisons, basic arithmetic, `if()`,
-`file.inFolder()`, `file.hasTag()`, and `.contains()` on strings and lists.
-Formulas can refer to other formulas. Tables support ordered columns, display
-names, sort rules, and row limits.
+Bases supports global and per-view filters, `and`, `or`, `not`, comparisons,
+arithmetic, array literals, property indexing, and method chains. Formulas
+can refer to other formulas. Date and time values support calendar arithmetic
+such as `note.due + "1 week"` and formatting such as
+`file.mtime.format("YYYY-MM-DD")`. Results expose dates as ISO values.
+When the approved folder contains Obsidian property types in
+`.obsidian/types.json`, the formula engine uses them when distinguishing
+an assigned text property from a date. Refresh the view after changing that
+configuration. Regular expressions such as `/draft/i.matches(note.title)`
+have a time limit. List expressions accept `value` and `index` inside
+`map()` and `filter()`, and also `acc` inside `reduce()`.
+
+Monitor resolves `this.file` to the open Base file. The CLI's `--context` option
+supplies another file within the approved folder. Formula results can display
+icons, images, and formatted HTML using supported elements and HTTP or HTTPS
+links. The query engine reads linked data from the saved local index.
+Monitor loads external formula images in the browser when shown.
 Unsupported expressions and view features report an error.
-Table definitions can carry the saved `cardSize` setting from Obsidian.
 
 Use `groupBy` to group by a file, note, or formula property. Built-in column
 `summaries` such as `Sum`, `Average`, or `Filled` use the whole filtered,
 limited result. Group summaries cover the entire group, including rows on
 other pages. [Obsidian table settings](https://obsidian.md/help/bases/views/table)
 
-`file.asLink("Label")` links to the current note. `link("Projects/Overview", "Label")`
-links to another note in the approved folder. HTTP and HTTPS links open on
-click. In filters, link matching compares the destination, including when a
-YAML wikilink has its own display label. [Obsidian Bases functions](https://obsidian.md/help/bases/functions)
+`file.asLink("Label")` links to the current note. A YAML wikilink such as
+`"[[Projects/Overview#Milestones|Overview]]"` can open a heading or block
+from the table. Hover or focus a note link to preview it. HTTP and HTTPS links
+open on click. `file("Projects/Overview")` and `note.project.asFile()` resolve
+file objects. Use `note.project.asFile().properties.status` for a lookup or
+`note.tasks.map(value.asFile().properties.hours).reduce(acc + value, 0)`
+to roll up linked-note values. `file.hasLink()` tests for an outgoing
+reference, and `file.hasProperty()` tests whether a property exists.
+Comparing a link to another link includes its heading or block. Comparing a
+link to a file uses the file destination. [Obsidian Bases functions](https://obsidian.md/help/bases/functions)
 
-List and cards views can show a cover selected by `image`. Use a local PNG,
-JPEG, GIF, WebP, or BMP path or wikilink, or a hex color. A gallery with
+List and cards views can show a cover selected by `image`. Use a local image
+path or wikilink, a hex color, or an HTTP or HTTPS image URL. A gallery with
 `image: file.file` can include indexed raster attachments as rows. Covers
-load as local previews when they scroll into view. Monitor applies JPEG
-orientation and decodes one cover at a time across all open Bases panels.
+load as they scroll into view. Monitor applies JPEG orientation and decodes
+one local raster preview at a time across all open Bases panels.
 [Obsidian card image settings](https://obsidian.md/help/bases/views/cards)
 
 `file.hasTag("active", "review")` matches either tag in the YAML `tags` list
@@ -245,20 +281,22 @@ comments, escaped hashtags, and link destinations. Use
 `note.tags.contains("active")` to check the YAML list directly.
 [Obsidian tag syntax](https://obsidian.md/help/tags)
 
-`file.backlinks` lists the paths of other indexed notes that link to the current
-note. Each source appears once. Use `file.backlinks.length` for the count in a
-formula, or `file.backlinks.contains("Projects/Overview.md")` in a filter.
-Bases reads wikilinks and inline Markdown links in the body and in YAML
-properties. Qualified paths are relative to the approved folder. Links beginning
-with `./` or `../` start from the source note's folder. A bare name prefers a note
-in the source folder and otherwise requires a unique match in the approved folder.
+`file.backlinks` lists other indexed notes that link to the current file.
+Each source appears once. Use `file.backlinks.length` to count sources, or
+`file.backlinks.map(value.basename)` to return their names. `file.links` lists
+outgoing internal references in the body and the YAML properties.
+`file.embeds` selects the embeds from those references. Qualified paths are
+relative to the approved folder. Links beginning with `./` or `../` start
+from the source note's folder. A bare name prefers a file in the source folder
+and otherwise requires a unique match in the approved folder.
 [Obsidian internal links](https://obsidian.md/help/links)
 
 Windows change notifications update changed files. At startup and periodically,
 the worker checks file metadata and verifies the frontmatter, inline tags, and
 note links on Windows. It reuses unchanged YAML properties. Existing folders
-backfill tags and backlinks on the first check after an upgrade. Queries on those
-fields become available once the old rows have been checked. The harness gives
+backfill tags, backlinks, and outgoing links on the first check after an
+upgrade. Queries on those fields become available once the old rows have
+been checked. The harness gives
 interactive work priority. When the harness is idle, each indexing batch needs
 24 MiB for the job and 256 MiB of headroom. If Bases is waiting for RAM, the
 status shows the live system RAM reading and the amount available to the job.
@@ -271,30 +309,38 @@ An interrupted or inaccessible folder retains its
 saved rows until a successful check. Verified deletions in the rest of the
 root are still applied.
 The cache lives at `var/bases/index.sqlite3` and contains local paths, YAML
-properties, derived tag names, internal note references, and raster attachment
-metadata for image galleries. The crawler skips
+properties, derived tag names, internal links and embeds, and file metadata for
+linked attachments and image galleries. The crawler skips
 filesystem links, junctions, Obsidian metadata, Git metadata, and the harness
 runtime directory.
 
-The Windows headless launcher checks for PyYAML in the speech bundle. For an
-older bundle, it uses `uv` to install PyYAML under `var/bases-runtime` in the
-selected state root. If setup is unavailable, the voice host starts and the
-Bases panel reports the missing dependency when it attempts indexing.
+The Windows headless launcher checks for PyYAML and regex in the speech bundle.
+For an older bundle, it uses `uv` to install the dependencies under
+`var/bases-runtime` in the selected state root. Monitor setup installs both
+dependencies in the Monitor runtime.
 
 With the Python package installed, `voice-harness-bases` exposes the same
 query engine. It also runs as `python -m voice_harness.bases_cli` in an
-environment that can import Voice Harness and PyYAML.
+environment that can import Voice Harness, PyYAML, and regex.
 
 ```powershell
 voice-harness-bases status
 voice-harness-bases query <folder-id> Projects.base --view 0 --page 0
 ```
 
-Run `scripts/test.ps1 -Pattern test_bases.py` for offline index and query
-fixtures. The embedded table fixture is in `test_workspace.py`. For installed
+Run `scripts/test.ps1 -Pattern test_bases.py` for offline index, formula,
+linked-note, and source edit fixtures. The embedded table fixtures in
+`test_workspace.py` cover rendered formula values, block navigation, layout
+changes, suggestions, and note edits. For installed
 Windows acceptance, add a folder with synthetic notes, close Monitor with the
 harness running, then edit and rename a note. Reopen Monitor and verify the
 updated rows. Stop the harness and reopen the same Base to verify saved results.
+Open the same fixture Base in Monitor and Obsidian. Change visibility, order,
+and widths in Monitor, then reload the Base in Obsidian and check the view.
+Edit a property in Monitor and verify the value in Obsidian.
+Compare date arithmetic, list expressions, link fragments, and a linked-note
+rollup in both apps. Edit the linked note and check the Monitor result after
+the next index revision.
 Measure cold indexing, warm reads, and concurrent voice behavior separately on
 a representative folder.
 

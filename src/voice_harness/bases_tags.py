@@ -33,7 +33,7 @@ def tag_key(value):
 def scan_markdown(lines, interrupted):
     """Scan note text line by line for tags and internal link text."""
     tags = set()
-    links = set()
+    links = {}
     fence = comment = None
     for line in lines:
         if interrupted():
@@ -73,5 +73,5 @@ def scan_markdown(lines, interrupted):
                 if tag := tag_key(line[start:cursor]):
                     tags.add(tag)
             elif link := link_text(match):
-                links.add(link)
+                links.setdefault(link, None)
     return tags, links

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, QPointF, Qt, QUrl
+from PyQt6.QtCore import QPoint, QPointF, Qt, QUrl, QUrlQuery
 from PyQt6.QtGui import QImage, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -279,6 +279,26 @@ class WorkspaceTests(unittest.TestCase):
                 result = cover_preview(path)["image"]
                 preview = QImage.fromData(b64decode(result.split(",", 1)[1]))
                 self.assertEqual((preview.width(), preview.height()), dimensions)
+
+    def test_bases_previews_reject_an_oversized_svg_before_rendering(self):
+        svg = self.root / "large.svg"
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="10000"/>', encoding="utf-8")
+        with self.assertRaisesRegex(VoiceError, "Could not read the Bases image"):
+            cover_preview(svg)
+
+    def test_bases_previews_scale_avif_to_bounded_png(self):
+        try:
+            from PIL import Image, features
+        except ImportError:
+            self.skipTest("Install Pillow with the Monitor runtime")
+        if not features.check("avif"):
+            self.skipTest("Pillow AVIF support is unavailable")
+        avif = self.root / "cover.avif"
+        Image.new("RGB", (900, 600), (0, 100, 120)).save(avif, "AVIF")
+        result = cover_preview(avif)["image"]
+        self.assertTrue(result.startswith("data:image/png;base64,"))
+        preview = QImage.fromData(b64decode(result.split(",", 1)[1]))
+        self.assertEqual((preview.width(), preview.height()), (480, 320))
 
     def test_processes_require_the_authenticated_workspace(self):
         response = {"state": "sampling", "at": None, "groups": []}
@@ -832,7 +852,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(javascript("document.querySelector('.code-graph-source').textContent.includes('uncommitted')"))
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
-    def test_native_bases_shows_saved_rows_sorts_and_opens_notes(self):
+    def test_native_bases_edits_notes_and_layout_and_shows_saved_views(self):
         if not self.app.arguments():
             self.skipTest("Run this module separately to initialize WebEngine with a program name")
         endpoint = "/api/bases"
@@ -869,7 +889,7 @@ views:
             "---\nscore: 2\ntitle: Second title\nsection: Reading\n---\n# Second note\n#ACTIVE/review",
             encoding="utf-8",
         )
-        (self.root / "c.md").write_text("---\nscore: 1\n---\nA code span `#active`", encoding="utf-8")
+        (self.root / "c.md").write_text("---\nscore: 1\nsection: In review\n---\nA code span `#active`", encoding="utf-8")
         image = QImage(8, 8, QImage.Format.Format_RGB32)
         image.fill(0x447799)
         self.assertTrue(image.save(str(self.root / "Badge.png"), "PNG"))
@@ -915,6 +935,97 @@ views:
         javascript("document.querySelectorAll('.bases th button')[1].click()")
         wait_for("document.querySelector('.bases tbody td button')?.textContent === 'b.md'")
         self.assertEqual(javascript("document.querySelector('.bases tbody tr td:last-child').textContent"), "a.md")
+        javascript("[...document.querySelectorAll('.bases-controls button')].find(button => button.textContent === 'Properties').click()")
+        wait_for("Boolean(document.querySelector('.bases-property-list input[value=\"note.section\"]'))")
+        javascript("document.querySelector('.bases-property-list input[value=\"note.section\"]').click()")
+        wait_for("[...document.querySelectorAll('.bases th button')].some(button => button.textContent === 'section')")
+        javascript("document.querySelector('.bases-property-menu').hidePopover()")
+        javascript("""{
+          const headers = document.querySelectorAll('.bases thead th');
+          const transfer = new DataTransfer();
+          headers[3].dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+          const bounds = headers[1].getBoundingClientRect();
+          headers[1].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer,
+            clientX: bounds.left + 2 }));
+          headers[1].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer,
+            clientX: bounds.left + 2 }));
+          headers[3].dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: transfer }));
+        }""")
+        wait_for("document.querySelectorAll('.bases thead th button')[1]?.textContent === 'section'")
+        x, y = javascript("""(() => {
+          const bounds = document.querySelector('.bases [aria-label="Resize section"]').getBoundingClientRect();
+          return [bounds.left + bounds.width / 2, bounds.top + bounds.height / 2];
+        })()""")
+        browser = window.web_view.focusProxy()
+        start = QPoint(round(x), round(y))
+        end = start + QPoint(24, 0)
+        QTest.mousePress(browser, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(browser, end, 30)
+        QTest.mouseRelease(browser, Qt.MouseButton.LeftButton, pos=end)
+        wait_for("""document.querySelectorAll('.bases col')[1]?.style.width === '188px' &&
+          ![...document.querySelectorAll('.bases-controls button')].find(button => button.textContent === 'Properties').disabled""")
+        javascript("""document.querySelector('.bases [aria-label="Resize section"]').dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }))""")
+        wait_for("""document.querySelectorAll('.bases col')[1]?.style.width === '200px' &&
+          document.querySelector('.bases-save-status').textContent === 'Column layout saved' &&
+          ![...document.querySelectorAll('.bases-controls button')].find(button => button.textContent === 'Properties').disabled""")
+        javascript("""document.querySelector('.bases tbody tr td:nth-child(2)').dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true }))""")
+        wait_for("document.querySelector('.bases-cell-editor input')?.value === 'Reading'")
+        javascript("""{
+          const input = document.querySelector('.bases-cell-editor input');
+          input.value = 'irv';
+          input.dispatchEvent(new Event('input'));
+        }""")
+        wait_for("document.querySelector('.bases-suggestion')?.textContent === 'In review'")
+        javascript("""{
+          const input = document.querySelector('.bases-cell-editor input');
+          input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+          input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+          [...document.querySelectorAll('.bases-cell-editor button')].find(button => button.textContent === 'Save').click();
+        }""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'In review'")
+        self.assertIn('section: "In review"', (self.root / "b.md").read_text(encoding="utf-8"))
+        javascript("""document.querySelector('.bases tbody tr td:nth-child(2)').dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true }))""")
+        wait_for("document.querySelector('.bases-cell-editor input')?.value === 'In review'")
+        javascript("""{
+          document.querySelector('.bases-cell-editor input').value = 'Finished';
+          [...document.querySelectorAll('.bases-cell-editor button')].find(button => button.textContent === 'Save').click();
+        }""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'Finished'")
+        javascript("""{
+          window.originalBasesFetch = window.fetch;
+          window.savedCell = document.querySelector('.bases tbody tr td:nth-child(2)');
+          window.fetch = async (path, options) => {
+            const response = await window.originalBasesFetch(path, options);
+            if (path === '/api/bases' && JSON.parse(options.body).action === 'query') {
+              const rows = await response.json();
+              rows.rows[0].values[1] = 'In review';
+              return new Response(JSON.stringify(rows));
+            }
+            return response;
+          };
+          [...document.querySelectorAll('.bases-controls button')]
+            .find(button => button.textContent === 'Refresh view').click();
+        }""")
+        wait_for("!window.savedCell.isConnected")
+        self.assertEqual(javascript("document.querySelector('.bases tbody tr td:nth-child(2)').textContent"), "Finished")
+        javascript("""{
+          window.fetch = window.originalBasesFetch;
+          document.querySelector('.bases tbody tr td:nth-child(2)').dispatchEvent(
+            new MouseEvent('dblclick', { bubbles: true }));
+        }""")
+        wait_for("document.querySelector('.bases-cell-editor input')?.value === 'Finished'")
+        javascript("[...document.querySelectorAll('.bases-cell-editor button')].find(button => button.textContent === 'Cancel').click()")
+        wait_for("!document.querySelector('.bases-cell-editor')")
+        self.assertIn('section: "Finished"', (self.root / "b.md").read_text(encoding="utf-8"))
+        self.assertEqual(javascript("document.querySelector('.bases tbody tr td:nth-child(2)').textContent"), "Finished")
+        javascript("[...document.querySelectorAll('.bases-controls button')].find(button => button.textContent === 'Properties').click()")
+        wait_for("document.querySelector('.bases-property-list input[value=\"note.section\"]')?.checked")
+        javascript("document.querySelector('.bases-property-list input[value=\"note.section\"]').click()")
+        wait_for("document.querySelectorAll('.bases th button').length === 3")
+        javascript("document.querySelector('.bases-property-menu').hidePopover()")
         javascript("document.querySelector('.bases tbody td button').click()")
         wait_for("document.querySelector('.file-editor textarea')?.value.includes('# Second note')")
         javascript("""{
@@ -931,6 +1042,84 @@ views:
           select.dispatchEvent(new Event('change'));
         }""")
         wait_for("document.querySelector('.bases-items img')?.complete && document.querySelector('.bases-items img').naturalWidth > 0")
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_bases_renders_formula_values_and_opens_linked_blocks(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        endpoint = "/api/bases"
+        code, result = self.request("PUT", endpoint, {"action": "add-root", "directory": str(self.root)})
+        self.assertEqual(code, 200, result)
+        vault = result["root"]
+        (self.root / "Tasks.base").write_text(json.dumps({
+            "filters": 'file.basename == "entry"',
+            "formulas": {
+                "status": "lead.asFile().properties.status",
+                "markup": 'html("<strong>Safe</strong><script>hidden</script>")',
+                "badge": 'icon("arrow-right")',
+                "cover": 'image("[[Badge.png]]")',
+                "attachment": 'link("Plan + draft.pdf")',
+            },
+            "views": [{"order": ["file.name", "note.lead", "formula.status", "formula.markup",
+                                  "formula.badge", "formula.cover", "formula.attachment"]}],
+        }), encoding="utf-8")
+        (self.root / "entry.md").write_text('---\nlead: "[[Team#^block|Lead]]"\n---\n', encoding="utf-8")
+        (self.root / "Team.md").write_text("---\nstatus: Active\n---\n# Team\n\nIntro\n\n- ^item\n- Keep me\n\nLinked details ^block\n",
+                                           encoding="utf-8")
+        (self.root / "Plan + draft.pdf").write_bytes(b"fixture")
+        image = QImage(8, 8, QImage.Format.Format_RGB32)
+        image.fill(0x447799)
+        self.assertTrue(image.save(str(self.root / "Badge.png"), "PNG"))
+        store = self.server.bases
+        runner = BasesRunner(store, Harness(State(store.local), admission=Admission(available=lambda: 16 * 1024**3)))
+        runner.start()
+        try:
+            deadline = monotonic() + 6
+            while not store.status(vault)["roots"][0]["checked"]:
+                self.assertLess(monotonic(), deadline)
+                QTest.qWait(20)
+        finally:
+            runner.close()
+            runner.thread.join(3)
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "bases", "views": ["base-view"], "selected": "base-view"},
+                  "views": {"base-view": {"type": "bases"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, bases=store)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for("document.querySelector('.bases tbody td:nth-child(3)')?.textContent === 'Active'")
+        self.assertEqual(javascript("document.querySelector('.bases tbody strong')?.textContent"), "Safe")
+        self.assertFalse(javascript("document.querySelector('.bases tbody')?.textContent.includes('hidden')"))
+        wait_for("document.querySelector('.bases-formula-icon use')?.getBBox().width > 0")
+        wait_for("document.querySelector('.bases-formula-image')?.naturalWidth > 0")
+        javascript("""{
+          const open = window.open;
+          window.open = url => { window.fixtureAttachment = url; };
+          document.querySelector('.bases tbody button[title="Plan + draft.pdf"]').click();
+          window.open = open;
+        }""")
+        native_url = javascript("window.fixtureAttachment")
+        self.assertIn("Plan%20%2B%20draft.pdf", native_url)
+        path = QUrlQuery(QUrl("http://127.0.0.1" + native_url)).queryItemValue(
+            "path", QUrl.ComponentFormattingOption.FullyDecoded)
+        self.assertEqual(path, "Plan + draft.pdf")
+        javascript("document.querySelector('.bases tbody button[title=\"Team.md#^block\"]').focus()")
+        wait_for("document.querySelector('.bases-note-preview:popover-open')?.textContent.includes('Linked details')")
+        javascript("document.querySelector('.bases tbody button[title=\"Team.md#^block\"]').click()")
+        wait_for("""document.querySelector('.file-editor [data-block="block"][tabindex="-1"]')?.textContent === 'Linked details'""")
+        self.assertTrue(javascript("""Boolean(document.querySelector('.file-editor li[data-block="item"]'))"""))
 
     def test_task_inbox_and_managed_documents_use_local_workspace_contract(self):
         endpoint = "/api/tasks"

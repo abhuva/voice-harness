@@ -1,20 +1,28 @@
 from io import BytesIO
+from datetime import datetime
+import json
 import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from voice_harness.admission import Admission
-from voice_harness.bases_index import BasesRunner, RootWatch, Scan, walk
+from voice_harness.bases_edit import change_layout, change_note_property, note_property, properties, suggestions
+from voice_harness.bases_dates import Duration, offset
+from voice_harness.bases_index import BasesRunner, RootWatch, Scan, describe, walk
 from voice_harness.bases_query import list_views, query
 from voice_harness.bases_store import BasesStore
-from voice_harness.bases_yaml import frontmatter
+from voice_harness.bases_values import LinkValue, ViewValues, wire
+from voice_harness.bases_yaml import base_yaml, frontmatter
 from voice_harness.contracts import VoiceError
 from voice_harness.harness import Harness
+from voice_harness.local_file_updates import DocumentChanged
 from voice_harness.state import State
 from voice_harness.work_store import Work
 from voice_harness.work_types import Lineage, WorkRequest
@@ -142,7 +150,7 @@ class BasesTests(unittest.TestCase):
         self.assertEqual(len(self.results()["rows"]), 50)
         self.assertEqual([row["path"] for row in self.results(page=20)["rows"]], ["50.md"])
         for base, expected in (('filters: file.hasTag()', "Unsupported Bases function hasTag"),
-                               ('filters: file.links.contains("x")', "Unsupported property file.links"),
+                               ('filters: file.unknown.contains("x")', "Unsupported property file.unknown"),
                                ('formulas: {a: formula.b, b: formula.a}\nviews: [{order: [formula.a]}]', "Circular"),
                                ('views: [{type: map}]', "table, list, and cards views")):
             self.write("Tasks.base", base)
@@ -150,6 +158,114 @@ class BasesTests(unittest.TestCase):
                 self.results()
         with self.assertRaises(VoiceError):
             query(self.store, self.ident, "../outside.base")
+
+    def test_column_layout_persists_per_view_and_keeps_hidden_sort(self):
+        source = self.write("Tasks.base", """# Saved Base
+properties: {note.status: {displayName: State}}
+views:
+  - type: table
+    order:
+    - file.name
+    - note.status
+    sort: [{property: note.status}]
+    columnSize:
+      note.status: 240
+  - {type: table, name: Other, order: [file.path]} # preserve this view
+""")
+        self.write("a.md", "---\nstatus: Started\n---\n")
+        self.write("b.md", "---\nstatus: Done\npoint value: 5\n---\n")
+        self.scan()
+        result = self.results(editing=True)
+        self.assertEqual(result["layout"]["columnSize"], {"note.status": 240})
+        self.assertIn({"property": "note.point value", "label": "point value"},
+                      properties(self.store, self.ident, "Tasks.base", 0)["properties"])
+        revision = result["baseRevision"]
+        result = change_layout(self.store, self.ident, "Tasks.base", 0, {"revision": revision, "order": []})
+        self.assertEqual(self.results()["columns"], [])
+        self.assertEqual([row["path"] for row in self.results()["rows"]], ["b.md", "a.md"])
+        with self.assertRaises(DocumentChanged):
+            change_layout(self.store, self.ident, "Tasks.base", 0, {"revision": revision, "order": ["file.name"]})
+        result = change_layout(self.store, self.ident, "Tasks.base", 0,
+                               {"revision": result["revision"], "order": ["note.status", "file.name"]})
+        change_layout(self.store, self.ident, "Tasks.base", 0,
+                      {"revision": result["revision"], "property": "file.name", "width": 190})
+        self.assertEqual(self.results()["layout"]["columnSize"], {"note.status": 240, "file.name": 190})
+        self.assertEqual(self.results(view=1)["columns"][0]["property"], "file.path")
+        self.assertIn("order: [file.path]} # preserve this view", source.read_text(encoding="utf-8"))
+        with source.open("rb") as stream:
+            self.assertEqual(base_yaml(stream)["views"][0]["order"], ["note.status", "file.name"])
+
+    def test_layout_adds_missing_settings_to_default_and_flow_views(self):
+        for definition in ("# Default Base\n", "views: [{type: table, name: Tasks,}]\n"):
+            with self.subTest(definition=definition):
+                self.write("Tasks.base", definition)
+                state = self.results(editing=True)
+                state = change_layout(self.store, self.ident, "Tasks.base", 0,
+                                      {"revision": state["baseRevision"], "property": "file.name", "width": 260})
+                self.assertEqual(self.results()["layout"]["columnSize"], {"file.name": 260})
+                change_layout(self.store, self.ident, "Tasks.base", 0,
+                              {"revision": state["revision"], "order": ["note.title"]})
+                self.assertEqual(self.results()["columns"][0]["property"], "note.title")
+
+    def test_cell_edit_preserves_body_unrelated_yaml_and_conflicting_value(self):
+        raw = (b'\xef\xbb\xbf---\r\nstatus: Open # state\r\n'
+               b'other: |\r\n  keeps this block\r\n---\r\nBody\nMore body\r\n')
+        note = self.write("Tasks.md", "")
+        note.write_bytes(raw)
+        request = note_property(self.store, self.ident, "Tasks.md", "status")
+        self.assertEqual(request["kind"], "text")
+        changed_body = raw.replace(b"More body", b"External body edit")
+        note.write_bytes(changed_body)
+        change_note_property(self.store, self.ident, "Tasks.md", "status",
+                             {**request, "value": "true"}, None)
+        expected = changed_body.replace(b"status: Open", b'status: "true"')
+        self.assertEqual(note.read_bytes(), expected)
+        with self.assertRaises(DocumentChanged):
+            change_note_property(self.store, self.ident, "Tasks.md", "status",
+                                 {**request, "value": "Done"}, None)
+        self.assertEqual(note.read_bytes(), expected)
+        with self.assertRaises(VoiceError):
+            note_property(self.store, self.ident, "../outside.md", "status")
+
+    def test_cell_types_and_existing_value_suggestions_use_the_approved_folder(self):
+        self.write("Tasks.base", "filters: 'file.inFolder(\"Active\")'")
+        note = self.write("Active/a.md", """---
+checked: false
+count: 2
+due: 2026-12-10
+timestamp: 2026-12-10 12:00:00+01:00
+status: In progress
+tags:
+  - open
+---
+Keep the body.
+""")
+        self.write("Archive/b.md", "---\nstatus: In review\ntags: [done, open]\n---\n")
+        missing = self.write("Archive/c.md", "No frontmatter\n")
+        self.scan()
+        self.assertEqual(suggestions(self.store, self.ident, "status", "text", "irv")["values"], ["In review"])
+        self.assertEqual(suggestions(self.store, self.ident, "tags", "list", "")["values"], ["open", "done"])
+        self.assertEqual(suggestions(self.store, self.ident, "count", "number", "")["values"], ["2"])
+        for prop, kind, value in (("checked", "checkbox", True), ("count", "number", "9007199254740993"),
+                                  ("due", "date", "2026-12-11"), ("timestamp", "datetime", "2026-12-11T09:30+01:00"),
+                                  ("tags", "list", ["done", "other"])):
+            with self.subTest(property=prop):
+                request = note_property(self.store, self.ident, "Active/a.md", prop)
+                self.assertEqual(request["kind"], kind)
+                change_note_property(self.store, self.ident, "Active/a.md", prop, {**request, "value": value}, None)
+        with note.open("rb") as stream:
+            updated = frontmatter(stream)
+            self.assertEqual(updated["count"], 9007199254740993)
+            self.assertEqual(updated["timestamp"], "2026-12-11T09:30:00+01:00")
+            self.assertEqual(updated["tags"], ["done", "other"])
+            self.assertTrue(updated["checked"])
+            self.assertEqual(stream.read(), b"Keep the body.\r\n" if os.name == "nt" else b"Keep the body.\n")
+        request = note_property(self.store, self.ident, "Archive/c.md", "due")
+        self.assertEqual(request["kind"], "date")
+        change_note_property(self.store, self.ident, "Archive/c.md", "due",
+                             {**request, "value": "2026-12-12"}, None)
+        expected = '---\n"due": 2026-12-12\n---\nNo frontmatter\n'.replace("\n", os.linesep)
+        self.assertEqual(missing.read_bytes(), expected.encode())
 
     def test_has_tag_combines_body_and_frontmatter_with_nested_any_match(self):
         self.write("Tasks.base", """filters: 'file.hasTag("active", "#SECOND", "café", "🍎")'
@@ -366,6 +482,240 @@ views: [{order: [formula.heading, formula.related, formula.external, formula.blo
         self.assertEqual((related["target"], related["label"]), ("Topics/Idea.md", "Idea label"))
         self.assertEqual((external["target"], external["label"]), ("https://example.test/guide", "Guide"))
         self.assertIsNone(blocked)
+
+    def formula_values(self, cases, filters='file.name == "fixture.md"', **kwargs):
+        names = [f"formula.value_{index}" for index in range(len(cases))]
+        self.write("Tasks.base", json.dumps({
+            "filters": filters,
+            "formulas": {name.split(".")[1]: expression for name, (expression, _) in zip(names, cases)},
+            "views": [{"order": names}],
+        }, ensure_ascii=False))
+        row, = self.results(**kwargs)["rows"]
+        self.assertEqual(len(row["values"]), len(cases))
+        for actual, (expression, expected) in zip(row["values"], cases):
+            with self.subTest(expression=expression):
+                self.assertEqual(actual, expected)
+
+    def test_formula_literals_chaining_lists_regex_and_scalar_functions(self):
+        self.write("fixture.md", "---\nvalue: row property\nnested: {title: Example, n: 4}\ntags: [Garden/Flowers]\n---\n")
+        self.scan()
+        cases = [
+            ('if(false, 1)', None),
+            ('if(true, 1, 1 / 0)', 1),
+            ('[10, 20, 30].map([value, index].join(":")).filter(value.endsWith("1"))[0]', "20:1"),
+            ('[1, [2, 3], 3].flat().unique().reverse().sort().slice(1).reduce(acc + value, 0)', 5),
+            ('[].isEmpty() && null.isEmpty() && !false.isTruthy() && (1).isType("number")', True),
+            ('list(42).containsAll(42) && [1, 2].containsAny(4, 2)', True),
+            ('list([1, 2]).length + "hello".length', 7),
+            ('nested.keys().join(",") + ":" + nested.values()[1].toString()', "title,n:4"),
+            ('nested["title"].lower().title().startsWith("Ex")', True),
+            ('" abc def ".trim().split(" ").reverse().join("-").slice(0, 3).repeat(2)', "defdef"),
+            ('"abc".containsAll("a", "b") && "abc".containsAny("z", "b") && "abc".reverse() == "cba"', True),
+            ('"Open".contains("open") || [].isTruthy() || file.properties.isTruthy() && !nested', False),
+            ('"a:b:c".replace(":", "-")', "a-b-c"),
+            ('"a a".replace(/a/gy, "x")', "x a"),
+            ('"a,b,c,d".split(/,/, 3)', ["a", "b", "c"]),
+            ('"a,b,c,d".split(",", 3)', ["a", "b", "c"]),
+            (r'"A1 b2".replace(/(?<letter>[a-z])(\d)/gi, "$2$<letter>")', "1A 2b"),
+            (r'/^[a-z\/]+$/i.matches("Foo/Bar") && !/foo/y.matches("afoo")', True),
+            ('max(number("3.4"), number(true), min(20, 4))', 4),
+            ('[(-2.3).abs(), (2.1).ceil(), (2.9).floor(), (2.555).round(2), (3.125).toFixed(2)]',
+             [2.3, 3, 2, 2.56, "3.13"]),
+            ('[.5 + .25, -5 % 2, (2 + 3) * 4 / 2]', [.75, -1, 10]),
+            ('if(10 / 0 == null && (1e308 + 1e308) == null, "n/a")', "n/a"),
+            ('file.tags.contains("#garden") && note.tags.contains("Garden") && file.hasTag("GARDEN")', True),
+            ('value + " " + [1].map(value).join("")', "row property 1"),
+            ('link("https://example.test/guide").endsWith("/guide")', True),
+        ]
+        self.formula_values(cases[:20])
+        self.formula_values(cases[20:])
+
+    def test_formula_dates_durations_property_types_and_context(self):
+        self.write("fixture.md", """---
+start: 2026-01-31
+author: "[[Projects/context]]"
+text-date: "2026-01-31"
+datetime: 2026-01-31 13:15:24.125+00:00
+---
+""")
+        self.write(".obsidian/types.json", '{"types":{"text-date":"text"}}')
+        self.write("Projects/context.md", "---\nstatus: active\n---\n")
+        self.scan()
+        self.formula_values([
+            ('(start + "1M").format("YYYY-MM-DD")', "2026-02-28"),
+            ('(start - "1 week").format("YYYY [week] WW")', "2026 week 04"),
+            ('(date("2024-12-01") + "1M" + "4h" + "3m").format("YYYY-MM-DD HH:mm:ss")', "2025-01-01 04:03:00"),
+            ('(start + duration("5h") * 2).format("HH:mm")', "10:00"),
+            ('(date("2026-02-01") - start) / duration("1d")', 1),
+            ('datetime.date().format("YYYY-MM-DD HH:mm:ss") + " " + datetime.time()', "2026-01-31 00:00:00 13:15:24"),
+            ('[datetime.year, datetime.month, datetime.day, datetime.hour, datetime.minute, datetime.second, datetime.millisecond]',
+             [2026, 1, 31, 13, 15, 24, 125]),
+            ('datetime.format("ddd, MMM D, YYYY [at] h:mm A Z")', "Sat, Jan 31, 2026 at 1:15 PM +00:00"),
+            ('file.mtime.isType("date") && file.ctime.isType("date") && file.size > 0', True),
+            ('number(date("2026-01-01T00:00:00Z"))', 1767225600000),
+            ('!now().isEmpty() && now() >= today() && today().hour == 0 && today().relative().endsWith("ago")', True),
+            ('start.isType("date") && note["text-date"].isType("string")', True),
+            ('(start + "1h") < datetime && date("2026-01-31") == start', True),
+            ('this.file.name + ":" + this.file.folder + ":" + this.status', "context.md:Projects:active"),
+            ('this.note.status == this.file.properties.status', True),
+            ('author == this && author == this.file && file.hasLink(this.file)', True),
+            ('date("9999-12-31T00:00:00Z").format("YYYY-MM-DD")', "9999-12-31"),
+        ], context="Projects/context.md")
+        self.formula_values([('this.file.path', "Tasks.base")])
+        self.write("Tasks.base", "formulas: {r: 'random()'}\nviews: [{order: [formula.r]}]")
+        first = self.results(seed="same")
+        self.assertEqual(self.results(seed="same")["rows"], first["rows"])
+        self.assertNotEqual(self.results(seed="new")["rows"], first["rows"])
+        self.assertTrue(all(0 <= row["values"][0] < 1 for row in first["rows"]))
+
+    def test_linked_note_properties_file_fields_and_embed_backfill(self):
+        self.write("fixture.md", """---
+lead: "[[Team/Lead#Profile|Person]]"
+tasks: ["[[Team/Lead]]", "[[Team/Other]]", "[[Absent]]"]
+---
+[[Team/Other#^item]]
+[[Team/Lead#Notes|Other heading]]
+![[Plan.pdf]]
+![[Badge.png]]
+[external](https://example.test)
+""")
+        lead = self.write("Team/Lead.md", "---\nhours: 3\nstatus: Done\n---\n# Profile\n")
+        self.write("Team/Other.md", "---\nhours: 2\nstatus: Open\n---\n[[Lead]]\nItem ^item\n")
+        self.write("Plan.pdf", "PDF fixture")
+        self.write("Badge.png", "Raster fixture")
+        self.scan()
+        self.formula_values([
+            ('lead.asFile().properties.status', "Done"),
+            ('list(lead)[0].asFile().properties["hours"]', 3),
+            ('tasks.filter(value.asFile().properties.hours.isType("number")).reduce(acc + value.asFile().properties.hours, 0)', 5),
+            ('tasks.filter(value.asFile().properties.status == "Open").length', 1),
+            ('link("Team/Other").linksTo(file("Team/Lead")) && file.hasLink("Team/Other")', True),
+            ('lead == file("Team/Lead") && lead != link("Team/Lead") && lead == link("Team/Lead#Profile")', True),
+            ('file.hasProperty("lead") && !file.hasProperty("missing") && file.properties.lead.asFile().hasProperty("status")', True),
+            ('file("Plan.pdf").ext + ":" + file("Team/Lead").basename + ":" + file.file.name', "pdf:Lead:fixture.md"),
+            ('file.links.filter(value == link("Team/Lead#Notes")).length', 1),
+            ('file.links.filter(value == link("Team/Other#^item")).length', 1),
+            ('file.links[0] == lead', True),
+            ('file.embeds.map(value.asFile().name).sort().join(",")', "Badge.png,Plan.pdf"),
+            ('file("Team/Lead").backlinks.map(value.basename).contains("fixture")', True),
+            ('file("../Outside").isEmpty() && link("Absent").asFile().isEmpty()', True),
+        ])
+        self.formula_values([('lead', {"$link": "note", "target": "Team/Lead.md", "key": "Team/Lead.md#Profile",
+                                      "label": "Person", "fragment": "Profile"})])
+        lead.write_text("---\nstatus: Updated\n---\n# Profile\n", encoding="utf-8")
+        self.scan()
+        self.formula_values([('lead.asFile().properties.status', "Updated")])
+        self.write("Tasks.base", "formulas: {count: 'file.embeds.length'}\nviews: [{order: [formula.count]}]")
+        with self.store.connect(write=True) as db:
+            db.execute("ALTER TABLE entries DROP COLUMN outgoing")
+        self.store.prepare()
+        with self.assertRaisesRegex(VoiceError, "Link indexing is pending"):
+            self.results()
+        self.scan()
+        rows = {row["path"]: row["values"] for row in self.results()["rows"]}
+        self.assertEqual(rows["fixture.md"], [2])
+
+    def test_computed_file_field_waits_for_backlink_sources_to_be_indexed(self):
+        self.write("Tasks.base", """filters: 'file[note.field].length > 0'
+views: [{order: [file.name]}]
+""")
+        self.write("target.md", "---\nfield: backlinks\n---\n")
+        self.write("source.md", "[[target]]")
+        self.scan()
+        with self.store.connect(write=True) as db:
+            db.execute("UPDATE entries SET link_digest=NULL WHERE path='source.md'")
+        with self.assertRaisesRegex(VoiceError, "Backlink indexing is pending"):
+            self.results()
+        self.scan()
+        self.assertEqual(self.results()["rows"], [{"path": "target.md", "values": ["target.md"]}])
+
+    def test_formula_query_deadline_and_result_budgets(self):
+        self.write("fixture.md", "Fixture")
+        self.scan()
+        self.write("Tasks.base", "filters: 'file.ext == \"md\"'\nviews: [{order: [file.links]}]")
+        with patch("voice_harness.bases_evaluator.monotonic", return_value=float("inf")):
+            with self.assertRaisesRegex(VoiceError, "query took too long"):
+                self.results()
+        interrupted = sqlite3.OperationalError("interrupted")
+        interrupted.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
+        with patch.object(ViewValues, "require_index", side_effect=interrupted):
+            with self.assertRaisesRegex(VoiceError, "query took too long"):
+                self.results()
+        with self.assertRaisesRegex(VoiceError, "too much data"):
+            wire([LinkValue("file.md", "file.md", "x" * (256 * 1024))])
+        formulas = {"n0": "[1]"}
+        formulas.update({f"n{i}": f"[formula.n{i - 1}, formula.n{i - 1}].flat()" for i in range(1, 21)})
+        formulas["count"] = "formula.n20.length"
+        self.write("Tasks.base", json.dumps({"formulas": formulas, "views": [{"order": ["formula.count"]}]}))
+        with self.assertRaisesRegex(VoiceError, "too much work"):
+            self.results()
+
+    def test_date_time_day_offset_across_daylight_saving(self):
+        try:
+            time_zone = ZoneInfo("America/New_York")
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA time zone data is unavailable")
+        before = datetime(2026, 3, 7, 12, tzinfo=time_zone)
+        after = offset(before, Duration(seconds=86400))
+        self.assertEqual(after.hour, 13)
+        self.assertEqual(after.timestamp() - before.timestamp(), 86400)
+
+    def test_existing_attachment_path_backfill_and_qualified_cover(self):
+        root_cover = self.write("cover.png", "Root")
+        self.write("sub/cover.png", "Sibling")
+        self.write("sub/fixture.md", '---\ncover: "[[/cover.png]]"\n---\n')
+        self.scan()
+        self.formula_values([('image(cover)', {"$bases": "image", "value": {"path": "cover.png"}})])
+        with self.store.connect(write=True) as db:
+            db.execute("UPDATE entries SET link_path=NULL WHERE path='cover.png'")
+            prior = db.execute("""SELECT size, mtime, ctime, stamp, properties, error, digest, tags, link_digest,
+                                         link_path, link_name, outgoing
+                                  FROM entries WHERE path='cover.png'""").fetchone()
+        with patch("voice_harness.bases_index.os", SimpleNamespace(name="posix")):
+            updated, _ = describe(self.vault, root_cover, prior, force=False, interrupted=lambda: False)
+        self.assertEqual(updated[12:14], ("cover.png", "cover.png"))
+
+    def test_edit_uses_configured_type_and_detects_changed_inference(self):
+        self.write(".obsidian/types.json", '{"types":{"code":"text"}}')
+        self.write("empty.md", "Body")
+        self.write("populated.md", '---\ncode: "2026-12-10"\ncount: 2\n---\n')
+        self.scan()
+        code = note_property(self.store, self.ident, "empty.md", "code")
+        self.assertEqual(code["kind"], "text")
+        result = change_note_property(self.store, self.ident, "empty.md", "code",
+                                      {**code, "value": "a\u007fb\u0080c"}, None)
+        self.assertEqual(result["value"], "a\u007fb\u0080c")
+        count = note_property(self.store, self.ident, "empty.md", "count")
+        self.assertEqual(count["kind"], "number")
+        self.write("populated.md", "---\ncount: five\n---\n")
+        self.scan()
+        with self.assertRaises(DocumentChanged):
+            change_note_property(self.store, self.ident, "empty.md", "count", {**count, "value": "5"}, None)
+
+    def test_formula_render_values_and_bounded_regex(self):
+        self.write("fixture.md", "---\ncover: '[[Badge.png]]'\n---\n")
+        self.write("Badge.png", "Raster fixture")
+        self.write("Mark.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+        self.scan()
+        self.formula_values([
+            ('escapeHTML("<tag> & hi")', "&lt;tag&gt; &amp; hi"),
+            ('html("<strong>safe</strong><script>hidden</script><a href=\\"javascript:bad()\\">label</a>")',
+             {"$bases": "html", "value": [{"tag": "strong", "children": ["safe"]},
+                                          {"tag": "a", "children": ["label"]}]}),
+            ('image(cover)', {"$bases": "image", "value": {"path": "Badge.png"}}),
+            ('image(file("Mark.svg"))', {"$bases": "image", "value": {"path": "Mark.svg"}}),
+            ('image("https://example.test/cover.png")', {"$bases": "image", "value": {"url": "https://example.test/cover.png"}}),
+            ('icon("arrow-right")', {"$bases": "icon", "value": "arrow-right"}),
+        ])
+        self.write("Tasks.base", "filters: '/(a+)+b/.matches(\"a\".repeat(15000))'")
+        with self.assertRaisesRegex(VoiceError, "regular expression.*too long"):
+            self.results()
+        self.write("Tasks.base", "filters: '/abc/z.matches(\"abc\")'")
+        with self.assertRaisesRegex(VoiceError, "regular expression flags"):
+            self.results()
+        self.write("Tasks.base", "filters: '1e400 > 0'")
+        with self.assertRaisesRegex(VoiceError, "Invalid literal"):
+            self.results()
 
     def test_image_gallery_indexes_attachments_and_list_covers_keep_note_scope(self):
         (self.vault / "Badge.png").write_bytes(b"fixture image metadata")

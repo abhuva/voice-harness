@@ -265,10 +265,16 @@ export function splitFrontmatter(text) {
   };
 }
 
-export function renderMarkdown(target, body, { tables = false, links = false } = {}) {
+function inlineBlock(node, text, links, blocks) {
+  const marker = blocks && /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/.exec(text);
+  if (marker) node.dataset.block = marker[1];
+  inline(node, marker ? text.slice(0, marker.index) : text, links);
+}
+
+export function renderMarkdown(target, body, { tables = false, links = false, blocks = false } = {}) {
   const text = body ?? "";
   const previous = rendered.get(target);
-  if (previous?.text === text && previous.tables === tables && previous.links === links) return;
+  if (previous?.text === text && previous.tables === tables && previous.links === links && previous.blocks === blocks) return;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const contents = document.createDocumentFragment();
   const headings = links === true || links === "codex" ? new Map() : null;
@@ -282,6 +288,11 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
     }
     const current = block(lines[index++]);
     if (!current.tag) continue;
+    const standalone = blocks && current.tag === "p" && /^\^([A-Za-z0-9-]+)\s*$/.exec(current.text);
+    if (standalone && contents.lastElementChild) {
+      contents.lastElementChild.dataset.block = standalone[1];
+      continue;
+    }
     const node = document.createElement(current.tag);
     if (current.tag === "pre") {
       const [text, next] = readCode(lines, index, current.fence);
@@ -294,7 +305,7 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
       let item = current;
       while (item.tag === current.tag) {
         const row = document.createElement("li");
-        inline(row, item.text, links);
+        inlineBlock(row, item.text, links, blocks);
         node.append(row);
         item = block(lines[index] ?? "");
         if (item.tag === current.tag) index++;
@@ -309,7 +320,7 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
           index++;
         }
       }
-      inline(node, content.join("\n"), links);
+      inlineBlock(node, content.join("\n"), links, blocks);
       if (headings && /^h[1-6]$/.test(current.tag)) {
         const slug = headingSlug(node.textContent);
         let suffix = headings.get(slug) ?? 0;
@@ -323,5 +334,5 @@ export function renderMarkdown(target, body, { tables = false, links = false } =
     contents.append(node);
   }
   target.replaceChildren(contents);
-  rendered.set(target, { text, tables, links });
+  rendered.set(target, { text, tables, links, blocks });
 }

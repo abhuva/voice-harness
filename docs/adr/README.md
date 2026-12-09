@@ -78,3 +78,5 @@ reviewed: 2026-12-02
 | [ADR-069 Convert local documents in Monitor's OCR panel](069-local-monitor-ocr.md) | Accepted |
 | [ADR-070 Measure the hands-free finish pause from the last credible speech](070-finish-after-last-speech.md) | Accepted |
 | [ADR-071 Buffer playable audio for live call replies](071-buffer-live-call-replies.md) | Accepted |
+| [ADR-072 Edit Bases source files from Monitor](072-edit-bases-source-files.md) | Accepted |
+| [ADR-073 Evaluate typed Bases expressions over the index](073-typed-bases-expressions.md) | Accepted |

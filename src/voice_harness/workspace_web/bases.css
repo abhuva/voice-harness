@@ -28,6 +28,7 @@
 
 .bases table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   text-align: left;
@@ -38,6 +39,34 @@
   top: 0;
   background: var(--surface);
 }
+
+.bases thead th[draggable="true"] { padding-inline-end: 1rem; }
+.bases thead th[data-drop="before"] { box-shadow: inset 3px 0 var(--trellis-accent); }
+.bases thead th[data-drop="after"] { box-shadow: inset -3px 0 var(--trellis-accent); }
+
+.bases-column-divider {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.bases-column-divider::before {
+  content: "";
+  position: absolute;
+  inset: 15% 2px 15% auto;
+  width: 1px;
+  background: var(--line);
+}
+
+.bases-column-divider:hover::before,
+.bases-column-divider:focus-visible::before { background: var(--trellis-accent); width: 2px; }
+
+.bases-editable { cursor: text; }
+.bases-editable:focus-visible { outline-offset: -2px; }
+.bases-save-status { margin: 0; }
+.bases-save-status:empty { display: none; }
 
 .bases th, .bases td {
   border-bottom: 1px solid var(--line);
@@ -129,3 +158,37 @@
   max-height: 11rem;
   overflow: auto;
 }
+
+.bases-property-menu, .bases-cell-editor {
+  width: min(22rem, calc(100vw - 12px));
+}
+
+.bases-property-menu > input,
+.bases-cell-editor > :is(input:not([type="checkbox"]), textarea) { width: 100%; }
+
+.bases-property-list, .bases-suggestions {
+  max-height: min(15rem, 35vh);
+  overflow: auto;
+}
+
+.bases-property-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: .5rem;
+  padding: .25rem;
+  overflow-wrap: anywhere;
+}
+
+.bases-property-choice small { grid-column: 2; }
+.bases-list-values, .bases-edit-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.bases-list-values:empty, .bases-cell-editor [role="status"]:empty { display: none; }
+.bases-list-values button { overflow-wrap: anywhere; max-width: 100%; }
+.bases-suggestion { padding: .3rem .5rem; cursor: pointer; overflow-wrap: anywhere; }
+.bases-suggestion:hover, .bases-suggestion[aria-selected="true"] { background: var(--surface); }
+
+.bases-formula-icon { width: 1.15em; height: 1.15em; vertical-align: middle; }
+.bases-formula-image { display: inline-block; min-width: 1em; min-height: 1em; max-width: 100%; max-height: 12rem; }
+span.bases-formula-image { width: 1.1em; height: 1.1em; }
+.bases-note-preview { width: min(25rem, calc(100vw - 12px)); pointer-events: none; }
+.bases-note-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: hidden; }

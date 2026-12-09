@@ -17,10 +17,11 @@ dependencies = [
     "soundfile>=0.12,<1",
     "pywebrtc-audio==0.2.0",
     "PyYAML>=6,<7",
+    "regex>=2024.11.6",
 ]
 
 [project.optional-dependencies]
-monitor = ["PyQt6-WebEngine>=6.8,<7", "supernotelib==0.7.3"]
+monitor = ["PyQt6-WebEngine>=6.8,<7", "supernotelib==0.7.3", "Pillow>=11.3,<14"]
 
 [project.scripts]
 voice-harness = "voice_harness.__main__:main"
