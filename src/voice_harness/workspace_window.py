@@ -13,6 +13,7 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 from .contracts import VoiceError
+from .ocr_convert import FILE_TYPES as OCR_FILE_TYPES
 
 
 CLOSE_SAVE_TIMEOUT = 10
@@ -27,11 +28,12 @@ class WorkspacePage(QWebEnginePage):
 
     def __init__(self, profile, origin, parent, choose_recordings=None, choose_prompt=None, explorer=None,
                  codex_directory=None, codex_session_directory=None, allow_web_frame=None, *, codex_picker_root=None,
-                 choose_music_files=None):
+                 choose_music_files=None, choose_ocr=None):
         super().__init__(profile, parent)
         self.origin = origin
         self.choose_recordings = choose_recordings
         self.choose_prompt = choose_prompt
+        self.choose_ocr = choose_ocr
         self.explorer = explorer
         self.codex_directory = codex_directory
         self.codex_session_directory = codex_session_directory
@@ -91,6 +93,20 @@ class WorkspacePage(QWebEnginePage):
                 except VoiceError as exc:
                     detail = {"error": str(exc)}
             self.publish_selection("voice-import", detail)
+        elif action == "/native/picker/ocr-file" and self.choose_ocr is not None:
+            extensions = " ".join(f"*{suffix}" for suffix in OCR_FILE_TYPES)
+            path, _ = QFileDialog.getOpenFileName(self.parent(), "Choose a file for OCR", "",
+                                                  f"PDF and images ({extensions})")
+            detail = {}
+            if path:
+                try:
+                    self.choose_ocr(path)
+                    detail = {"selected": True}
+                except VoiceError as exc:
+                    detail = {"error": str(exc)}
+                except OSError:
+                    detail = {"error": "Could not read the selected OCR file."}
+            self.publish_selection("ocr-file", detail)
         elif action == "/native/picker/music-files" and self.choose_music_files is not None:
             paths, _ = QFileDialog.getOpenFileNames(self.parent(), "Add MP3 files", "", "MP3 files (*.mp3)")
             detail = {}
@@ -205,7 +221,7 @@ class WorkspacePage(QWebEnginePage):
 class WorkspaceWindow(QMainWindow):
     def __init__(self, origin, token, app, *, choose_recordings=None, choose_prompt=None, explorer=None,
                  codex_directory=None, codex_session_directory=None, allow_web_frame=None, codex_picker_root=None,
-                 choose_music_files=None):
+                 choose_music_files=None, choose_ocr=None):
         super().__init__()
         self.setWindowTitle("Voice Harness Monitor")
         self.resize(1240, 800)
@@ -213,7 +229,8 @@ class WorkspaceWindow(QMainWindow):
         self.web_view = QWebEngineView(self)
         self.web_view.setPage(WorkspacePage(self.profile, QUrl(origin), self.web_view, choose_recordings, choose_prompt,
                                             explorer, codex_directory, codex_session_directory, allow_web_frame,
-                                            codex_picker_root=codex_picker_root, choose_music_files=choose_music_files))
+                                            codex_picker_root=codex_picker_root, choose_music_files=choose_music_files,
+                                            choose_ocr=choose_ocr))
         self.web_view.page().fullscreen_requested.connect(self.toggle_fullscreen)
         fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
         fullscreen_shortcut.setAutoRepeat(False)

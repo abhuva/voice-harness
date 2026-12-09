@@ -24,6 +24,7 @@ import { fileExplorer } from "./file_explorer.js";
 import { codeGraphPanel } from "./code_graph.js";
 import { basesPanel } from "./bases.js";
 import { supernotePanel } from "./supernote.js";
+import { ocrPanel } from "./ocr.js";
 import { webViewer } from "./web_viewer.js";
 import { musicPlayer } from "./music_player.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
@@ -320,6 +321,7 @@ async function start() {
     tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox"), () => store.openPanel("taskSettings")),
     taskSettings: taskSettings(request, store, editors),
     supernote: supernotePanel(request),
+    ocr: ocrPanel(request),
     webViewer: browser.type,
     musicPlayer: musicPlayer(request),
   };

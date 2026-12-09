@@ -75,3 +75,4 @@ reviewed: 2026-12-02
 | [ADR-066 Save explicitly refreshed Kindroid history](066-kindroid-history-refresh.md) | Accepted |
 | [ADR-067 Use word times for hands-free finish when available](067-use-word-times-for-hands-free-finish.md) | Accepted |
 | [ADR-068 Play local MP3s through a headless playlist module](068-local-mp3-player.md) | Accepted |
+| [ADR-069 Convert local documents in Monitor's OCR panel](069-local-monitor-ocr.md) | Accepted |

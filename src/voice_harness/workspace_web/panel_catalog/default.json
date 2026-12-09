@@ -15,6 +15,7 @@
       "bases",
       "codeGraph",
       "supernote",
+      "ocr",
       "webViewer",
       "musicPlayer"
     ]

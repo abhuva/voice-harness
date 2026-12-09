@@ -1,0 +1,7 @@
+{
+  "id": "ocr",
+  "title": "OCR",
+  "category": "Files",
+  "summary": "Recognize a local PDF or image and inspect Markdown, JSON, and HTML exports.",
+  "tags": ["ocr", "docling", "pdf", "scan"]
+}
