@@ -40,10 +40,6 @@ def action(message):
     return {}
 
 
-def valid_volume(value):
-    return type(value) is int and 0 <= value <= 200
-
-
 def client_address(request):
     forwarded = request.headers.get("X-Forwarded-For", "").rsplit(",", 1)[-1].strip()
     try:
@@ -164,9 +160,6 @@ class PhoneGateway:
                 raise VoiceError("Choose push-to-talk or WebRTC.")
             if self.active is not None:
                 raise VoiceError("Another phone call is already active.")
-            volume = connect.get("reply_volume")
-            if volume is not None and not valid_volume(volume):
-                raise VoiceError("Choose a reply volume from 0% to 200%.")
             clip = None
             if playing:
                 if not isinstance(connect.get("offer"), str):
@@ -174,8 +167,6 @@ class PhoneGateway:
                 clip = self.chat.last_reply_audio(login, session_id)
                 if clip is None:
                     raise VoiceError("The original audio for this reply is no longer available.")
-                if volume is None:
-                    volume = 100
             retain = None
             if not playing:
                 def retain(call_session, ident, data):
@@ -186,7 +177,7 @@ class PhoneGateway:
                 offer = connect.get("offer")
                 if not isinstance(offer, str):
                     raise VoiceError("The phone did not send a WebRTC audio offer.")
-                peer = PhonePeer(audio, self.ice_address, clip=clip, volume=volume)
+                peer = PhonePeer(audio, self.ice_address, clip=clip)
                 answer = await asyncio.wait_for(peer.answer(offer), timeout=8)
                 await socket.send_json({"type": "answer", "sdp": answer})
                 await asyncio.wait_for(peer.connected.wait(), timeout=12)
@@ -208,14 +199,9 @@ class PhoneGateway:
                     if not audio.feed(message.data):
                         break
                     continue
-                data = action(message)
-                command = data.get("type")
+                command = action(message).get("type")
                 if command == "hangup":
                     break
-                if command == "reply_volume" and peer is not None and peer.reply.volume is not None:
-                    volume = data.get("percent")
-                    if valid_volume(volume):
-                        peer.reply.volume = volume
                 if mode == "ptt" and command in ("press", "release", "cancel"):
                     if not audio.feed(command):
                         break
