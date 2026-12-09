@@ -1,0 +1,73 @@
+.ocr-panel, .ocr-results {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.ocr-panel [hidden], .ocr-panel [role="status"]:empty {
+  display: none;
+}
+
+.ocr-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ocr-filename {
+  flex: 1 1 100px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ocr-panel [role="status"] {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ocr-results {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.ocr-results [aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.ocr-source, .ocr-html {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ocr-source {
+  margin: 0;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.ocr-html {
+  user-select: text;
+}
+
+.ocr-html img {
+  max-width: 100%;
+  height: auto;
+}
+
+.ocr-html table {
+  border-collapse: collapse;
+}
+
+.ocr-html td, .ocr-html th {
+  border: 1px solid var(--line);
+  padding: 5px 8px;
+}
+
+.ocr-html-source {
+  margin-top: 8px;
+}

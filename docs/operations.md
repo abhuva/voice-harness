@@ -377,6 +377,38 @@ editor panels are temporary within the Monitor session.
 The editor supports UTF-8 files up to 1 MiB, including common text and
 source file extensions and names such as README and LICENSE.
 
+## OCR a PDF or image
+
+Open **OCR** in Monitor, choose a PDF or image, then select **Run OCR**.
+On a customized sidebar, open **Navigation**, find **OCR** in the **Files**
+category of **Modules**, and open it from there.
+
+Monitor uses the Windows installation in `%LOCALAPPDATA%\DoclingV2` and
+selects the installed Granite Docling V2 500M checkpoint explicitly. The
+conversion runs offline on CUDA. It can run with the voice host stopped.
+The status shows model loading, recognition, and export. Use **Cancel** to
+stop the current run.
+
+After conversion, use **Markdown**, **JSON**, or **HTML** to switch between
+outputs. **HTML source** shows the generated file as text below its preview.
+The full exports for the most recent run are saved under `var/ocr` in the
+Monitor checkout. Large exports show the first 8 MiB in the panel. Copy
+exports out of this folder if you want to keep them across OCR runs.
+Closing Monitor during OCR ends the run and retains its interruption status.
+
+### Verify OCR
+
+The offline fixture in `test_workspace_ocr.py` opens the panel, exercises the
+native picker, and checks cancellation, interruption recovery, and all three
+output views with synthetic results. It also checks that HTML content stays inert.
+
+For installed acceptance, run `.\scripts\test.ps1 -Pattern test_workspace_ocr.py
+-LocalModels` with the Monitor runtime and the local Docling installation.
+The installed fixture recognizes a synthetic image and scanned PDF through the
+panel and checks the selected model and all three exports. To assess quality on
+a representative scan, run it from the panel and compare the extracted text,
+reading order, and tables with the source.
+
 ## Import a Supernote notebook
 
 The Windows Monitor launcher installs the notebook renderer during runtime

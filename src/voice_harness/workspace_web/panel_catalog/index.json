@@ -11,6 +11,7 @@
   "bases",
   "codeGraph",
   "supernote",
+  "ocr",
   "webViewer",
   "sessions",
   "dbMeters",

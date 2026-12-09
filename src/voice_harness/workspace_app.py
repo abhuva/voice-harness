@@ -29,6 +29,7 @@ from .workspace_documents import DocumentChanged, EDITOR_REQUEST_LIMIT, Workspac
 from .workspace_images import IMAGE_REQUEST_LIMIT, WorkspaceImages, cover_preview
 from .workspace_layouts import REQUEST_LIMIT, WorkspaceLayouts
 from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, WorkspaceNavigation
+from .workspace_ocr import WorkspaceOCR
 from .workspace_preferences import WorkspacePreferences
 from .workspace_websites import FRAME_SOURCES, WorkspaceWebsites
 from .task_documents import publish_documents
@@ -65,6 +66,8 @@ ASSETS = {
     "/tasks.css": ("tasks.css", "text/css"),
     "/supernote.js": ("supernote.js", "text/javascript"),
     "/supernote.css": ("supernote.css", "text/css"),
+    "/ocr.js": ("ocr.js", "text/javascript"),
+    "/ocr.css": ("ocr.css", "text/css"),
     "/workspace_controls.js": ("workspace_controls.js", "text/javascript"),
     "/workspace_desktop.js": ("workspace_desktop.js", "text/javascript"),
     "/workspace_images.js": ("workspace_images.js", "text/javascript"),
@@ -153,6 +156,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.codex = CodexBridge(root / "var")
         self.processes = ProcessReadings(ProcessSampler(root.resolve(), self.voice_processes, self.codex.local_processes))
         self.supernote = SupernoteImport(root / "var" / "supernote" / "inbox.sqlite3")
+        self.ocr = WorkspaceOCR(root / "var" / "ocr")
         self.import_lock = Lock()
         self.import_selection = None
         self.prompt_file = None
@@ -161,6 +165,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.processes.close()
         self.code_graph.close()
         self.supernote.close()
+        self.ocr.close()
         self.explorer.close()
         super().server_close()
 
@@ -256,6 +261,20 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if not self.authorized():
                 return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
             return self.server.codex.relay(self)
+        if self.path == "/api/ocr" or self.path.startswith("/api/ocr/"):
+            if not self.authorized():
+                return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
+            try:
+                if self.path == "/api/ocr":
+                    return self.json(200, self.server.ocr.current())
+                job, extension = self.path.removeprefix("/api/ocr/").split("/")
+                return self.json(200, self.server.ocr.result(job, extension))
+            except VoiceError as exc:
+                return self.json(409, {"error": str(exc)})
+            except ValueError:
+                return self.json(400, {"error": "Invalid OCR result request."})
+            except OSError:
+                return self.json(500, {"error": "Could not read the local OCR result."})
         if self.path == "/api/supernote" or self.path.startswith("/api/supernote/page/"):
             if not self.authorized():
                 return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
@@ -359,7 +378,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
                                       "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph", "/api/bases",
-                                      "/api/web-viewer")
+                                      "/api/web-viewer", "/api/ocr")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -411,6 +430,9 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, graph.index.query(data))
             if self.path == "/api/tasks":
                 return self.task_command(data)
+            if self.path == "/api/ocr":
+                result = self.server.ocr.change(data)
+                return self.json(202 if data["action"] == "start" else 200, result)
             if self.path == "/api/bases":
                 return self.json(200, self.bases_command(data))
             if self.path == "/api/supernote":
@@ -552,7 +574,8 @@ def main():
                                  choose_prompt=server.select_prompt_file, explorer=server.explorer,
                                  codex_directory=server.codex.local_worktree_root,
                                  codex_session_directory=server.codex.local_session_root,
-                                 allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root)
+                                 allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root,
+                                 choose_ocr=server.ocr.select)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:
