@@ -33,7 +33,7 @@ function showPhase(call, text) {
     : /^(recording|dictating|speech detected)/i.test(text) ? "Recording"
     : /^(transcribing|finishing your transcript|audio buffered)/i.test(text) ? "Transcribing"
     : /^(playing|finishing reply)/i.test(text) ? "Playing"
-    : /^(waiting for|receiving|generating|draft ready)/i.test(text) ? "Waiting"
+    : /^(waiting for|receiving|generating|draft ready|buffering reply|refilling reply)/i.test(text) ? "Waiting"
     : "Connecting";
   if (call.phase !== "Listening") stopReplay(call);
   phase.textContent = call.replayUrl && !replayAudio.paused ? "Replaying" : call.phase;

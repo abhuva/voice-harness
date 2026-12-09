@@ -171,7 +171,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         meter = lambda *_: None
         preferences = SimpleNamespace(speed=1.0, bass=0, mid=0, treble=0)
         synth = SimpleNamespace(render=lambda *_: PCM(OUTPUT_RATE, tone(OUTPUT_RATE, 10).tobytes()))
-        speaker = SynthesizedSpeech(synth, (self.receiver or phone).playback(preferences, meter))
+        speaker = SynthesizedSpeech(synth, (self.receiver or phone).playback(preferences, meter), buffered_reply=True)
         provider = SimpleNamespace(send=self.send)
         mic = phone.microphone(meter)
         def recognize(*_):

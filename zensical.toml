@@ -77,6 +77,8 @@ nav = [
         { "067 · Word times for hands-free finish" = "adr/067-use-word-times-for-hands-free-finish.md" },
         { "068 · Local MP3 player" = "adr/068-local-mp3-player.md" },
         { "069 · Local OCR in Monitor" = "adr/069-local-monitor-ocr.md" },
+        { "070 · Finish after the last credible speech" = "adr/070-finish-after-last-speech.md" },
+        { "071 · Buffer playable call audio" = "adr/071-buffer-live-call-replies.md" },
     ] },
 ]
 

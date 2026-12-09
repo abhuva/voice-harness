@@ -195,7 +195,7 @@ class CallOperation:
                             else AudioPlayback(self.playback, speaker_level, reference=reference))
                     with self._playback_lock:
                         sink.settings = self.playback
-                        self.speaker = SynthesizedSpeech(model, sink)
+                        self.speaker = SynthesizedSpeech(model, sink, buffered_reply=True)
                 replay = (self.phone.record_reply if self.phone is not None and
                           not (self.desktop_phone_output or self.receiver) else lambda _: nullcontext())
                 run_call(microphone, recognize, self.speaker, provider, harness.state,

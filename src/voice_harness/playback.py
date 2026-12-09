@@ -53,6 +53,8 @@ class AudioPlayback:
                 if played is not None and not stop.is_set():
                     played(index)
             if started and not stop.is_set():
+                if played is None:
+                    stage("Finishing reply playback")
                 device.stop()
                 drained = True
         except (OSError, sd.PortAudioError):

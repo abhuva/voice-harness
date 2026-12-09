@@ -264,7 +264,7 @@ class BargeAudioTests(unittest.TestCase):
                 else:
                     self.assertIn("Keep these words [...]", windows[1])
 
-    def capture_hands_free_fixture(self, pattern, *, phone):
+    def capture_hands_free_fixture(self, pattern, *, phone, settings=None, recognizer=None):
         meter = Mock()
         if phone:
             device = PhoneAudio("rtc")
@@ -293,26 +293,27 @@ class BargeAudioTests(unittest.TestCase):
                 return None
             level, missing = item
             at += (1 + missing) * FRAME_SECONDS
-            feed(np.full((FRAME_SAMPLES, 1), level, dtype=np.int16), at, missing)
+            samples = np.full((FRAME_SAMPLES, 1), level, dtype=np.int16) if np.isscalar(level) else level
+            feed(samples, at, missing)
             received += 1
             return read_frame(stop)
 
         drafts = []
         phrases = {2000: "Two words", 4000: "Keep these words", 5000: "the rest too"}
-        recognizer = SimpleNamespace(transcribe=lambda pcm: phrases.get(int(pcm.max()), ""))
+        recognizer = recognizer or SimpleNamespace(transcribe=lambda pcm: phrases.get(int(pcm.max()), ""))
         with (open_device, microphone.open(), patch.object(device, "read", side_effect=read),
               patch("voice_harness.dictation.ThreadPoolExecutor", ImmediateDecoder)):
             text = capture_turn(microphone, lambda *_: nullcontext(recognizer),
-                                CallInput(chunk=0.1, finish=0.4), Event(), Mock(), drafts.append,
+                                settings or CallInput(chunk=0.1, finish=0.4), Event(), Mock(), drafts.append,
                                 capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
                                 hands_free=True)
         return text, drafts, received
 
     def test_recognized_words_finish_desktop_dictation_under_constant_noise(self):
         for finish, extra, expected, endpoint in (
-            (4.0, False, "Starting our call and also", 45),
-            (4.0, True, "Starting our call and also this", 70),
-            (3.0, False, "Starting our call and also", 35),
+            (4.0, False, "Starting our call and also", 70),
+            (4.0, True, "Starting our call and also this", 77),
+            (3.0, False, "Starting our call and also", 60),
         ):
             with self.subTest(finish=finish, extra=extra):
                 levels = ([4000] * 5 + [0] * 24 + [4500] + [0] * 6 +
@@ -333,7 +334,38 @@ class BargeAudioTests(unittest.TestCase):
                                           reply_pending=lambda: False, hands_free=True)
                 self.assertEqual(result, expected)
                 self.assertGreaterEqual(device.read.call_count, endpoint * 10)
-                self.assertLessEqual(device.read.call_count, (endpoint + 2) * 10)
+                self.assertLessEqual(device.read.call_count, (endpoint + 3) * 10)
+
+    def test_unrecognized_hum_keeps_an_established_turn_open_in_steady_noise(self):
+        rng = np.random.default_rng(42)
+        fan = rng.integers(-450, 450, (FRAME_SAMPLES, 1), dtype=np.int16)
+        tone = (850 * np.sin(2 * np.pi * 180 * np.arange(24 * FRAME_SAMPLES) / 16000)).astype(np.int16)
+        hum = tone.reshape(-1, FRAME_SAMPLES, 1) + fan
+        # A hesitation at 3.36 s carries the turn past its original 4.5 s
+        # deadline, even when the recognizer returns no text for it.
+        levels = [4000] * 50 + [fan] * 286 + list(hum) + [fan] * 190 + [5000] * 40 + [fan] * 460
+        for phone in (False, True):
+            with self.subTest(phone=phone):
+                result, _, received = self.capture_hands_free_fixture(
+                    [(level, 0) for level in levels], phone=phone, settings=CallInput())
+                self.assertEqual(result, "Keep these words the rest too")
+                self.assertTrue(990 <= received <= 1020, received)
+
+    def test_steady_noise_with_hallucinated_words_only_gets_one_brief_grace(self):
+        class NoisyRecognizer:
+            def transcribe_timed(self, pcm):
+                if pcm.max() == 4000:
+                    return "Starting our call", (0.18, 0.31, 0.44)
+                return "mhhh okay", (0.1, len(pcm) / 16000)
+
+        levels = [4000] * 50 + [300] * 620
+        for phone in (False, True):
+            with self.subTest(phone=phone):
+                text, _, received = self.capture_hands_free_fixture(
+                    [(level, 0) for level in levels], phone=phone,
+                    settings=CallInput(), recognizer=NoisyRecognizer())
+                self.assertTrue(text.startswith("Starting our call"))
+                self.assertTrue(494 <= received <= 524, received)
 
     def test_word_timestamps_keep_the_finish_window_independent_of_loud_tail_noise(self):
         class TimestampedRecognizer:
@@ -354,7 +386,7 @@ class BargeAudioTests(unittest.TestCase):
             self.assertEqual(result, "Starting our call")
             endings.append(device.read.call_count)
         self.assertEqual(endings, [endings[0]] * 4)
-        self.assertTrue(418 <= endings[0] <= 430, endings)
+        self.assertTrue(444 <= endings[0] <= 474, endings)
 
     def test_speech_buffered_after_the_deadline_can_extend_the_desktop_turn(self):
         deadline_result = Future()
@@ -386,6 +418,37 @@ class BargeAudioTests(unittest.TestCase):
         self.assertEqual(result, "Starting our call I am still speaking")
         self.assertGreaterEqual(device.read.call_count, 890)
         self.assertLessEqual(device.read.call_count, 910)
+
+    def test_follow_up_during_final_check_gets_its_own_finish_pause(self):
+        release_at = {500: 510, 520: 560}
+        delayed = {}
+
+        class DelayedDecoder(ImmediateDecoder):
+            def submit(self, operation, *args):
+                if operation.__name__ == "decode" and args[-2] in release_at:
+                    future = Future()
+                    delayed[release_at[args[-2]]] = (future, operation, args)
+                    return future
+                return super().submit(operation, *args)
+
+        def finish_old_decode(index):
+            if index in release_at.values():
+                future, operation, args = delayed.pop(index)
+                future.set_result(operation(*args))
+
+        # A burst at 4.1 s has used the brief grace. New speech starts at
+        # 5.2 s, just after the final check submits its buffered audio.
+        levels = [4000] * 5 + [0] * 36 + [350] + [0] * 10 + [5000] * 4 + [0] * 4 + [6000] * 4 + [0] * 60
+        mic, device = self.finish_input(levels, finish_old_decode)
+        phrases = {4000: "Starting our call", 5000: "still speaking", 6000: "and this too"}
+        recognizer = SimpleNamespace(transcribe=lambda pcm: phrases.get(int(pcm.max()), ""))
+        with patch("voice_harness.dictation.ThreadPoolExecutor", DelayedDecoder):
+            result = capture_turn(mic, lambda *_: nullcontext(recognizer),
+                                  CallInput(chunk=0.3, paragraph=10.0), Event(), Mock(), Mock(),
+                                  capture_started=Mock(), speech_started=Mock(), reply_pending=lambda: False,
+                                  hands_free=True)
+        self.assertEqual(result, "Starting our call still speaking and this too")
+        self.assertTrue(1040 <= device.read.call_count <= 1070, device.read.call_count)
 
     def test_pending_recognition_can_extend_the_desktop_turn(self):
         checking, release, recorded_past_deadline = Event(), Event(), Event()

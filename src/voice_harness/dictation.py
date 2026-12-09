@@ -10,34 +10,76 @@ from threading import Event
 from .chunks import PauseChunks
 from .contracts import DICTATION_BLOCK_FRAMES, VoiceError
 from .echo import FRAME_SECONDS
+from .speech_activity import SpeechActivity
 
 
 WORDS = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 AUDIO_GAP = "[...]"
 TURN_WORDS = 3
+WORD_SUPPORT_TOLERANCE = round(0.2 / FRAME_SECONDS)
 
 
 class SpeechFinish:
-    def __init__(self, seconds):
+    def __init__(self, seconds, threshold):
         self.window = round(seconds / FRAME_SECONDS)
-        self.recent_words = deque(maxlen=TURN_WORDS)
+        self.grace = min(self.window, round(0.5 / FRAME_SECONDS))
+        self.activity = SpeechActivity(threshold)
+        self.support = deque()
         self.restart_at = 0
         self.through = 0
+        self.last_speech = 0
+        self.last_uncertain = 0
+        self.checked_deadline = 0
 
     def break_at(self, position):
         self.restart_at = position
         self.through = position
-        self.recent_words.clear()
+        self.support.clear()
+        self.activity.reset()
+        self.last_speech = self.last_uncertain = 0
 
-    def decoded(self, through, word_positions):
+    def observe(self, block, start, repaired):
+        activity = self.activity.observe(block, start, repaired)
+        if activity is not None:
+            first, last, supports_word, voiced = activity
+            if supports_word:
+                self.support.append((first, last))
+            if voiced:
+                self.last_speech = max(self.last_speech, last)
+            else:
+                self.last_uncertain = max(self.last_uncertain, last)
+
+    def decoded(self, through, start, word_positions, timed, confirmed_here):
         if through <= self.restart_at:
             return
         self.through = through
-        self.recent_words.extend(word_positions)
+        if word_positions:
+            # Match words to a local change in the audio. Text-only results
+            # can use supporting sound anywhere in their chunk.
+            support = [(first, last) for first, last in self.support if last > start and first < through]
+            latest = word_positions[-1]
+            if timed:
+                supported = next((word for word in reversed(word_positions)
+                                  if any(first - WORD_SUPPORT_TOLERANCE <= word <= last + WORD_SUPPORT_TOLERANCE
+                                         for first, last in support)), 0)
+            else:
+                supported = support[-1][1] if support else 0
+                if supported and 0 <= latest - supported <= WORD_SUPPORT_TOLERANCE:
+                    supported = latest
+            if confirmed_here and (timed or not supported):
+                supported = latest
+            self.last_speech = max(self.last_speech, supported)
+            if not supported or (timed and supported < latest):
+                self.last_uncertain = max(self.last_uncertain, latest)
+        while self.support and self.support[0][1] <= through:
+            self.support.popleft()
 
-    def deadline(self, onset):
-        oldest = self.recent_words[0] if len(self.recent_words) == self.recent_words.maxlen else onset
-        return max(oldest, self.restart_at) + self.window
+    def deadline(self, onset, confirmed):
+        anchor = max(onset, self.restart_at, self.last_speech if confirmed else 0)
+        deadline = anchor + self.window
+        if confirmed and self.last_uncertain > anchor and self.last_uncertain >= deadline - self.grace:
+            deadline += self.grace
+        return deadline
 
 
 def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, capture_started, speech_started,
@@ -52,7 +94,7 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
     captured = Event()
     opening = None
     chars = 0
-    finish = SpeechFinish(settings.finish) if hands_free else None
+    finish = SpeechFinish(settings.finish, settings.threshold) if hands_free else None
 
     class DecodeCancellation:
         def is_set(self):
@@ -83,11 +125,13 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
         text, word_ends = timed(recognizer, samples) if timed else (recognizer.transcribe(samples), ())
         text = text.strip()
         count = len(WORDS.findall(text)) if finish is not None or not confirmed else 0
-        if word_ends and len(word_ends) == count:
-            offsets = (round(end / FRAME_SECONDS) for end in word_ends[-TURN_WORDS:])
+        has_times = bool(word_ends) and len(word_ends) == count
+        if has_times:
+            offsets = (round(end / FRAME_SECONDS) for end in word_ends)
             positions = tuple(min(through, audio_start + offset - bisect_left(repaired, offset)) for offset in offsets)
         else:
-            positions = (speech_at,) * min(count, TURN_WORDS)
+            positions = (speech_at,) if count else ()
+        confirmed_here = False
         if text and not stop.is_set() and not abandoned.is_set():
             if not confirmed:
                 if phrase != phrase_id:
@@ -97,14 +141,14 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
             separator = ("\n\n" if previous != paragraph else " ") if parts else ""
             append_text(separator, text)
             previous = paragraph
-            if not confirmed:
-                if words < TURN_WORDS:
-                    return through, positions
+            if not confirmed and words >= TURN_WORDS:
                 speech_started()
                 confirmed = True
+                confirmed_here = True
                 stage("Finishing your transcript" if captured.is_set() else "Recording · pause to finish")
-            draft("".join(parts))
-        return through, positions
+            if confirmed:
+                draft("".join(parts))
+        return through, audio_start, positions, has_times, confirmed_here
 
     lease = ExitStack()
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="dictation") as decoder:
@@ -161,20 +205,21 @@ def capture_turn(microphone, open_recognizer, settings, stop, stage, draft, *, c
             chunks.accept(block, active, repaired)
             if finish is None:
                 return None
+            finish.observe(block, before, repaired)
             if chunks.onset is None:
                 return False
-            deadline = finish.deadline(chunks.onset)
+            deadline = finish.deadline(chunks.onset, confirmed)
             # With a very short pause setting, allow a usable first decode.
             if before < deadline <= chunks.position and (
                     finish.through or finish.window >= 10 * DICTATION_BLOCK_FRAMES):
                 chunks.flush()
             if pending or finish.through < deadline:
                 return False
-            # Check the final buffered chunk while the device queues incoming frames.
-            chunks.flush()
-            if pending:
-                settle_decode()
-            return finish.through >= finish.deadline(chunks.onset)
+            if chunks.position > finish.through and (finish.checked_deadline != deadline or finish.support):
+                # Check the buffered tail once, then check again if fresh audio could support a word.
+                finish.checked_deadline = deadline
+                chunks.flush()
+            return not pending
 
         try:
             ended = microphone.capture(settings, stop, stage, accept,
