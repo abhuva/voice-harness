@@ -24,8 +24,10 @@ from voice_harness.contracts import VoiceError
 from voice_harness.code_graph import git
 from voice_harness.codex_service import CodexServer
 from voice_harness.local_file_updates import replace_document
-from voice_harness.monitor_ipc import MonitorServer
+from voice_harness.monitor_ipc import MonitorServer, socket_name
 from voice_harness.harness import Harness
+from voice_harness.music_player import MusicPlayer
+from voice_harness.music_service import MusicService
 from voice_harness.state import State
 from voice_harness.supernote_device import DeviceEntry
 from voice_harness.supernote_render import RenderedPage
@@ -33,6 +35,7 @@ from voice_harness.workspace_app import WorkspaceServer
 from voice_harness.workspace_documents import DocumentChanged, WorkspaceDocuments
 from voice_harness.workspace_host import STARTUP_TIMEOUT, WorkspaceHost
 from voice_harness.workspace_images import cover_preview
+from voice_harness.workspace_music import WorkspaceMusic
 
 try:
     from voice_harness.workspace_window import WorkspaceWindow
@@ -142,6 +145,122 @@ class WorkspaceTests(unittest.TestCase):
         path = self.root / name
         self.assertTrue(image.save(str(path)))
         return path
+
+    def music_fixture(self, output):
+        player = MusicPlayer(self.root / "playlist.sqlite3", output)
+        service = MusicService(player, Mock())
+        listener = MonitorServer(self.root, service, name=socket_name(self.root, "music"))
+        self.addCleanup(listener.close)
+        self.server.music = WorkspaceMusic(self.root, launch=lambda _: False)
+        return player
+
+    def test_music_api_requires_authentication_and_accepts_only_track_commands(self):
+        output = Mock()
+        self.music_fixture(output)
+        endpoint = "/api/music-player"
+        self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "add", "paths": ["private.mp3"]})[0], 409)
+        self.assertEqual(self.request("PUT", endpoint, {"action": "play", "path": "private.mp3"})[0], 409)
+        token = self.server.music.select([str(self.root / "Fixture.mp3")])
+        add = {"action": "add", "selection": token}
+        self.assertEqual(self.request("PUT", endpoint, add)[0], 200)
+        self.assertEqual(self.request("PUT", endpoint, add)[0], 409)
+        code, result = self.request("GET", endpoint)
+        self.assertEqual(code, 200)
+        track, = result["tracks"]
+        self.assertEqual(track, {"id": track["id"], "name": "Fixture.mp3"})
+        output.state.return_value = "playing"
+        self.assertEqual(self.request("PUT", endpoint, {"action": "play", "id": track["id"]})[1]["state"], "playing")
+        output.start.assert_called_once()
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_music_panel_adds_multiple_files_and_reopens_without_stopping_output(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        output = Mock()
+        output.state.return_value = "playing"
+        player = self.music_fixture(output)
+        paths = [str(self.root / "First & second.MP3"), str(self.root / "Third.mp3")]
+        picker = self.enterContext(patch("voice_harness.workspace_window.QFileDialog.getOpenFileNames",
+                                         side_effect=[([], ""), (paths, "MP3 files (*.mp3)")]))
+        def open_window():
+            window = WorkspaceWindow(self.server.origin, self.server.token, self.app,
+                                     choose_music_files=self.server.music.select)
+            self.addCleanup(lambda: sip.delete(window) if not sip.isdeleted(window) else None)
+            window.show()
+            window.load_workspace()
+            return window
+
+        window = open_window()
+
+        def javascript(source):
+            return run_javascript(window.web_view.page(), source)
+
+        def wait_for(source):
+            deadline = monotonic() + 6
+            while not javascript(source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        add = "document.querySelector('.music-toolbar button')"
+        play = "document.querySelector('.music-toolbar button:nth-child(2)')"
+        status = "document.querySelector('.music-player [role=status]')"
+        launch = "document.querySelector('#workspace-sidebar [data-panel=musicPlayer]')"
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        wait_for(f"Boolean({launch})")
+        javascript(f"{launch}.click()")
+        wait_for(f"{status}?.textContent === 'No tracks yet.'")
+
+        def click(control):
+            x, y = javascript(f"""(() => {{
+                const box = {control}.getBoundingClientRect();
+                return [box.x + box.width / 2, box.y + box.height / 2];
+            }})()""")
+            QTest.mouseClick(window.web_view.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(round(x), round(y)))
+
+        click(add)
+        wait_for(f"{add}?.disabled === false")
+        self.assertEqual(picker.call_count, 1)
+        self.assertEqual(player.snapshot()["tracks"], [])
+        click(add)
+        wait_for("document.querySelectorAll('.music-playlist li').length === 2")
+        self.assertEqual(picker.call_args.args[-1], "MP3 files (*.mp3)")
+        self.assertEqual(javascript("[...document.querySelectorAll('.music-playlist li button:first-child')]"
+                                    ".map(button => button.textContent)"), [Path(path).name for path in paths])
+        output.start.assert_not_called()
+
+        javascript(f"{play}.click()")
+        wait_for(f"{play}?.textContent === 'Pause'")
+        output.pause.side_effect = lambda: setattr(output.state, "return_value", "paused")
+        javascript(f"{play}.click()")
+        wait_for(f"{status}?.textContent === 'Paused'")
+        output.play.side_effect = lambda: setattr(output.state, "return_value", "playing")
+        javascript(f"{play}.click()")
+        wait_for(f"{status}?.textContent === 'Playing'")
+        stop_count = output.stop.call_count
+        javascript("""document.querySelector('[role=tab][data-type=musicPlayer] [data-trellis-part=tab-close]').click()""")
+        wait_for("!document.querySelector('.music-player')")
+        self.assertEqual(output.stop.call_count, stop_count)
+        javascript(f"{launch}.click()")
+        wait_for(f"{status}?.textContent === 'Playing'")
+        self.assertEqual(javascript("document.querySelector('.music-playlist [aria-current=true]').textContent"),
+                         Path(paths[0]).name)
+        sip.delete(window)
+        self.server.shutdown()
+        self.server = self.launch()
+        self.server.music = WorkspaceMusic(self.root, launch=lambda _: False)
+        window = open_window()
+        wait_for("document.querySelector('#workspace-sidebar-toggle')?.disabled === false")
+        if javascript("document.querySelector('#workspace-sidebar').hidden"):
+            javascript("document.querySelector('#workspace-sidebar-toggle').click()")
+        wait_for(f"Boolean({launch})")
+        javascript(f"{launch}.click()")
+        wait_for(f"{status}?.textContent === 'Playing'")
+        self.assertEqual(output.stop.call_count, stop_count)
+        javascript("document.querySelector('.music-toolbar button:last-child').click()")
+        wait_for(f"{status}?.textContent === '2 tracks'")
 
     def test_bases_previews_scale_and_apply_jpeg_orientation(self):
         image = QImage(800, 400, QImage.Format.Format_RGB32)
@@ -2772,8 +2891,8 @@ views:
                  " && document.querySelector('#host-control-error').hidden")
         self.assertEqual(javascript("Array.from(document.querySelectorAll('[data-navigation-group=voice] button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
-        expected = ["Nodes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS", "File Explorer",
-                    "Code Graph", "Supernote", "Web Viewer",
+        expected = ["Nodes", "Processes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
+                    "File Explorer", "Bases", "Code Graph", "Supernote", "Web Viewer", "Music Player",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Agent Skills",

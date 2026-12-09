@@ -56,7 +56,7 @@ try {
     & $uv.Source pip install --python $monitorPython @installOptions 'supernotelib==0.7.3' 'PyYAML>=6,<7'
     if ($LASTEXITCODE) { throw 'Could not install the Supernote and Bases dependencies. Launch Monitor again to retry setup.' }
     if (!(Test-MonitorRuntime $runtime)) {
-        throw 'The Monitor environment could not load Qt WebEngine, Supernote or PyYAML. Launch Monitor again to retry setup.'
+        throw 'The Monitor environment could not load Qt WebEngine, Qt Multimedia, Supernote or PyYAML. Launch Monitor again to retry setup.'
     }
 } finally {
     $lock.Dispose()

@@ -1,0 +1,7 @@
+{
+  "id": "musicPlayer",
+  "title": "Music Player",
+  "category": "Audio",
+  "summary": "Play a saved playlist of local MP3 files.",
+  "tags": ["music", "mp3", "playlist"]
+}

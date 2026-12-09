@@ -5,7 +5,7 @@ status: accepted
 reviewed: 2026-12-09
 ---
 
-# ADR-068 Convert local documents in Monitor's OCR panel
+# ADR-069 Convert local documents in Monitor's OCR panel
 
 Marc requested a test panel for the newly installed Granite Docling V2 model.
 The operator selects one local PDF or image in a native picker. A separate

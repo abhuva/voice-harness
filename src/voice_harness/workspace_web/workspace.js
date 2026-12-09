@@ -26,6 +26,7 @@ import { basesPanel } from "./bases.js";
 import { supernotePanel } from "./supernote.js";
 import { ocrPanel } from "./ocr.js";
 import { webViewer } from "./web_viewer.js";
+import { musicPlayer } from "./music_player.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { tasksPanel } from "./tasks.js";
 import { taskSettings } from "./task_settings.js";
@@ -322,6 +323,7 @@ async function start() {
     supernote: supernotePanel(request),
     ocr: ocrPanel(request),
     webViewer: browser.type,
+    musicPlayer: musicPlayer(request),
   };
   const host = document.getElementById("workspace");
   const types = zoomablePanels(host, { ...launchers, [FILE_EDITOR]: editors.type });

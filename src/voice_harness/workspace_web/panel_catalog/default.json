@@ -16,7 +16,8 @@
       "codeGraph",
       "supernote",
       "ocr",
-      "webViewer"
+      "webViewer",
+      "musicPlayer"
     ]
   },
   {
