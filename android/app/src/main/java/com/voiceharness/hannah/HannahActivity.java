@@ -30,7 +30,6 @@ import android.widget.Chronometer;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -292,26 +291,6 @@ public final class HannahActivity extends Activity {
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setPadding(dp(24), dp(12), dp(24), 0);
-
-        int initialVolume = service.replyVolume();
-        TextView label = text("Reply volume · " + initialVolume + "%", 16, INK);
-        controls.addView(label);
-        SeekBar volume = new SeekBar(this);
-        volume.setContentDescription("Reply volume");
-        volume.setMax(ReplyVolume.MAX);
-        volume.setKeyProgressIncrement(10);
-        volume.setProgress(initialVolume);
-        volume.setMinimumHeight(dp(48));
-        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int percent, boolean fromUser) {
-                setText(label, "Reply volume · " + percent + "%");
-                if (fromUser && service != null) service.setReplyVolume(percent);
-            }
-
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        controls.addView(volume, new LinearLayout.LayoutParams(-1, dp(48)));
 
         Switch speaker = new Switch(this);
         speaker.setText("Use phone speaker");

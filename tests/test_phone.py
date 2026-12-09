@@ -17,7 +17,7 @@ from voice_harness.call import run_call
 from voice_harness.contracts import CallInput, DeliveryConfirmed, ReplyCompleted, ReplyFailed, ReplyText, VoiceError
 from voice_harness.dictation import capture_turn
 from voice_harness.echo import FRAME_SAMPLES, FRAME_SECONDS
-from voice_harness.phone_audio import OUTPUT_RATE, PhoneAudio
+from voice_harness.phone_audio import OUTPUT_RATE, OUTPUT_SAMPLES, PhoneAudio
 from voice_harness.speaker import SynthesizedSpeech
 from voice_harness.state import State
 from voice_harness.synthesis import PCM
@@ -389,23 +389,17 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         async with self.client.get(receipt_url, headers=other_login) as response:
             self.assertIsNone((await response.json())["receipt"])
 
-    async def test_native_call_and_replay_use_the_same_peak_limited_level(self):
-        samples = np.resize(np.array([3000, -3000], dtype="<i2"), 480)
-        frame = samples.tobytes()
+    async def test_native_call_and_replay_pass_original_pcm_to_the_encoder(self):
+        quiet = np.resize(np.array([3000, -3000], dtype="<i2"), OUTPUT_SAMPLES)
+        loud = np.resize(np.array([32767, -32768], dtype="<i2"), OUTPUT_SAMPLES)
         audio = PhoneAudio("rtc")
-        audio.output.put_nowait(frame)
-        call = ReplyTrack(audio, volume=100)
-        replay = ReplyTrack(PhoneAudio("rtc"), clip=frame, volume=100)
-        live_samples = (await call.recv()).to_ndarray().ravel()
-        replay_samples = (await replay.recv()).to_ndarray().ravel()
-        np.testing.assert_array_equal(live_samples, replay_samples)
-        np.testing.assert_array_equal(replay_samples, samples * 2)
-        peaks = np.resize(np.array([28000, -28000], dtype="<i2"), 480)
-        replay.volume = 200
-        out = np.frombuffer(replay._scale(peaks.tobytes()), dtype="<i2")
-        self.assertEqual((int(out.max()), int(out.min())), (29000, -29000))
-        replay.volume = 0
-        self.assertFalse(any(replay._scale(frame)))
+        for samples in (quiet, loud, quiet):
+            audio.output.put_nowait(samples.tobytes())
+        call = ReplyTrack(audio)
+        replay = ReplyTrack(PhoneAudio("rtc"), clip=quiet.tobytes() + loud.tobytes() + quiet.tobytes())
+        for samples in (quiet, loud, quiet):
+            np.testing.assert_array_equal((await call.recv()).to_ndarray().ravel(), samples)
+            np.testing.assert_array_equal((await replay.recv()).to_ndarray().ravel(), samples)
 
     async def test_mobile_replays_scoped_original_audio_over_receive_only_webrtc(self):
         self.gateway.origin = TAILNET_ORIGIN
@@ -443,7 +437,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
         offered, = SessionDescription.parse(client.localDescription.sdp).media
         self.gateway.ice_address = next(item.ip for item in offered.ice_candidates if local_ipv4(item.ip))
         denied = {**IDENTITY, "Tailscale-User-Login": "another@example.invalid"}
-        request = {"type": "play_reply", "session": ident, "offer": client.localDescription.sdp, "reply_volume": 100}
+        request = {"type": "play_reply", "session": ident, "offer": client.localDescription.sdp, "reply_volume": 0}
         url = self.server.make_url("/session")
         async with self.client.ws_connect(url, origin=TAILNET_ORIGIN, headers=denied) as socket:
             await socket.send_json(request)
@@ -457,6 +451,7 @@ class PhoneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(media.direction, "sendonly")
             await client.setRemoteDescription(RTCSessionDescription(answer["sdp"], "answer"))
             self.assertEqual((await self.until(socket, "status"))["text"], "Playing original reply")
+            await socket.send_json({"type": "reply_volume", "percent": 0})  # An older app may still send this.
             reply = await asyncio.wait_for(incoming.get(), timeout=3)
             async with asyncio.timeout(5):
                 while np.max(np.abs((await reply.recv()).to_ndarray().astype(np.int32))) < 3000:

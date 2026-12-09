@@ -40,7 +40,6 @@ public final class CallService extends Service {
     static final String PREFS = "hannah";
     static final String INTERRUPTED = "audio_active";
     static final String NOTICE = "audio_notice";
-    private static final String REPLY_VOLUME = "reply_volume";
     private static final String CALL_SPEAKER = "call_speaker";
     private static final String SPEAKER_UNAVAILABLE = "Android could not select the phone speaker.";
     private static final String CHANNEL = "active_audio";
@@ -79,7 +78,6 @@ public final class CallService extends Service {
         String issue = "";
         WebSocket socket;
         RtcAudio rtc;
-        boolean initialRequestSent;
         AudioFocusRequest focus;
         PowerManager.WakeLock wakeLock;
         int previousMode;
@@ -106,20 +104,6 @@ public final class CallService extends Service {
 
     void stopAudio() {
         if (run != null) end(run, run.voice ? "Call ended." : "Playback stopped.", true);
-    }
-
-    int replyVolume() {
-        return ReplyVolume.limit(preferences().getInt(REPLY_VOLUME, ReplyVolume.UNITY));
-    }
-
-    void setReplyVolume(int percent) {
-        int volume = ReplyVolume.limit(percent);
-        preferences().edit().putInt(REPLY_VOLUME, volume).apply();
-        if (run != null && run.initialRequestSent) {
-            JSONObject request = PhoneApi.payload("type", "reply_volume");
-            PhoneApi.put(request, "percent", volume);
-            run.socket.send(request.toString());
-        }
     }
 
     boolean speakerForCalls() {
@@ -286,9 +270,7 @@ public final class CallService extends Service {
                         socket.cancel();
                         return;
                     }
-                    PhoneApi.put(request, "reply_volume", replyVolume());
-                    next.initialRequestSent = socket.send(request.toString());
-                    if (!next.initialRequestSent) {
+                    if (!socket.send(request.toString())) {
                         end(next, "Could not start audio on the laptop.", true);
                     }
                 });

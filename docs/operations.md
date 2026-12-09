@@ -1950,11 +1950,11 @@ selected model and can page back through saved messages.
   can continue while the screen is locked or another app is open. Reopen
   Hannah or tap the notification to see the same call. Notification visibility
   on the lock screen follows Android settings.
-- Tap **Audio** to set **Reply volume** from 0% to 200% for calls and replay.
-  At 100%, the host adds up to 6 dB to Hannah's original signal with peak
-  limiting. The Android volume buttons adjust the call stream. Enable **Use
-  phone speaker** for loudspeaker playback, or let Android select the device.
-  Hannah remembers both settings and applies changes during playback.
+- Use the Android volume buttons to adjust calls and replay. In **Audio**,
+  enable **Use phone speaker** for loudspeaker playback, or let Android select
+  the device. Hannah remembers the speaker setting and applies changes during
+  playback. Update the voice host to remove the handset gain from both live
+  calls and replay. Earlier Android builds can use the updated host.
 - End the call to type or tap **Play last reply**. Android 1.2 and newer can
   replay original audio sent to a handset during a recent call, including a
   browser call using **Laptop’s selected session**, when both clients use the
@@ -2319,7 +2319,7 @@ Check that the worker disappears from **Models** and the call can continue.
 
 The offline phone fixture checks mobile gateway authorization, transcript
 paging, typed job ownership, original-audio replay over receive-only WebRTC,
-peak-limited gain, and two-way WebRTC. Run
+unchanged PCM levels before encoding, and two-way WebRTC. Run
 `.\scripts\test.ps1 -Pattern test_phone.py` and
 `.\scripts\test.ps1 -Pattern test_sessions.py` with the phone runtime installed.
 Run `.\scripts\test.ps1 -Pattern test_speaker.py` for prefill at different
