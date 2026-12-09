@@ -11,8 +11,6 @@ import sys
 from threading import Lock, Thread
 from time import monotonic
 
-from PyQt6.QtNetwork import QLocalSocket
-
 from .bases_query import list_views, query as query_base
 from .bases_store import BasesStore
 from .codex_bridge import CodexBridge
@@ -20,7 +18,7 @@ from .code_graph_worker import CodeGraphWorker
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
 from .local_files import MARKDOWN_TYPES, RASTER_TYPES
-from .monitor_ipc import MAX_REPLY, MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, decode, encode, socket_name
+from .monitor_ipc import MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, encode, local_exchange, socket_name
 from .process_monitor import ProcessReadings, ProcessSampler
 from .supernote_import import SupernoteImport
 from .workspace_host import WorkspaceHost
@@ -44,6 +42,8 @@ ASSETS = {
     "/workspace.js": ("workspace.js", "text/javascript"),
     "/web_viewer.js": ("web_viewer.js", "text/javascript"),
     "/web_viewer.css": ("web_viewer.css", "text/css"),
+    "/music_player.js": ("music_player.js", "text/javascript"),
+    "/music_player.css": ("music_player.css", "text/css"),
     "/codex_panel.js": ("codex_panel.js", "text/javascript"),
     "/codex.css": ("codex.css", "text/css"),
     "/codex_manager.js": ("codex_manager.js", "text/javascript"),
@@ -103,38 +103,11 @@ COMMANDS = {"/api/routing": "save_routing", "/api/phone-output": "save_phone"}
 
 
 def monitor_exchange(root, command, argument=None):
-    peer = QLocalSocket()
-    peer.setReadBufferSize(MAX_REPLY + 1)
-    peer.connectToServer(socket_name(root))
-    try:
-        if not peer.waitForConnected(500):
-            raise ConnectionError
-        frame = encode({"command": command, "argument": argument})
-        if len(frame) > MAX_REQUEST:
-            raise ValueError
-        if peer.write(frame) != len(frame):
-            raise ConnectionError
-        peer.flush()
-        deadline = monotonic() + 2.5
-        data = bytearray()
-        while True:
-            data.extend(bytes(peer.readAll()))
-            if len(data) > MAX_REPLY:
-                raise ValueError
-            if data.endswith(b"\n"):
-                message = decode(data)
-                if "error" in message:
-                    raise VoiceError(message["error"])
-                return message["snapshot"]
-            remaining = int((deadline - monotonic()) * 1000)
-            if remaining <= 0 or not peer.waitForReadyRead(remaining) and not peer.bytesAvailable():
-                raise ConnectionError
-    finally:
-        peer.abort()
+    return local_exchange(socket_name(root), command, argument)
 
 
 class WorkspaceServer(ThreadingHTTPServer):
-    def __init__(self, root, assets=None):
+    def __init__(self, root, assets=None, *, music=None):
         self.explorer = WorkspaceExplorer(root)
         self.code_graph = CodeGraphWorker(root)
         self.bases = BasesStore(root / "var")
@@ -148,6 +121,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.websites = WorkspaceWebsites(root / "var" / "monitor-websites.json", self.server_port)
         self.navigation = WorkspaceNavigation(root / "var" / "monitor-navigation.json")
         self.images = WorkspaceImages(root / "var" / "monitor-images")
+        self.music = music
         self.preferences = WorkspacePreferences(root / "var" / "monitor-settings.json", self.layouts.legacy_theme)
         self.host = WorkspaceHost(root, assets, monitor_exchange)
         self.codex = CodexBridge(root / "var")
@@ -274,7 +248,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if not image_request and self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
                              "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/code-graph",
-                             "/api/web-viewer", "/api/processes"):
+                             "/api/web-viewer", "/api/processes", "/api/music-player"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
             return self.json(403, {"error": "Open the workspace from the Monitor launcher."})
@@ -285,6 +259,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(404, {"error": "The saved image is unavailable."})
             except OSError:
                 return self.json(500, {"error": "Could not read the saved image."})
+        if self.path == "/api/music-player":
+            return self.music_request()
         if self.path == "/api/processes":
             return self.json(200, self.server.processes.read())
         if self.path == "/api/code-graph":
@@ -359,7 +335,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
                                       "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph", "/api/bases",
-                                      "/api/web-viewer")
+                                      "/api/web-viewer", "/api/music-player")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
             return self.json(404, {"error": "Unknown workspace path."})
@@ -390,6 +366,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.navigation.save(data))
             if self.path == "/api/web-viewer":
                 return self.json(200, self.server.websites.change(data))
+            if self.path == "/api/music-player":
+                return self.music_request(change=True, data=data)
             if self.path == "/api/workspace-images":
                 return self.json(200, self.server.images.save(data))
             if self.path == "/api/explorer":
@@ -446,6 +424,17 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return self.json(400, {"error": "Invalid workspace request."})
         except (OSError, sqlite3.Error):
             return self.json(500, {"error": "Could not read or save workspace settings."})
+
+    def music_request(self, *, change=False, data=None):
+        music = self.server.music
+        if music is None:
+            return self.json(503, {"error": "The music player is unavailable."})
+        try:
+            return self.json(200, music.change(data) if change else music.read())
+        except (OSError, sqlite3.Error):
+            return self.json(500, {"error": "Could not read or save the local playlist."})
+        except VoiceError as exc:
+            return self.json(409, {"error": str(exc)})
 
     def bases_command(self, data):
         if not isinstance(data, dict):
@@ -544,15 +533,20 @@ def main():
                              "The Monitor window requires Qt WebEngine. Run scripts/setup-monitor.ps1.")
         return 1
 
+    from .workspace_music import WorkspaceMusic
+
     app = QApplication(monitor_qt_args(sys.argv[0], software_rendering=args.software_rendering,
                                        windows=sys.platform == "win32"))
     app.setApplicationDisplayName("Voice Harness Monitor")
-    with WorkspaceServer(args.root.resolve(), args.assets.resolve() if args.assets else None) as server:
+    root = args.root.resolve()
+    music = WorkspaceMusic(root)
+    with WorkspaceServer(root, args.assets.resolve() if args.assets else None, music=music) as server:
         window = WorkspaceWindow(server.origin, server.token, app, choose_recordings=server.select_recordings,
                                  choose_prompt=server.select_prompt_file, explorer=server.explorer,
                                  codex_directory=server.codex.local_worktree_root,
                                  codex_session_directory=server.codex.local_session_root,
-                                 allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root)
+                                 allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root,
+                                 choose_music_files=music.select)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:
