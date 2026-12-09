@@ -26,7 +26,7 @@ METHOD_ARITY = {
     "filter": (1, 1), "flat": (0, 0), "floor": (0, 0), "format": (1, 1), "hasLink": (1, 1),
     "hasProperty": (1, 1), "hasTag": (1, 64), "inFolder": (1, 1), "isEmpty": (0, 0),
     "isTruthy": (0, 0), "isType": (1, 1), "join": (1, 1), "keys": (0, 0), "linksTo": (1, 1),
-    "lower": (0, 0), "map": (1, 1), "matches": (1, 1), "reduce": (2, 2), "relative": (0, 0),
+    "lower": (0, 0), "map": (1, 1), "matches": (1, 1), "mean": (0, 0), "reduce": (2, 2), "relative": (0, 0),
     "repeat": (1, 1), "replace": (2, 2), "reverse": (0, 0), "round": (0, 1), "slice": (1, 2),
     "sort": (0, 0), "split": (1, 2), "startsWith": (1, 1), "time": (0, 0), "title": (0, 0),
     "toFixed": (1, 1), "toString": (0, 0), "trim": (0, 0), "unique": (0, 0), "values": (0, 0),
@@ -429,6 +429,10 @@ def method(view, source, value, name, args, now, consume):
         return list(value.keys() if name == "keys" else value.values())
     if not isinstance(value, list):
         return None
+    if name == "mean":
+        consume(len(value))
+        numbers = [item for item in value if numeric(item)]
+        return math.fsum(numbers) / len(numbers) if numbers else None
     if name == "join":
         return join_text(map(stringify, value), first) if isinstance(first, str) else None
     if name == "reverse":

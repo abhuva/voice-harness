@@ -479,12 +479,31 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if action == "remove-root":
             store.remove(root)
             return {}
-        if action == "query":
+        if action in ("query", "results"):
             return query_base(store, root, data.get("base"), view=data.get("view", 0),
                               page=data.get("page", 0), sort=data.get("sort"), editing=True,
-                              context=data.get("context"), seed=data.get("seed"))
+                              context=data.get("context"), seed=data.get("seed"), source=data.get("source"),
+                              search=data.get("search", ""), export=action == "results")
         if action == "views":
             return {"views": list_views(store, root, data.get("base"))}
+        if action == "configuration":
+            return bases_edit.configuration(store, root, data.get("base"))
+        if action == "change-configuration":
+            return bases_edit.change_configuration(store, root, data.get("base"), data, self.server.documents.readonly)
+        if action == "create-base":
+            return bases_edit.create_base(store, root, data.get("path"), self.server.documents.readonly)
+        if action == "create-note":
+            return bases_edit.create_note(store, root, data.get("base"), data, self.server.documents.readonly)
+        if action == "move-card":
+            return bases_edit.move_card(store, root, data.get("base"), data, self.server.documents.readonly)
+        if action == "embed-query":
+            directory, parts = self.server.documents.entry_for(data.get("document"))
+            root, path = bases_edit.document_context(store, directory.joinpath(*parts))
+            destination = data.get("destination")
+            base, view = bases_edit.embedded_base(store, root, path, destination) if destination else (None, 0)
+            return {**query_base(store, root, base, view=data.get("view", view), page=data.get("page", 0),
+                                 context=path, source=data.get("source"), seed=data.get("seed"), editing=True),
+                    "root": root}
         if action == "properties":
             return bases_edit.properties(store, root, data.get("base"), data.get("view"))
         if action == "change-layout":

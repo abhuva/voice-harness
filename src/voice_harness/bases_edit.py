@@ -6,17 +6,22 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import math
+import os
+from pathlib import Path
+import posixpath
 import re
 import sqlite3
 from time import monotonic
 
-from .bases_query import _definition, _views, column_width, property_reference, table
+from .bases_expression import expression
+from .bases_links import target_keys
+from .bases_query import VIEW_SETTINGS, VIEW_TYPES, _definition, _views, column_width, property_reference, table, view_index
 from .bases_store import NOTE_ROWS
-from .bases_values import FILE_FIELDS
+from .bases_values import FILE_FIELDS, ViewValues
 from .bases_yaml import YAML_LIMIT, frontmatter_source, loader, mapping, property_types
 from .contracts import VoiceError
 from .local_file_updates import DocumentChanged, document_lock, replace_document_bytes
-from .local_files import MARKDOWN_TYPES, document_bytes
+from .local_files import MARKDOWN_TYPES, document_bytes, local_path
 
 
 PROPERTY_SCAN = f"""FROM entries AS entry, json_each(entry.properties) AS prop
@@ -157,8 +162,6 @@ def change_layout(store, root, base, view, request):
             raise DocumentChanged
         source, definition, node = _source(raw, "Base definition")
         spec = table(definition, view)
-        if spec.layout["type"] != "table":
-            raise VoiceError("Column controls apply to table views.")
         views = _views(definition)
         settings = views[view]
         width_key = None
@@ -170,7 +173,8 @@ def change_layout(store, root, base, view, request):
             key = "columnSize"
             prop = request.get("property")
             width = request.get("width")
-            if prop not in spec.columns or type(width) is not int or column_width(width) != width:
+            if (spec.layout["type"] != "table" or prop not in spec.columns
+                    or type(width) is not int or column_width(width) != width):
                 raise VoiceError("Choose a valid width for a visible column.")
             sizes = settings.get(key)
             value = sizes.copy() if isinstance(sizes, dict) else {}
@@ -200,6 +204,249 @@ def change_layout(store, root, base, view, request):
         if data != raw:
             revision = replace_document_bytes((directory, parts), revision, data)
         return {"revision": revision}
+
+
+def configuration(store, root, base):
+    definition, revision = _definition(store, root, base)
+    return {"definition": {**definition, "views": _views(definition)}, "revision": revision}
+
+
+def document_context(store, path):
+    candidates = [(len(directory.parts), root, path.relative_to(directory).as_posix())
+                  for root, directory in store.roots().items() if path.is_relative_to(directory)]
+    if not candidates:
+        raise VoiceError("Approve this note's folder in Bases to load its embedded views.")
+    _, root, relative = max(candidates)
+    store.entry_path(root, relative, MARKDOWN_TYPES | {".canvas"})
+    return root, relative
+
+
+def embedded_base(store, root, context, destination):
+    if not isinstance(destination, str) or len(destination) > 2048:
+        raise VoiceError("Use a local .base path or name.")
+    name, _, view = destination.partition("#")
+    if not name.lower().endswith(".base") or not (keys := target_keys(context, name, note=False)):
+        raise VoiceError("Use a local .base path or name.")
+    with store.connect() as db:
+        relative = ViewValues(db, root).resolve(*keys)
+    if not relative:
+        raise VoiceError("The embedded Base is missing or still being indexed.")
+    return relative, view or 0
+
+
+def _edit_text(source, key, value):
+    _, _, node = _source(source.encode("utf-8"), "Base definition")
+    return _patch_yaml(source, node, key, value, _newline(source))
+
+
+def change_configuration(store, root, base, request, readonly=None):
+    directory, parts, path = store.entry_path(root, base, {".base"})
+    _writable(path, readonly)
+    with document_lock(path):
+        raw = document_bytes(path)
+        revision = sha256(raw).hexdigest()
+        if revision != request.get("revision"):
+            raise DocumentChanged
+        source, definition, node = _source(raw, "Base definition")
+        views = _views(definition)
+        action = request.get("operation")
+        view = view_index(views, request.get("view", 0))
+        if action == "sections":
+            sections = request.get("sections")
+            if not isinstance(sections, dict) or sections.keys() - {"filters", "formulas", "properties", "summaries"}:
+                raise VoiceError("Choose Base filters, formulas, properties, or summaries to edit.")
+            for key, value in sections.items():
+                if key == "filters" and value is None:
+                    value = {"and": []}
+                source = _edit_text(source, key, value)
+                definition[key] = value
+        elif action == "settings":
+            changes = request.get("settings")
+            if not isinstance(changes, dict) or changes.keys() - VIEW_SETTINGS:
+                raise VoiceError("Choose supported view settings.")
+            current = views[view]
+            _, views_node = _member(node, "views")
+            if views_node and all(value is not None for value in changes.values()):
+                for key, value in changes.items():
+                    _, _, node = _source(source.encode("utf-8"), "Base definition")
+                    _, views_node = _member(node, "views")
+                    source = _patch_yaml(source, views_node.value[view], key, value, _newline(source))
+                    current[key] = value
+            else:
+                views[view] = {key: value for key, value in (current | changes).items() if value is not None}
+                source = _edit_text(source, "views", views)
+            definition["views"] = views
+        elif action in ("add", "duplicate", "remove", "move"):
+            if action in ("add", "duplicate"):
+                name = _key(request.get("name")).strip()
+                kind = request.get("type", "table")
+                if kind not in VIEW_TYPES or any(item.get("name", "Table") == name for item in views):
+                    raise VoiceError("Choose a supported view type and an unused name.")
+                view, template = len(views), views[view] if action == "duplicate" else {"type": kind}
+                views.append({**template, "name": name})
+            elif action == "remove":
+                if len(views) < 2:
+                    raise VoiceError("Keep at least one view in the Base.")
+                views.pop(view)
+                view = min(view, len(views) - 1)
+            else:
+                to = view_index(views, request.get("to"))
+                views.insert(to, views.pop(view))
+                view = to
+            definition["views"] = views
+            source = _edit_text(source, "views", views)
+        else:
+            raise VoiceError("Choose a Base configuration operation.")
+        data = (BOM_UTF8 if raw.startswith(BOM_UTF8) else b"") + source.encode("utf-8")
+        if len(data) > YAML_LIMIT:
+            raise VoiceError("A .base definition must fit within 64 KiB.")
+        if mapping(data, "Base definition") != definition:
+            raise VoiceError("Could not preserve the surrounding Base definition.")
+        if action in ("settings", "sections"):
+            names = [item.get("name", "Table") for item in views]
+            if ("name" in request.get("settings", {})
+                    and (not names[view].strip() or names[view] in names[:view] + names[view + 1:])):
+                raise VoiceError("Choose an unused view name.")
+        indexes = range(len(views)) if action == "sections" else (view,)
+        for index in indexes:
+            spec = table(definition, index)
+            if action == "sections":
+                for name in definition.get("formulas", {}):
+                    spec.compiler.language.formula(name)
+                for value in definition.get("summaries", {}).values():
+                    spec.compiler.slot(expression(value))
+        if data != raw:
+            revision = replace_document_bytes((directory, parts), revision, data)
+        return {"revision": revision, "view": view}
+
+
+def _writable(path, readonly):
+    if readonly is not None and path.is_relative_to(readonly):
+        raise VoiceError("Edit the brief or add a progress note in Tasks.")
+
+
+def _target(store, root, relative, suffixes, readonly):
+    directory, parts = store.scoped_entry(root, relative, suffixes)
+    parent = local_path(directory, parts[:-1])
+    target = parent / parts[-1]
+    _writable(target, readonly)
+    return target
+
+
+def _create(path, data):
+    try:
+        with document_lock(path), path.open("xb") as file:
+            file.write(data)
+    except FileExistsError:
+        raise VoiceError("A file already exists at that path.") from None
+    except OSError:
+        raise VoiceError("Could not create the file in the approved folder.") from None
+
+
+def create_base(store, root, relative, readonly=None):
+    target = _target(store, root, relative, {".base"}, readonly)
+    _create(target, b"views:\n  - type: table\n    name: Table\n    order: [file.name]\n")
+    return {"path": relative}
+
+
+def _default_properties(filters, properties):
+    """Extract editable defaults from the clauses that every matching note must satisfy."""
+    folder = None
+    for item in filters:
+        if isinstance(item, dict):
+            folder = _default_properties(item.get("and", []), properties) or folder
+        else:
+            node = expression(item)
+            if node[:3] == ("method", ("name", "file"), "inFolder") and len(node[3]) == 1:
+                argument = node[3][0]
+                if argument[0] == "value" and isinstance(argument[1], str):
+                    folder = argument[1].strip("/")
+            if node[:2] != ("binary", "=="):
+                continue
+            prop, value = node[2:]
+            if prop[0] == "value":
+                prop, value = value, prop
+            if prop[0] == "name":
+                prop = ("property", "note", prop[1])
+            if prop[:2] == ("property", "note") and value[0] == "value":
+                properties[prop[2]] = value[1]
+    return folder
+
+
+def create_note(store, root, base, request, readonly=None):
+    definition, revision = _definition(store, root, base)
+    if revision != request.get("revision"):
+        raise DocumentChanged
+    spec = table(definition, request.get("view", 0))
+    view = _views(definition)[spec.view]
+    props = {}
+    filters = [item["filters"] for item in (definition, view) if "filters" in item]
+    folder = _default_properties(filters, props)
+    if "group" in request:
+        _, namespace, name = property_reference(spec.group_property)
+        group = request["group"]
+        if namespace == "file" and name == "folder":
+            folder = group
+        elif namespace == "note":
+            props[name] = group
+        else:
+            raise VoiceError("Choose an editable grouping property to create notes in a group.")
+    if not isinstance(folder, str) and folder is not None:
+        raise VoiceError("Choose a folder for the new note.")
+    name = request.get("name")
+    if not isinstance(name, str) or not name.strip() or any(char in name for char in "/\\"):
+        raise VoiceError("Enter a note name.")
+    if not name.lower().endswith(".md"):
+        name += ".md"
+    relative = posixpath.join(folder or "", name)
+    target = _target(store, root, relative, MARKDOWN_TYPES, readonly)
+    data = "".join(f"{_flow(key)}: {_flow(value)}\n" for key, value in props.items() if value is not None).encode("utf-8")
+    if len(data) > YAML_LIMIT:
+        raise VoiceError("Frontmatter must fit within 64 KiB.")
+    _create(target, b"---\n" + data + b"---\n" if data else b"")
+    return {"path": relative}
+
+
+def move_card(store, root, base, request, readonly=None):
+    definition, revision = _definition(store, root, base)
+    if revision != request.get("revision"):
+        raise DocumentChanged
+    spec = table(definition, request.get("view", 0))
+    if spec.layout["type"] != "kanban" or not spec.group_property:
+        raise VoiceError("Choose a grouped Kanban view.")
+    _, namespace, name = property_reference(spec.group_property)
+    relative = request.get("path")
+    directory, _, path = store.entry_path(root, relative, MARKDOWN_TYPES)
+    _writable(path, readonly)
+    old, new = request.get("from"), request.get("to")
+    if namespace == "note":
+        prop = note_property(store, root, relative, name)
+        if prop["value"] != old and (prop["kind"] != "number" or prop["value"] != str(old)):
+            raise DocumentChanged
+        change_note_property(store, root, relative, name, {**prop, "value": new}, readonly)
+        return {"path": relative}
+    if namespace != "file" or name != "folder" or not isinstance(new, str):
+        raise VoiceError("Choose an editable grouping property to move cards.")
+    if old != posixpath.dirname(relative):
+        raise DocumentChanged
+    destination = posixpath.join(new, path.name)
+    target = _target(store, root, destination, MARKDOWN_TYPES, readonly)
+    if target == path:
+        return {"path": relative}
+    with document_lock(path), document_lock(target):
+        try:
+            if os.name == "nt":
+                path.rename(target)
+            else:
+                os.link(path, target)
+                try:
+                    path.unlink()
+                except OSError:
+                    target.unlink()
+                    raise
+        except OSError:
+            raise VoiceError("Could not move the note. Check that the destination does not already exist.") from None
+    return {"path": destination}
 
 
 def _kind(node, value):
