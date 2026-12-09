@@ -5,15 +5,19 @@ import re
 from unicodedata import normalize
 from urllib.parse import unquote
 
-from .local_files import MARKDOWN_TYPES
+from .local_files import MARKDOWN_TYPES, RASTER_TYPES
 
 
 ESCAPE = r"\\[^\w\s]"
+REFERENCE_TYPES = MARKDOWN_TYPES | RASTER_TYPES.keys() | frozenset({
+    ".base", ".canvas", ".pdf", ".svg", ".avif", ".apng", ".flac", ".m4a", ".mp3", ".ogg",
+    ".wav", ".webm", ".3gp", ".mkv", ".mov", ".mp4", ".ogv",
+})
 LINK = (
-    r"\[\[(?P<wiki>[^\]\n]+)\]\]|"
+    r"(?P<embed>!)?(?:\[\[(?P<wiki>[^\]\n]+)\]\]|"
     r"\[(?:\\.|[^\\\[\]\n]|\[(?:\\.|[^\\\[\]\n])*\])*\]"
     r"\([ \t]*(?P<markdown><[^<>\n]+>|(?:\\.|[^\\\s()]|\([^()\n]*\))+)"
-    r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\)"""
+    r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\))"""
 )
 LINKS = re.compile(ESCAPE + "|" + LINK)
 
@@ -23,14 +27,23 @@ def path_key(path):
 
 
 def link_text(match):
+    """Return decoded destination, fragment, label, and embed status."""
     if wiki := match["wiki"]:
-        return wiki.split("|", 1)[0].split("#", 1)[0].strip()
-    if markdown := match["markdown"]:
-        destination = markdown.removeprefix("<").removesuffix(">").split("#", 1)[0]
+        address, _, label = wiki.replace(r"\|", "|").partition("|")
+        destination, _, fragment = address.strip().partition("#")
+    elif markdown := match["markdown"]:
+        address = markdown.removeprefix("<").removesuffix(">")
+        destination, _, fragment = address.partition("#")
+        label = match[0].removeprefix("!")[1:].rsplit("](", 1)[0]
         try:
-            return unquote(re.sub(r"\\([^\w])", r"\1", destination), errors="strict")
+            destination = unquote(re.sub(r"\\([^\w])", r"\1", destination), errors="strict")
+            fragment = unquote(fragment, errors="strict")
         except UnicodeError:
             return None
+    else:
+        return None
+    if (destination or fragment) and not re.match(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)", destination):
+        return destination, fragment, label, bool(match["embed"])
     return None
 
 
@@ -39,9 +52,9 @@ def yaml_links(value):
     while pending:
         item = pending.pop()
         if isinstance(item, dict):
-            pending.extend(item.values())
+            pending.extend(reversed(item.values()))
         elif isinstance(item, list):
-            pending.extend(item)
+            pending.extend(reversed(item))
         elif isinstance(item, str):
             for match in LINKS.finditer(item):
                 if link := link_text(match):
@@ -66,4 +79,6 @@ def target_keys(source, target, *, note=True):
 
 
 def link_keys(source, links):
-    return sorted({keys for target in links if (keys := target_keys(source, target))})
+    return sorted({keys for target, _, _, _ in links
+                   if (keys := target_keys(source, target, note=posixpath.splitext(target)[1].lower()
+                                           not in REFERENCE_TYPES))})

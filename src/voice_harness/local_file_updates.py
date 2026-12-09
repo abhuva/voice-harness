@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from PyQt6.QtCore import QLockFile
 
 from .contracts import VoiceError
-from .local_files import DocumentVersion, local_file
+from .local_files import DocumentVersion, TEXT_LIMIT, document_bytes, local_file
 
 
 class DocumentChanged(VoiceError):
@@ -39,7 +39,14 @@ def replace_document(entry, revision, text):
         return current.revision
     if current.revision != revision:
         raise DocumentChanged
-    data = current.encode(text)
+    return replace_document_bytes(entry, revision, current.encode(text))
+
+
+def replace_document_bytes(entry, revision, data):
+    """Replace bytes while holding the same lock as the text editor."""
+    if len(data) > TEXT_LIMIT:
+        raise VoiceError("The editor supports files up to 1 MiB.")
+    path = local_file(*entry)
     temporary = None
     try:
         mode = path.stat().st_mode
@@ -51,7 +58,7 @@ def replace_document(entry, revision, text):
             file.flush()
             os.fsync(file.fileno())
         temporary.chmod(S_IMODE(mode))
-        if DocumentVersion.read(local_file(*entry)).revision != revision:
+        if sha256(document_bytes(local_file(*entry))).hexdigest() != revision:
             raise DocumentChanged
         temporary.replace(path)
     except OSError:

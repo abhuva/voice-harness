@@ -6,9 +6,22 @@ import json
 import re
 
 from .contracts import VoiceError
+from .local_files import local_file
 
 
 YAML_LIMIT = 64 * 1024
+
+
+def property_types(directory):
+    try:
+        with local_file(directory, (".obsidian", "types.json")).open("rb") as stream:
+            data = stream.read(128 * 1024 + 1)
+        if len(data) <= 128 * 1024:
+            result = json.loads(data).get("types")
+            return {key: value for key, value in result.items() if isinstance(value, str)}
+    except (AttributeError, OSError, RecursionError, ValueError, VoiceError):
+        pass
+    return {}
 
 
 @lru_cache(maxsize=1)

@@ -2,6 +2,7 @@
 
 import base64
 from hashlib import sha256
+from io import BytesIO
 import re
 from threading import Lock
 from uuid import uuid4
@@ -10,7 +11,7 @@ from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
 from PyQt6.QtGui import QImageReader
 
 from .contracts import VoiceError
-from .local_files import RASTER_TYPES
+from .local_files import BASES_IMAGE_TYPES
 
 
 _FORMATS = {"icon": ("png", 96), "wallpaper": ("jpeg", 1920)}
@@ -34,10 +35,13 @@ def _read_cover(path):
         data = file.read(4 * _LIMIT + 1)
     if not 0 < len(data) <= 4 * _LIMIT:
         raise VoiceError("This image is too large for a Bases preview.")
+    suffix = path.suffix.lower()
+    if suffix == ".avif":
+        return _avif_cover(data)
     source = QBuffer()
     source.setData(QByteArray(data))
     source.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader = QImageReader(source, RASTER_TYPES[path.suffix.lower()].encode())
+    reader = QImageReader(source, BASES_IMAGE_TYPES[suffix].encode())
     reader.setAutoDetectImageFormat(False)
     reader.setAutoTransform(True)
     size = reader.size()
@@ -51,6 +55,24 @@ def _read_cover(path):
     if image.isNull() or not image.save(output, "PNG"):
         raise VoiceError("Could not read the Bases image.")
     return {"image": "data:image/png;base64," + base64.b64encode(bytes(output.data())).decode("ascii")}
+
+
+def _avif_cover(data):
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise VoiceError("Pillow is required to preview AVIF images.") from None
+
+    try:
+        with Image.open(BytesIO(data), formats=["AVIF"]) as image:
+            if not 0 < image.width * image.height <= 24_000_000:
+                raise VoiceError("Could not read the Bases image.")
+            image.thumbnail((480, 480))
+            output = BytesIO()
+            ImageOps.exif_transpose(image).save(output, "PNG")
+    except (KeyError, OSError, ValueError, Image.DecompressionBombError):
+        raise VoiceError("Could not read the Bases image.") from None
+    return {"image": "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")}
 
 
 class WorkspaceImages:

@@ -13,6 +13,7 @@ TEXT_LIMIT = 1024 * 1024
 MARKDOWN_TYPES = frozenset({".md", ".markdown", ".mdown", ".mkd"})
 RASTER_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif",
                 ".webp": "webp", ".bmp": "bmp"}
+BASES_IMAGE_TYPES = RASTER_TYPES | {".svg": "svg", ".avif": "avif", ".apng": "png"}
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 
@@ -56,13 +57,7 @@ class DocumentVersion:
 
     @classmethod
     def read(cls, path):
-        try:
-            with path.open("rb") as file:
-                data = file.read(TEXT_LIMIT + 1)
-        except OSError:
-            raise VoiceError("Could not read the file.") from None
-        if len(data) > TEXT_LIMIT:
-            raise VoiceError("The editor supports files up to 1 MiB.")
+        data = document_bytes(path)
         encoding = "utf-8-sig" if data.startswith(BOM_UTF8) else "utf-8"
         try:
             text = data.decode(encoding)
@@ -82,3 +77,14 @@ class DocumentVersion:
         if len(data) > TEXT_LIMIT:
             raise VoiceError("The editor supports files up to 1 MiB.")
         return data
+
+
+def document_bytes(path):
+    try:
+        with path.open("rb") as file:
+            data = file.read(TEXT_LIMIT + 1)
+    except OSError:
+        raise VoiceError("Could not read the file.") from None
+    if len(data) > TEXT_LIMIT:
+        raise VoiceError("The editor supports files up to 1 MiB.")
+    return data

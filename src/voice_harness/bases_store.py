@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS entries (
     path TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
     size INTEGER NOT NULL, mtime INTEGER NOT NULL, ctime INTEGER NOT NULL,
     stamp TEXT NOT NULL, properties TEXT NOT NULL, error TEXT, generation INTEGER NOT NULL, digest TEXT NOT NULL,
-    tags TEXT, link_path TEXT, link_name TEXT, link_digest TEXT,
+    tags TEXT, link_path TEXT, link_name TEXT, link_digest TEXT, outgoing TEXT,
     PRIMARY KEY (root, path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS entries_kind ON entries(root, ext, folder, path);
@@ -58,7 +58,7 @@ class BasesStore:
                     db.execute("ALTER TABLE entries ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
                 if "tags" not in entry_columns:
                     db.execute("ALTER TABLE entries ADD COLUMN tags TEXT")
-                for name in ("link_path", "link_name", "link_digest"):
+                for name in ("link_path", "link_name", "link_digest", "outgoing"):
                     if name not in entry_columns:
                         db.execute(f"ALTER TABLE entries ADD COLUMN {name} TEXT")
                 db.execute("CREATE INDEX IF NOT EXISTS entries_link_path ON entries(root, link_path)")

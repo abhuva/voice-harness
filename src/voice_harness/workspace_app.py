@@ -11,13 +11,15 @@ import sys
 from threading import Lock, Thread
 from time import monotonic
 
+from . import bases_edit
 from .bases_query import list_views, query as query_base
 from .bases_store import BasesStore
+from .bases_yaml import frontmatter_source
 from .codex_bridge import CodexBridge
 from .code_graph_worker import CodeGraphWorker
 from .codex_media import MEDIA_BODY_LIMIT
 from .contracts import VoiceError
-from .local_files import MARKDOWN_TYPES, RASTER_TYPES
+from .local_files import BASES_IMAGE_TYPES, MARKDOWN_TYPES
 from .monitor_ipc import MAX_REQUEST, OPERATOR_COMMANDS, VOICE_COMMANDS, encode, local_exchange, socket_name
 from .process_monitor import ProcessReadings, ProcessSampler
 from .supernote_import import SupernoteImport
@@ -58,7 +60,10 @@ ASSETS = {
     "/code_graph_canvas.js": ("code_graph_canvas.js", "text/javascript"),
     "/code_graph.css": ("code_graph.css", "text/css"),
     "/bases.js": ("bases.js", "text/javascript"),
+    "/bases_cell.js": ("bases_cell.js", "text/javascript"),
+    "/bases_render.js": ("bases_render.js", "text/javascript"),
     "/bases.css": ("bases.css", "text/css"),
+    "/vendor/lucide-bases.svg": ("vendor/lucide-bases.svg", "image/svg+xml"),
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
     "/tasks.js": ("tasks.js", "text/javascript"),
@@ -206,7 +211,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+                             "img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
                              + (f"; frame-src {FRAME_SOURCES}" if mime == "text/html" else ""))
             self.end_headers()
             self.wfile.write(body)
@@ -367,6 +372,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             limit = NAVIGATION_LIMIT
         elif self.path == "/api/workspace-images":
             limit = IMAGE_REQUEST_LIMIT
+        elif self.path == "/api/bases":
+            limit = 6 * bases_edit.YAML_LIMIT + 1024
         try:
             lengths = self.headers.get_all("Content-Length") or []
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
@@ -474,15 +481,35 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             return {}
         if action == "query":
             return query_base(store, root, data.get("base"), view=data.get("view", 0),
-                              page=data.get("page", 0), sort=data.get("sort"))
+                              page=data.get("page", 0), sort=data.get("sort"), editing=True,
+                              context=data.get("context"), seed=data.get("seed"))
         if action == "views":
             return {"views": list_views(store, root, data.get("base"))}
+        if action == "properties":
+            return bases_edit.properties(store, root, data.get("base"), data.get("view"))
+        if action == "change-layout":
+            return bases_edit.change_layout(store, root, data.get("base"), data.get("view"), data)
+        if action == "note-property":
+            return bases_edit.note_property(store, root, data.get("path"), data.get("property"))
+        if action == "change-note-property" and "value" in data:
+            return bases_edit.change_note_property(store, root, data.get("path"), data.get("property"),
+                                                   data, self.server.documents.readonly)
+        if action == "suggestions":
+            return bases_edit.suggestions(store, root, data.get("property"), data.get("kind"), data.get("search"))
         if action == "cover":
-            _, _, image = store.entry_path(root, data.get("path"), RASTER_TYPES)
+            _, _, image = store.entry_path(root, data.get("path"), BASES_IMAGE_TYPES)
             return cover_preview(image)
+        if action == "note-preview":
+            _, _, path = store.entry_path(root, data.get("path"), MARKDOWN_TYPES)
+            with path.open("rb") as stream:
+                frontmatter_source(stream)
+                return {"text": stream.read(2048).decode("utf-8-sig", errors="replace").strip()}
         if action == "open-note":
             directory, parts, _ = store.entry_path(root, data.get("path"), MARKDOWN_TYPES)
-            return self.server.documents.open_managed(directory, parts)
+            fragment = data.get("fragment", "")
+            if not isinstance(fragment, str) or len(fragment) > 2048:
+                raise ValueError
+            return {**self.server.documents.open_managed(directory, parts), "fragment": fragment}
         raise ValueError
 
     def task_command(self, data):
@@ -568,7 +595,7 @@ def main():
                                  codex_directory=server.codex.local_worktree_root,
                                  codex_session_directory=server.codex.local_session_root,
                                  allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root,
-                                 choose_music_files=music.select, choose_ocr=server.ocr.select)
+                                 choose_music_files=music.select, choose_ocr=server.ocr.select, bases=server.bases)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:

@@ -26,6 +26,7 @@ def main(argv=None):
     read.add_argument("base", help=".base path relative to the approved folder")
     read.add_argument("--view", type=int, default=0, help="Zero-based view number")
     read.add_argument("--page", type=int, default=0, help="Zero-based page number")
+    read.add_argument("--context", help="Approved-folder path to the note used by this")
     args = parser.parse_args(argv)
     store = BasesStore(args.root / "var")
     try:
@@ -37,7 +38,7 @@ def main(argv=None):
             store.remove(args.folder)
             result = {}
         else:
-            result = query(store, args.folder, args.base, view=args.view, page=args.page)
+            result = query(store, args.folder, args.base, view=args.view, page=args.page, context=args.context)
     except (OSError, sqlite3.Error):
         parser.exit(1, "Could not read or update the local Bases index.\n")
     except VoiceError as exc:

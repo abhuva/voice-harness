@@ -79,6 +79,8 @@ nav = [
         { "069 · Local OCR in Monitor" = "adr/069-local-monitor-ocr.md" },
         { "070 · Finish after the last credible speech" = "adr/070-finish-after-last-speech.md" },
         { "071 · Buffer playable call audio" = "adr/071-buffer-live-call-replies.md" },
+        { "072 · Edit Bases source files" = "adr/072-edit-bases-source-files.md" },
+        { "073 · Evaluate typed Bases expressions" = "adr/073-typed-bases-expressions.md" },
     ] },
 ]
 
