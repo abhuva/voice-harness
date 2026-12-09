@@ -122,6 +122,13 @@ class ModelDiscovery:
             if flash_attention not in ("on", "off", "auto"):
                 raise ValueError("Invalid GGUF flash attention setting.")
             flags.extend(("--flash-attn", flash_attention))
+        kv_cache_type = row.get("kv_cache_type")
+        if kv_cache_type is not None:
+            if kv_cache_type not in ("f16", "q8_0"):
+                raise ValueError("Invalid GGUF KV cache type.")
+            if kv_cache_type == "q8_0" and flash_attention == "off":
+                raise ValueError("The q8_0 KV cache requires flash attention.")
+            flags.extend(("--cache-type-k", kv_cache_type, "--cache-type-v", kv_cache_type))
         return tuple(flags)
 
     def read_configuration(self):

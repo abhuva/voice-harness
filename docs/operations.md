@@ -1091,6 +1091,14 @@ Managed runners check free VRAM on the selected adapter before loading.
 `ubatch_size` caps the physical batch size to control temporary GPU memory.
 Set `auto_fit` to `false` to keep a manually measured split and `warmup` to
 `false` to skip the runner's startup warmup.
+For managed llama.cpp profiles, `kv_cache_type` sets both the key and value
+cache types to `f16` or `q8_0`. Omit it to use the runner defaults.
+`q8_0` requires flash attention. Set `flash_attention` to `"on"` or use
+automatic detection on a compatible backend. For a Qwen4 CUDA test, use a build containing
+the [sparse q8_0 decode change](https://github.com/ggml-org/llama.cpp/commit/9b2d800).
+To compare cache types, use the same runner, GGUF, offload split, and long
+prompt in both profiles. Measure prompt processing, generation speed, and
+peak VRAM on the worker before increasing the configured context.
 `zero_thinking_budget: false` allows templates such as Inkling's to use their
 own zero-effort behavior when **Thinking mode** is **Off**.
 
@@ -1173,6 +1181,19 @@ pinned fork. The Office profile uses Vulkan on the RTX 5070 Ti and a
 request and uses the same GPU reservation as other managed completion offers.
 [Official GGUF](https://huggingface.co/sensenova/SenseNova-Loop-9B-GGUF/commit/b489b15c1e359e6ad429566ab02067bc4b1b12b5)
 · [Pinned runner source](https://github.com/OpenSenseNova/llama.cpp/commit/24ea7bb78410e0f0f7bbb362e37c60cd9ecfc761)
+
+### Qwen4 Unbound on Office PC
+
+Save **Office PC** as the text completion route and choose
+`qwen4-35b-unbound-q4` in **Chat → Local Model**. The text-only trial uses
+the two Q4_K_M shards from revision `496b767`, llama.cpp b13024 CUDA,
+and a 4,096-token context. The Office worker starts the runner on loopback
+for each request. The profile keeps the first 30 layers' experts in system
+RAM and reserves 16,640 MiB of RAM and 8,704 MiB of VRAM before the voice
+reserve. An Office PC smoke test generated English and German replies, and a
+separate loopback worker test verified discovery and routed generation.
+[Pinned GGUF files](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-GGUF/tree/496b767611be779da7d9cf8b3e79a7e8ef3698fa)
+· [llama.cpp b13024](https://github.com/ggml-org/llama.cpp/releases/tag/b13024)
 
 ### Headless completion
 
