@@ -33,6 +33,8 @@ synthesis, JevOS scoring, and local text completion.
   folders. [Bases](docs/operations.md#bases)
 - **Web Viewer.** Open a local website in a dockable panel and switch between
   saved sites from the **Bookmarks** menu. [Web Viewer](docs/operations.md#web-viewer)
+- **Music Player.** Add several local MP3s at once and play them from a saved playlist.
+  [Music Player](docs/operations.md#music-player)
 - **Voice and monitoring.** Set speech models under **Voice** and review
   resources, live stages, and saved routes in **Nodes**, **Timeline**, **Log**,
   **Diagnostics**, and **Routing**. [Speech and voice cloning](docs/operations.md#tts-and-voice-cloning) · [Nodes and activity](docs/operations.md#nodes-and-activity)

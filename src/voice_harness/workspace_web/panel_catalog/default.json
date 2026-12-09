@@ -15,7 +15,8 @@
       "bases",
       "codeGraph",
       "supernote",
-      "webViewer"
+      "webViewer",
+      "musicPlayer"
     ]
   },
   {

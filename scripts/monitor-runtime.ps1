@@ -35,7 +35,7 @@ function Test-MonitorRuntime {
     $probe = if ($InterpreterOnly) {
         'import sys; assert sys.prefix != sys.base_prefix'
     } else {
-        $core = 'from PyQt6.QtWebEngineWidgets import QWebEngineView; from supernotelib.converter import ImageConverter, TextConverter'
+        $core = 'from PyQt6.QtWebEngineWidgets import QWebEngineView; from PyQt6.QtMultimedia import QMediaPlayer; from supernotelib.converter import ImageConverter, TextConverter'
         if ($CoreOnly) { $core } else { "$core; import yaml" }
     }
     try {

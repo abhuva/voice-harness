@@ -93,7 +93,7 @@ catalog and can be added to your sidebar from there.
 | Hermes | Hermes Chat, Hermes Settings |
 | Codex | New Codex panel, Session Manager, Agent Skills |
 | Planning | Inbox, Tasks, Task Settings |
-| Monitor | Nodes, Processes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Bases, Supernote, Web Viewer |
+| Monitor | Nodes, Processes, Timeline, Log, Diagnostics, Routing, Settings, JevOS, File Explorer, Bases, Supernote, Web Viewer, Music Player |
 | UI | Color Themes |
 | Workspace | New group, Overview, Reset layout |
 
@@ -144,6 +144,29 @@ requests. For operator acceptance in your working layout, open the two
 sites, arrange the panels, and reopen Monitor to check their placement.
 
 [Web Viewer decision](adr/062-monitor-web-viewer.md)
+
+## Music Player
+
+Open **Monitor → Music Player** in the sidebar, or find it in Navigation under
+**Modules**. Click **Add MP3s** and select one or several files in the Windows
+file dialog. Use **Play** to start from the top, or click a track to start
+there. The player advances in playlist order. Use **Pause** or **Stop** to
+control playback and **×** to remove a track from the playlist.
+
+The playlist is saved locally as references to the original files. Music uses
+the system's default audio output. Playback continues when you close the
+panel or quit Monitor. Reopen the Music Player to reconnect and control it.
+Use **Stop** to end playback. The music service exits after about a minute
+without requests once the player is stopped.
+
+The offline fixtures exercise multi-file selection, playback controls, queue
+advancement, and playlist recovery with simulated output. For physical
+acceptance on Windows, add two MP3s and listen for the second to begin when
+the first ends. Pause and resume, then quit Monitor while a track is playing.
+Confirm that playback continues, reopen Monitor, and use **Stop** in the
+Music Player. Check that the playlist stays saved.
+
+[Music Player decision](adr/068-local-mp3-player.md)
 
 ## Bases
 

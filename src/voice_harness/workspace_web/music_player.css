@@ -1,0 +1,15 @@
+.music-player { display: flex; flex-direction: column; gap: .45rem; height: 100%; }
+.music-toolbar { display: flex; flex-wrap: wrap; gap: .35rem; }
+.music-player > [role="status"] { margin: 0; overflow-wrap: anywhere; }
+.music-playlist { list-style: none; padding: 0; margin: 0; overflow: auto; }
+.music-playlist li { display: flex; gap: .25rem; border-top: 1px solid var(--line); }
+.music-playlist button { background: transparent; border-color: transparent; }
+.music-playlist button:first-child {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.music-playlist button[aria-current="true"] { color: var(--mint); font-weight: 650; }

@@ -75,6 +75,7 @@ nav = [
         { "065 · Local process observation" = "adr/065-local-process-observation.md" },
         { "066 · Kindroid history refresh" = "adr/066-kindroid-history-refresh.md" },
         { "067 · Word times for hands-free finish" = "adr/067-use-word-times-for-hands-free-finish.md" },
+        { "068 · Local MP3 player" = "adr/068-local-mp3-player.md" },
     ] },
 ]
 

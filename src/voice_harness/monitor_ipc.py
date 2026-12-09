@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from sqlite3 import Error as DatabaseError
+from time import monotonic
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtNetwork import QAbstractSocket, QLocalServer, QLocalSocket
@@ -29,9 +30,9 @@ OPERATOR_COMMANDS = frozenset({
 })
 
 
-def socket_name(root):
+def socket_name(root, service="monitor"):
     digest = sha256(os.path.normcase(str(root.resolve())).encode()).hexdigest()[:24]
-    return f"voice-harness-monitor-{digest}"
+    return f"voice-harness-{service}-{digest}"
 
 
 def encode(body):
@@ -45,6 +46,41 @@ def decode(data):
     return body
 
 
+class LocalServiceUnavailable(ConnectionError):
+    """The socket was unavailable before a command could be submitted."""
+
+
+def local_exchange(name, command, argument=None, *, connect_timeout=500):
+    peer = QLocalSocket()
+    peer.setReadBufferSize(MAX_REPLY + 1)
+    peer.connectToServer(name)
+    try:
+        if not peer.waitForConnected(connect_timeout):
+            raise LocalServiceUnavailable
+        frame = encode({"command": command, "argument": argument})
+        if len(frame) > MAX_REQUEST:
+            raise ValueError
+        if peer.write(frame) != len(frame):
+            raise ConnectionError
+        peer.flush()
+        deadline = monotonic() + 2.5
+        data = bytearray()
+        while True:
+            data.extend(bytes(peer.readAll()))
+            if len(data) > MAX_REPLY:
+                raise ValueError
+            if data.endswith(b"\n"):
+                message = decode(data)
+                if "error" in message:
+                    raise VoiceError(message["error"])
+                return message["snapshot"]
+            remaining = int((deadline - monotonic()) * 1000)
+            if remaining <= 0 or not peer.waitForReadyRead(remaining) and not peer.bytesAvailable():
+                raise ConnectionError
+    finally:
+        peer.abort()
+
+
 def _remove_stale_socket(name):
     probe = QLocalSocket()
     probe.connectToServer(name)
@@ -56,13 +92,13 @@ def _remove_stale_socket(name):
 
 
 class MonitorServer(QLocalServer):
-    def __init__(self, root, service):
+    def __init__(self, root, service, *, name=None):
         super().__init__()
         self.service = service
         self.connections = set()
         self.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.newConnection.connect(self.accept)
-        name = socket_name(root)
+        name = name or socket_name(root)
         if not self.listen(name) and not (
             os.name == "posix" and self.serverError() == QAbstractSocket.SocketError.AddressInUseError
             and _remove_stale_socket(name) and self.listen(name)
