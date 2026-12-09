@@ -408,6 +408,23 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), Ready).serve_forever()
             with self.subTest(options=options), self.assertRaises(ValueError):
                 ModelDiscovery.launch_flags(options, "vulkan")
 
+    def test_gguf_profile_can_set_the_type_of_both_kv_caches(self):
+        for cache_type in ("f16", "q8_0"):
+            with self.subTest(cache_type=cache_type):
+                self.assertEqual(
+                    ModelDiscovery.launch_flags({"flash_attention": "on", "kv_cache_type": cache_type}, "cuda"),
+                    ("--flash-attn", "on", "--cache-type-k", cache_type, "--cache-type-v", cache_type),
+                )
+        self.assertEqual(ModelDiscovery.launch_flags({}, "cuda"), ())
+        with self.assertRaisesRegex(ValueError, "Invalid GGUF KV cache type"):
+            ModelDiscovery.launch_flags({"kv_cache_type": ["q8_0"]}, "cuda")
+        with self.assertRaisesRegex(ValueError, "requires flash attention"):
+            ModelDiscovery.launch_flags({"flash_attention": "off", "kv_cache_type": "q8_0"}, "cuda")
+        self.assertEqual(
+            ModelDiscovery.launch_flags({"flash_attention": "off", "kv_cache_type": "f16"}, "cuda"),
+            ("--flash-attn", "off", "--cache-type-k", "f16", "--cache-type-v", "f16"),
+        )
+
     def test_zero_effort_can_omit_the_runtime_token_clamp(self):
         settings = GenerationSettings(thinking="off")
         self.assertEqual(settings.sampling()["reasoning_budget_tokens"], 0)
