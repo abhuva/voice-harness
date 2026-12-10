@@ -81,3 +81,4 @@ reviewed: 2026-12-02
 | [ADR-072 Edit Bases source files from Monitor](072-edit-bases-source-files.md) | Accepted |
 | [ADR-073 Evaluate typed Bases expressions over the index](073-typed-bases-expressions.md) | Accepted |
 | [ADR-074 Share Bases queries across views and embeds](074-bases-view-compatibility.md) | Accepted |
+| [ADR-075 Keep Hannah Tasks in a local store](075-local-hannah-tasks.md) | Accepted |

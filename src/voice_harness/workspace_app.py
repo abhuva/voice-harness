@@ -32,6 +32,8 @@ from .workspace_navigation import NAVIGATION_LIMIT, NavigationChanged, Workspace
 from .workspace_ocr import WorkspaceOCR
 from .workspace_preferences import WorkspacePreferences
 from .workspace_websites import FRAME_SOURCES, WorkspaceWebsites
+from .hannah_tasks import HannahTasks
+from .hannah_tasks_remote import HannahTasksRemote
 from .task_documents import publish_documents
 from .task_prompts import prompt_path
 from .task_store import TaskStore, ident
@@ -75,6 +77,7 @@ ASSETS = {
     "/file_editor.js": ("file_editor.js", "text/javascript"),
     "/file_editor.css": ("file_editor.css", "text/css"),
     "/tasks.js": ("tasks.js", "text/javascript"),
+    "/hannah_tasks.js": ("hannah_tasks.js", "text/javascript"),
     "/task_settings.js": ("task_settings.js", "text/javascript"),
     "/tasks.css": ("tasks.css", "text/css"),
     "/supernote.js": ("supernote.js", "text/javascript"),
@@ -128,6 +131,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.code_graph = CodeGraphWorker(root)
         self.bases = BasesStore(root / "var")
         self.tasks = TaskStore(root.resolve() / "var" / "tasks")
+        self.hannah_tasks = HannahTasks(root.resolve() / "var")
         self.documents = WorkspaceDocuments(self.explorer, readonly=self.tasks.documents)
         super().__init__(("127.0.0.1", 0), WorkspaceHandler)
         self.root = root
@@ -284,7 +288,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         image_request = self.path.startswith("/api/workspace-images/")
         if not image_request and self.path not in ("/api/state", "/api/layout", "/api/workspaces", "/api/host", "/api/operator",
                              "/api/prompt-file", "/api/ui-settings", "/api/explorer", "/api/navigation",
-                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/code-graph",
+                             "/api/navigation/dock", "/api/module-catalog", "/api/tasks", "/api/hannah-tasks", "/api/code-graph",
                              "/api/web-viewer", "/api/processes", "/api/music-player"):
             return self.json(404, {"error": "Unknown workspace path."})
         if not self.authorized():
@@ -311,6 +315,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, self.server.tasks.snapshot(summary=True))
             except (OSError, sqlite3.Error, VoiceError):
                 return self.json(503, {"error": "The task store is unavailable. Try again shortly."})
+        if self.path == "/api/hannah-tasks":
+            try:
+                tasks = HannahTasksRemote.configured(self.server.root / "var" / "hannah-tasks-remote.json",
+                                                     self.server.hannah_tasks)
+                return self.json(200, tasks.snapshot())
+            except VoiceError as exc:
+                return self.json(503, {"error": str(exc)})
+            except (OSError, sqlite3.Error):
+                return self.json(503, {"error": "Hannah Tasks is unavailable."})
         if self.path == "/api/module-catalog":
             try:
                 return self.json(200, self.server.navigation.catalog())
@@ -371,7 +384,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         codex_request = self.path.startswith("/api/codex/")
         if (not layout_request and not codex_request
                 and self.path not in ("/api/host", "/api/ui-settings", "/api/explorer", "/api/editor", "/api/navigation",
-                                      "/api/tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph", "/api/bases",
+                                      "/api/tasks", "/api/hannah-tasks", "/api/supernote", "/api/workspace-images", "/api/code-graph", "/api/bases",
                                       "/api/web-viewer", "/api/music-player", "/api/ocr")
                 and self.path not in COMMANDS
                 and voice not in VOICE_COMMANDS and operator not in OPERATOR_COMMANDS):
@@ -428,6 +441,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 return self.json(200, graph.index.query(data))
             if self.path == "/api/tasks":
                 return self.task_command(data)
+            if self.path == "/api/hannah-tasks":
+                tasks = HannahTasksRemote.configured(self.server.root / "var" / "hannah-tasks-remote.json",
+                                                     self.server.hannah_tasks)
+                return self.json(200, tasks.change(data, source="Marc"))
             if self.path == "/api/ocr":
                 result = self.server.ocr.change(data)
                 return self.json(202 if data["action"] == "start" else 200, result)

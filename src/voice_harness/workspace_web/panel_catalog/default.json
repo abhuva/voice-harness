@@ -64,6 +64,7 @@
     "panels": [
       "taskInbox",
       "tasks",
+      "hannahTasks",
       "taskSettings"
     ]
   },

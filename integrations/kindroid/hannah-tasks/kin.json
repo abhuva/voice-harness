@@ -1,0 +1,52 @@
+{
+  "kin": 1,
+  "name": "Hannah Tasks",
+  "purpose": "Save, find and update Marc's personal tasks in Voice Harness.",
+  "run": { "entry": "node main.js", "timeout": "30s" },
+  "grants": ["net:tasks.example.com", "secret:tasks-token@tasks.example.com"],
+  "actions": [
+    {
+      "name": "add_task",
+      "description": "Use when Marc asks you to remember a task or record a deadline. This saves an item. Explain that due dates are for display.",
+      "by": ["kin"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "details": { "type": "string", "description": "Optional task details" },
+          "due": { "type": "string", "description": "Optional YYYY-MM-DD or ISO timestamp with UTC offset. Omit for a task with no deadline." },
+          "inMinutes": { "type": "integer", "description": "Optional delay in minutes from now. Use this instead of due for a relative time." }
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "find_tasks",
+      "description": "Use when Marc asks about open tasks or you need the exact ID of a task he wants to change.",
+      "by": ["kin"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Text from the title. Omit if Marc asked for his open list." }
+        }
+      }
+    },
+    {
+      "name": "update_task",
+      "description": "Use when Marc asks to change a task, mark it done or reopen it. Use the exact task ID from a previous result.",
+      "by": ["kin"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "details": { "type": "string" },
+          "done": { "type": "boolean" },
+          "due": { "type": "string", "description": "YYYY-MM-DD, ISO timestamp with UTC offset, or an empty string to clear the deadline." },
+          "inMinutes": { "type": "integer", "description": "Delay in minutes from now. Provide at most one of due or inMinutes." }
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}
