@@ -1,10 +1,10 @@
 """Use the private Office PC task service from an authenticated Monitor."""
 
+from contextlib import closing
+from http.client import HTTPException, HTTPSConnection
 import json
 import re
 from urllib.parse import urlsplit
-
-import requests
 
 from .contracts import VoiceError
 from .hannah_tasks import BUCKETS
@@ -30,7 +30,8 @@ class HannahTasksRemote:
                 raise ValueError
         except ValueError:
             raise VoiceError("Use the private Office PC Tailscale HTTPS address and port for Hannah Tasks.") from None
-        self.endpoint = f"https://{origin.netloc}{OPERATOR_PATH}"
+        self.host = host
+        self.port = origin.port
         self.token = token
 
     @classmethod
@@ -64,27 +65,29 @@ class HannahTasksRemote:
 
     def request(self, data=None):
         try:
-            with requests.Session() as session:
-                session.trust_env = False
-                with session.request("GET" if data is None else "POST", self.endpoint, json=data,
-                                     headers={"Authorization": "Bearer " + self.token},
-                                     timeout=(3, 5), allow_redirects=False, stream=True) as response:
-                    if response.status_code == 401:
+            method = "GET" if data is None else "POST"
+            body = None if data is None else json.dumps(data).encode("utf-8")
+            headers = {"Authorization": "Bearer " + self.token}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            # The direct TLS connection uses neither proxy settings nor redirects.
+            with closing(HTTPSConnection(self.host, self.port, timeout=5)) as peer:
+                peer.request(method, OPERATOR_PATH, body=body, headers=headers)
+                with peer.getresponse() as response:
+                    if response.status == 401:
                         raise VoiceError("Office PC rejected the Hannah Tasks operator token.")
-                    if response.status_code not in (200, 409):
+                    if response.status not in (200, 409):
                         raise VoiceError("Office PC Hannah Tasks is unavailable.")
-                    body = bytearray()
-                    for chunk in response.iter_content(16_384):
-                        body.extend(chunk)
-                        if len(body) > SNAPSHOT_LIMIT:
-                            raise ValueError
-                    result = json.loads(body)
+                    payload = response.read(SNAPSHOT_LIMIT + 1)
+                    if len(payload) > SNAPSHOT_LIMIT:
+                        raise ValueError
+                    result = json.loads(payload)
                     if not isinstance(result, dict):
                         raise ValueError
-                    if response.status_code == 409:
+                    if response.status == 409:
                         raise VoiceError(result.get("error") or "Office PC rejected the task change.")
                     return result
-        except (requests.RequestException, ValueError, RecursionError):
+        except (OSError, HTTPException, ValueError, RecursionError):
             if data is not None:
                 raise VoiceError("Office PC could not confirm the change. Refresh Hannah Tasks before retrying.") from None
             raise VoiceError("Could not read Hannah Tasks from Office PC. Check the Tailnet connection.") from None

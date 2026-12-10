@@ -133,16 +133,22 @@ class HannahTasksTests(unittest.TestCase):
                 HannahTasksRemote.configured(path, self.tasks)
         path.write_text(json.dumps({"origin": "https://office.test.ts.net:9443", "token": token}), encoding="utf-8")
         remote = HannahTasksRemote.configured(path, self.tasks)
-        response = MagicMock(status_code=401)
-        with patch("voice_harness.hannah_tasks_remote.requests.Session") as factory:
-            session = factory.return_value.__enter__.return_value
-            session.request.return_value.__enter__.return_value = response
+        response = MagicMock(status=401)
+        with patch("voice_harness.hannah_tasks_remote.HTTPSConnection") as factory:
+            peer = factory.return_value
+            peer.getresponse.return_value.__enter__.return_value = response
             with self.assertRaisesRegex(VoiceError, "rejected"):
                 remote.snapshot()
-            request = session.request.call_args
-            self.assertEqual(request.args, ("GET", "https://office.test.ts.net:9443/v1/operator/hannah-tasks"))
-            self.assertFalse(session.trust_env)
-            self.assertFalse(request.kwargs["allow_redirects"])
+            factory.assert_called_once_with("office.test.ts.net", 9443, timeout=5)
+            peer.request.assert_called_once_with("GET", "/v1/operator/hannah-tasks", body=None,
+                                                 headers={"Authorization": "Bearer " + token})
+            peer.close.assert_called_once_with()
+            peer.request.reset_mock()
+            response.status = 302
+            with self.assertRaisesRegex(VoiceError, "unavailable"):
+                remote.snapshot()
+            peer.request.assert_called_once()
+            response.read.assert_not_called()
         self.assertFalse(self.tasks.database.exists())
 
     def test_snapshot_bounds_open_and_completed_tasks(self):
