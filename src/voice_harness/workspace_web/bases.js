@@ -260,6 +260,21 @@ export function basesPanel(request, openNote, embed = null) {
           });
           label.append(input, element("span", "", column.label), element("small", "muted", column.property));
           propertyList.append(label);
+          if (input.checked && tableData.layout.type !== "table") {
+            const actions = element("span", "bases-property-order");
+            const index = order.indexOf(column.property);
+            for (const [direction, offset] of [["Move earlier", -1], ["Move later", 1]]) {
+              const control = button(actions, direction, () => {
+                const next = [...order];
+                next.splice(index, 1);
+                next.splice(index + offset, 0, column.property);
+                void changeLayout({ order: next });
+              });
+              control.setAttribute("aria-label", `${direction}: ${column.label}`);
+              control.disabled = mutating || index + offset < 0 || index + offset >= order.length;
+            }
+            propertyList.append(actions);
+          }
         }
         if (!propertyList.children.length) propertyList.append(element("p", "muted", "No matching properties"));
         if (order.length >= columnLimit) propertyList.append(element("p", "muted", "Hide a property to show another."));
@@ -705,7 +720,7 @@ export function basesPanel(request, openNote, embed = null) {
                 boardDrag = { group };
                 event.dataTransfer.setData("text/plain", group.label);
               });
-              heading.addEventListener("dragend", () => { boardDrag = undefined; });
+              heading.addEventListener("dragend", () => { boardDrag = undefined; restartPolling(); });
             }
           }
           if (isBoard && data.baseRevision) {
@@ -746,7 +761,7 @@ export function basesPanel(request, openNote, embed = null) {
                 boardDrag = { row, group };
                 event.dataTransfer.setData("text/plain", row.path);
               });
-              item.addEventListener("dragend", () => { boardDrag = undefined; });
+              item.addEventListener("dragend", () => { boardDrag = undefined; restartPolling(); });
             }
             if (row.cover?.color) {
               const swatch = element("span", "bases-cover");

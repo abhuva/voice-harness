@@ -108,6 +108,38 @@ function sortAndGroup(parent, controls, catalog, groups, feedback) {
   const direction = field(tools, "Direction", "select");
   choices(direction, ["ASC", "DESC"], "ASC");
   const sort = controls.get("sort"), group = controls.get("groupBy"), manual = controls.get("groupOrder");
+  const rows = element("div", "bases-group-options");
+  const readManual = () => manual.value.trim() ? JSON.parse(manual.value) : groups;
+  const writeManual = values => {
+    manual.value = JSON.stringify(values, null, 2);
+    showGroups();
+  };
+  function showGroups() {
+    rows.replaceChildren();
+    try {
+      const current = readManual();
+      const key = value => JSON.stringify(value);
+      const active = new Map(current.map(value => [key(value), value]));
+      const known = new Map([...active, ...groups.map(value => [key(value), value])]);
+      for (const [id, value] of known) {
+        const row = element("div", "bases-group-option");
+        const index = [...active.keys()].indexOf(id);
+        const toggle = field(row, display(value) || "No value", "checkbox", { checked: active.has(id) });
+        toggle.addEventListener("change", () => writeManual(toggle.checked ? [...current, value] : current.filter(item => key(item) !== id)));
+        for (const [label, by] of [["Move earlier", -1], ["Move later", 1]]) {
+          const move = button(row, label, () => {
+            const order = [...current];
+            order.splice(index, 1);
+            order.splice(index + by, 0, value);
+            writeManual(order);
+          });
+          move.setAttribute("aria-label", `${label}: ${display(value) || "No value"}`);
+          move.disabled = index < 0 || index + by < 0 || index + by >= current.length;
+        }
+        rows.append(row);
+      }
+    } catch { setText(rows, "Use a JSON list for manual group order."); }
+  }
   const item = () => ({ property: property.value, direction: direction.value });
   button(tools, "Add sort", () => {
     if (!property.value) return;
@@ -118,12 +150,24 @@ function sortAndGroup(parent, controls, catalog, groups, feedback) {
     if (!property.value) return;
     group.value = JSON.stringify(item(), null, 2);
     manual.value = "";
+    showGroups();
   });
-  button(tools, "Clear grouping", () => { group.value = manual.value = ""; });
-  button(tools, "Show all groups", () => { manual.value = JSON.stringify(groups, null, 2); });
-  button(tools, "Hide all groups", () => { manual.value = "[]"; });
-  button(tools, "Use automatic group order", () => { manual.value = ""; });
-  parent.append(tools);
+  button(tools, "Clear grouping", () => { group.value = manual.value = ""; showGroups(); });
+  button(tools, "Show all groups", () => writeManual(groups));
+  button(tools, "Hide all groups", () => writeManual([]));
+  button(tools, "Use automatic group order", () => { manual.value = ""; showGroups(); });
+  const newGroup = field(tools, "Empty group value");
+  button(tools, "Add group", () => {
+    const text = newGroup.value.trim();
+    if (!text) return;
+    let value;
+    try { value = JSON.parse(text); } catch { value = text; }
+    try { writeManual([...readManual(), value]); newGroup.value = ""; }
+    catch { setText(feedback, "Correct the manual group order before adding a group."); }
+  });
+  manual.addEventListener("change", showGroups);
+  parent.append(tools, rows);
+  showGroups();
 }
 
 export async function configureBase(panel, read, save, selected, groups = [], focusFormula = "") {

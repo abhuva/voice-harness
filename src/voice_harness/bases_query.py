@@ -16,7 +16,7 @@ from time import monotonic
 from .bases_evaluator import Evaluation, FormulaLanguage
 from .bases_expression import expression, property_reference
 from .bases_functions import RegexValue, order_key, truth
-from .bases_values import Statistics, ViewValues, decode as _decode, stringify, summary_sql, wire
+from .bases_values import DisplayValue, LinkValue, Statistics, ViewValues, decode as _decode, stringify, summary_sql, wire
 from .bases_yaml import YAML_LIMIT, base_source, mapping, property_types
 from .contracts import VoiceError
 from .local_files import MARKDOWN_TYPES, local_file
@@ -350,8 +350,23 @@ def _summaries(db, spec, where, params, buckets):
 def _group_key(encoded):
     value = _decode(encoded)
     if isinstance(value, dict) and value.get("$link") in ("note", "url") and isinstance(value.get("key"), str):
-        value["label"] = value["key"]
+        identity = value.get("target") or value["key"]
+        value["label"] = value["key"] = identity
+        if value.get("target"):
+            value.pop("fragment", None)
     return _json(value)
+
+
+def _visible_text(value):
+    if isinstance(value, LinkValue):
+        return _visible_text(value.label)
+    if isinstance(value, DisplayValue):
+        return _visible_text(value.content)
+    if isinstance(value, dict) and "tag" in value and "children" in value:
+        return _visible_text(value["children"])
+    if isinstance(value, list):
+        return " ".join(map(_visible_text, value))
+    return stringify(value)
 
 
 class _QueryEvaluation:
@@ -494,12 +509,12 @@ def query(store, root, base, *, view=0, page=0, sort=None, editing=False, contex
         if spec.where:
             where += f" AND {spec.where}"
         params = dict(spec.params, root=root)
+        all_groups = where
         if search_slots:
             term = search.casefold()
             db.create_function("base_search", 1, lambda path: any(
-                term in stringify(runtime.value(slot, path)).casefold() for slot in search_slots), deterministic=True)
+                term in _visible_text(runtime.value(slot, path)).casefold() for slot in search_slots), deterministic=True)
             where += " AND base_search(path)"
-        all_groups = where
         if ranks is not None:
             where += f" AND base_group_rank({spec.group}) IS NOT NULL"
         try:

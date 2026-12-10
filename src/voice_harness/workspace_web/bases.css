@@ -204,6 +204,8 @@ span.bases-formula-image { width: 1.1em; height: 1.1em; }
 .bases-dialog fieldset { border: 1px solid var(--line); margin-block: .6rem; }
 .bases-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem; }
 .bases-settings textarea, .bases-dialog fieldset textarea { min-width: 0; width: 100%; }
+.bases-group-options { max-height: 12rem; overflow: auto; }
+.bases-group-option, .bases-property-order { display: flex; flex-wrap: wrap; gap: .35rem; padding: .2rem; }
 .bases-group-label { display: flex; padding: .3rem; gap: .5rem; align-items: center; }
 .bases-group td, .bases-group th { text-align: left; }
 .bases-list .bases-items[data-marker="bullet"] { display: block; list-style: disc; padding-inline-start: 1.5rem; }
