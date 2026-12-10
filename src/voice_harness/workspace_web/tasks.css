@@ -39,3 +39,16 @@
   .task-columns { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(8rem, 2fr) minmax(8rem, 3fr); }
   .task-details { border-inline-start: 0; border-top: 1px solid var(--line); padding-inline-start: 0; padding-block-start: .55rem; }
 }
+
+.hannah-tasks-panel { display: flex; flex-direction: column; min-height: 0; gap: .5rem; }
+.hannah-tasks-panel > [role="status"]:empty { display: none; }
+.hannah-task-list { overflow: auto; min-height: 0; flex: 1; }
+.hannah-task-list h3 { margin: .55rem 0 .2rem; font-size: .9rem; }
+.hannah-task-list ul { margin: 0; padding: 0; list-style: none; }
+.hannah-task-list li {
+  display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between;
+  gap: .35rem .7rem; border-bottom: 1px solid var(--line); padding: .35rem 0;
+}
+.hannah-task-copy { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+.hannah-task-copy span { display: block; font-size: .82em; }
+.hannah-task-copy p { margin: .15rem 0 0; white-space: pre-wrap; }

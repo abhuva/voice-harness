@@ -1238,6 +1238,45 @@ views:
         self.assertEqual(self.request("PUT", endpoint, {"action": "process-inbox"}), (200, {"added": 0}))
         self.assertEqual(len(self.request("GET", endpoint)[1]["tasks"]), 1)
 
+    def test_hannah_tasks_workspace_uses_operator_auth_and_an_independent_list(self):
+        endpoint = "/api/hannah-tasks"
+        request = {"action": "add", "title": "Bring a spare cable", "requestId": "a" * 32}
+        self.assertEqual(self.request("GET", endpoint, auth=False)[0], 403)
+        self.assertEqual(self.request("PUT", endpoint, request, auth=False)[0], 403)
+        status, result = self.request("PUT", endpoint, request)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("GET", endpoint)[1]["groups"]["No date"], [result["task"]])
+        self.assertEqual(self.request("GET", "/api/tasks")[1]["tasks"], [])
+        self.assertIn("hannahTasks", [panel["id"] for panel in self.request("GET", "/api/module-catalog")[1]])
+
+    @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
+    def test_native_hannah_tasks_displays_literal_text_and_marks_done(self):
+        if not self.app.arguments():
+            self.skipTest("Run this module separately to initialize WebEngine with a program name")
+        title = 'Check <img src=x onerror="alert(1)"> cable'
+        self.server.hannah_tasks.change({"action": "add", "title": title, "requestId": "d" * 32}, source="Hannah")
+        layout = {"schema": 1, "version": 1, "floating": [], "hidden": [],
+                  "root": {"kind": "panel", "id": "planning", "views": ["hannah"], "selected": "hannah"},
+                  "views": {"hannah": {"type": "hannahTasks"}}}
+        self.assertEqual(self.request("PUT", "/api/workspaces", {"revision": 0, "layout": layout})[0], 200)
+        window = WorkspaceWindow(self.server.origin, self.server.token, self.app, explorer=self.server.explorer)
+        self.addCleanup(sip.delete, window)
+        window.show()
+        window.load_workspace()
+        page = window.web_view.page()
+
+        def wait_for(source):
+            deadline = monotonic() + 8
+            while not run_javascript(page, source):
+                self.assertLess(monotonic(), deadline, source)
+                QTest.qWait(20)
+
+        wait_for(f"document.querySelector('.hannah-task-copy strong')?.textContent === {json.dumps(title)}")
+        self.assertEqual(run_javascript(page, "document.querySelectorAll('.hannah-task-list img').length"), 0)
+        run_javascript(page, "document.querySelector('.hannah-task-list button[aria-label^=Done]').click()")
+        wait_for("!!document.querySelector('.hannah-task-list button[aria-label^=Reopen]')")
+        self.assertTrue(self.server.hannah_tasks.snapshot()["groups"]["Done"][0]["done"])
+
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_planning_workspace_opens_inbox_tasks_subtasks_and_progress(self):
         if not self.app.arguments():

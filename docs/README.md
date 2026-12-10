@@ -26,6 +26,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Compare Bases behavior with Obsidian](bases-parity.md).
 - [Explore a committed code graph](operations.md#code-graph).
 - [Capture ideas and manage tasks in Monitor](operations.md#task-planning).
+- [Collect and review personal tasks in Hannah Tasks](operations.md#hannah-tasks).
 - [Pull and read Supernote notebooks in Monitor](operations.md#import-a-supernote-notebook).
 - [Save workspaces, navigate the map, and customize themes](operations.md#named-workspaces).
 - [Connect and monitor Hermes chat](operations.md#hermes-chat).

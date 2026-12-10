@@ -29,6 +29,7 @@ import { webViewer } from "./web_viewer.js";
 import { musicPlayer } from "./music_player.js";
 import { FILE_EDITOR, fileEditors } from "./file_editor.js";
 import { tasksPanel } from "./tasks.js";
+import { hannahTasksPanel } from "./hannah_tasks.js";
 import { taskSettings } from "./task_settings.js";
 import { bindHostControl, showConnectionError } from "./host.js";
 import { sst, tts, cloning } from "./voice.js";
@@ -319,6 +320,7 @@ async function start() {
     bases: basesPanel(request, editors.openBaseNote),
     taskInbox: editors.inboxType,
     tasks: tasksPanel(request, editors, () => store.openPanel("taskInbox"), () => store.openPanel("taskSettings")),
+    hannahTasks: hannahTasksPanel(request),
     taskSettings: taskSettings(request, store, editors),
     supernote: supernotePanel(request),
     ocr: ocrPanel(request),

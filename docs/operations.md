@@ -1770,6 +1770,77 @@ An earlier **Office only** preference maps to an approved worker named
 **Office PC** if it is registered. Use **Routing** to review the migrated
 choice or assign a different worker.
 
+## Hannah Tasks
+
+Open **Planning → Hannah Tasks** in Monitor. If you have customized the sidebar,
+add **Hannah Tasks** through **Navigation**. The panel groups open items by
+deadline and shows completed items below. Use **Add task**, **Edit**, **Done**,
+and **Reopen** to manage the list. The list supports 250 open tasks and shows
+the 50 most recently added completed tasks. Older completed tasks remain in the
+database. A date without a time stays a calendar date.
+Timed deadlines display in the Windows local time zone. The panel shows when
+items are due. Reminders, calls, and other automatic actions are outside this
+version.
+
+By default Monitor uses `var/hannah-tasks.sqlite3` in its checkout. For an
+always-on setup, keep one database on Office PC and configure Monitor to use its
+private HTTPS listener. The task service runs with Monitor and the speech host
+closed. Back up the database with your other private records.
+
+### Connect from Kindroid Web
+
+Kindroid Web invokes the cloud-hosted App. On Office PC, generate two different
+random URL-safe tokens of 32–128 characters. Keep them under
+`var/hannah-tasks-credentials` as `app.key` and `operator.key`, readable only
+by the account running the service. Start it with the command below. For
+unattended use, run the launcher from Task Scheduler at startup under that
+account.
+
+```powershell
+.\scripts\start-hannah-tasks.ps1
+.\scripts\publish-hannah-tasks.ps1
+```
+
+The first command binds the App listener to loopback port `8789` and the
+operator listener to loopback port `8790`. Run the second in another terminal
+on the same node. It configures public Tailscale Funnel on HTTPS port
+`10000` and private Tailscale Serve on HTTPS port `9443`, stopping if either
+port serves an unrelated route. Keep the existing private phone and Codex
+routes on their assigned ports. [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) ·
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+
+In the laptop's Monitor checkout, save `var/hannah-tasks-remote.json` with
+the private origin printed by the publish script and the operator token.
+Protect this file as a local credential. Monitor reports a connection failure
+if Office PC is unavailable.
+
+```json
+{
+  "origin": "https://office-pc.example.ts.net:9443",
+  "token": "REPLACE_WITH_THE_OPERATOR_TOKEN"
+}
+```
+
+For the App, copy `integrations/kindroid/hannah-tasks` into its own Git
+repository. In `kin.json`, replace `tasks.example.com` in both grants with
+the Funnel hostname and port, for example `office-pc.example.ts.net:10000`.
+On port 10000 the App reads the direct-connection secret using `kin secret`
+and sends it only to that HTTPS origin. Commit the two app files. With Kindroid's `kk_` key in
+`KIN_TOKEN` and a short identifier such as `hannah-tasks` in `KIN_PROGRAM`, run
+`node <path-to-kin.mjs> send .` from the App repository. Open **Apps → Waiting
+for you** in Kindroid Web, review the grants, and supply the App token for
+the `tasks-token` secret. Attach the App only to the intended Kin, with
+one-on-one chat enabled. Keep keys and tokens out of the committed files.
+[Kindroid Apps](https://kindroid.ai/v2/docs/kindroid-apps/) ·
+[Coding-tool guide](https://downloads.kinusercontent.com/workshop/GUIDE.md)
+
+Run `scripts/test.ps1 -Pattern test_hannah_tasks.py` for the offline storage and
+HTTP fixture, and `scripts/test.ps1 -Pattern test_workspace.py` for Monitor
+authorization and panel acceptance. For separate live acceptance, obtain
+Marc's explicit approval for a disposable conversation, the HTTPS destination,
+and the intended writes and reads. In that conversation, save a synthetic task,
+look it up by title, and mark it done. Verify each change in Monitor.
+
 ## Task planning
 
 Open **Planning → Inbox** to edit `var/tasks/inbox.md`. Separate prose notes
