@@ -23,6 +23,7 @@ Office Pi review handles selected committed files through its own job contract.
 - [Browse folders and files in Monitor](operations.md#file-explorer).
 - [OCR a PDF or image in Monitor](operations.md#ocr-a-pdf-or-image).
 - [Query Markdown frontmatter with Bases](operations.md#bases).
+- [Compare Bases behavior with Obsidian](bases-parity.md).
 - [Explore a committed code graph](operations.md#code-graph).
 - [Capture ideas and manage tasks in Monitor](operations.md#task-planning).
 - [Pull and read Supernote notebooks in Monitor](operations.md#import-a-supernote-notebook).

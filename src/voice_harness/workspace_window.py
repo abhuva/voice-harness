@@ -57,6 +57,8 @@ class WorkspacePage(QWebEnginePage):
     def acceptNavigationRequest(self, url, _kind, main_frame):
         if main_frame:
             return self.workspace_url(url)
+        if self.workspace_url(url) and url.path() == "/bases_map_frame.html" and not url.hasQuery():
+            return True
         if self.allow_web_frame is None or url.userInfo() or url.scheme() not in ("http", "https"):
             return False
         return self.allow_web_frame(url.scheme(), url.host(), url.port(443 if url.scheme() == "https" else 80))
@@ -244,6 +246,7 @@ class WorkspaceWindow(QMainWindow):
                                             codex_picker_root=codex_picker_root, choose_music_files=choose_music_files,
                                             choose_ocr=choose_ocr, bases=bases))
         self.web_view.page().fullscreen_requested.connect(self.toggle_fullscreen)
+        self.profile.downloadRequested.connect(self.save_bases_csv)
         fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
         fullscreen_shortcut.setAutoRepeat(False)
         fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
@@ -280,6 +283,20 @@ class WorkspaceWindow(QMainWindow):
     def load_workspace(self):
         self.stack.setCurrentIndex(0)
         self.web_view.load(self.url)
+
+    def save_bases_csv(self, download):
+        source = download.url()
+        if (source.scheme() != "blob" or not self.web_view.page().workspace_url(QUrl(source.path()))
+                or download.mimeType() != "text/csv"):
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export Base results", download.suggestedFileName(), "CSV (*.csv)")
+        if not path:
+            download.cancel()
+            return
+        destination = Path(path)
+        download.setDownloadDirectory(str(destination.parent))
+        download.setDownloadFileName(destination.name)
+        download.accept()
 
     def loaded(self, success):
         self.stack.setCurrentIndex(0 if success else 1)

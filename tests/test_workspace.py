@@ -878,15 +878,23 @@ views:
     name: Covers
     image: note.cover
     order: []
+  - type: map
+    name: Map
+    order: [file.name, note.section]
+    coordinates: note.coordinates
+    mapTiles: []
 """,
             encoding="utf-8",
         )
         (self.root / "a.md").write_text(
-            '---\nscore: 10\ntags: [active]\ntitle: First title\nsection: Reading\ncover: "[[Badge.png]]"\n---\n'
+            '---\nscore: 10\ntags: [active]\ntitle: First title\nsection: Reading\ncover: "[[Badge.png]]"\n'
+            'coordinates: [52, 13]\n---\n'
             "# First note\n[[b]]", encoding="utf-8",
         )
         (self.root / "b.md").write_text(
-            "---\nscore: 2\ntitle: Second title\nsection: Reading\n---\n# Second note\n#ACTIVE/review",
+            "---\nscore: 2\ntitle: Second title\nsection: Reading\n---\n# Second note\n#ACTIVE/review\n\n"
+            "![[Tasks.base#Groups]]\n\n```base\nfilters: 'file.path == this.file.path'\n"
+            "views: [{order: [file.name]}]\n```\n",
             encoding="utf-8",
         )
         (self.root / "c.md").write_text("---\nscore: 1\nsection: In review\n---\nA code span `#active`", encoding="utf-8")
@@ -1042,6 +1050,15 @@ views:
           select.dispatchEvent(new Event('change'));
         }""")
         wait_for("document.querySelector('.bases-items img')?.complete && document.querySelector('.bases-items img').naturalWidth > 0")
+        javascript("""{
+          const select = document.querySelectorAll('.bases select')[2];
+          select.value = '3';
+          select.dispatchEvent(new Event('change'));
+        }""")
+        wait_for("Boolean(document.querySelector('.bases-map-frame[data-state]'))")
+        javascript("document.querySelector('.file-editor [aria-label=\"Rendered preview\"]').click()")
+        wait_for("document.querySelectorAll('.file-editor-base .bases tbody').length === 2")
+        self.assertIn("b.md", javascript("document.querySelectorAll('.file-editor-base')[1].textContent"))
 
     @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
     def test_native_bases_renders_formula_values_and_opens_linked_blocks(self):

@@ -128,6 +128,7 @@ class Table:
     group: str | None
     group_property: str | None
     group_order: list | None
+    group_sort: str | None
     summaries: list
     image: str | None
     markers: list
@@ -238,6 +239,7 @@ def table(definition, view=0, sort=None):
     group = None
     group_property = None
     group_order = None
+    group_sort = None
     if "groupBy" in settings:
         grouping = _mapping(settings["groupBy"], "Group", {"property", "direction"})
         direction = grouping.get("direction", "ASC")
@@ -246,15 +248,14 @@ def table(definition, view=0, sort=None):
         group_property = grouping.get("property")
         group_node = property_reference(group_property)
         group = f"base_group({compiler.column(group_node)})"
+        group_sort = f"{compiler.compile(group_node, sort=True)} {direction} NULLS LAST"
         group_order = settings.get("groupOrder")
         if group_order is not None:
             if not isinstance(group_order, list) or len(group_order) > 1024:
                 raise VoiceError("Use a list of up to 1024 values for manual group order.")
             ordering.append(f"base_group_rank({group})")
-            group_filter = f"base_group_rank({group}) IS NOT NULL"
-            where = f"({where}) AND {group_filter}" if where else group_filter
         else:
-            ordering.extend((f"{compiler.compile(group_node, sort=True)} {direction} NULLS LAST", group))
+            ordering.extend((group_sort, group))
     for item in sorts:
         order = _mapping(item, "Sort", {"property", "direction"})
         direction = order.get("direction", "ASC")
@@ -310,15 +311,16 @@ def table(definition, view=0, sort=None):
                       defaultZoom=_bounded(settings.get("defaultZoom"), None, low, high),
                       mapHeight=_bounded(settings.get("mapHeight"), 420, 120, 1200))
         for key in ("mapTiles", "mapTilesDark"):
-            if isinstance(settings.get(key), str):
-                layout[key] = settings[key]
+            tiles = settings.get(key)
+            if isinstance(tiles, str) or isinstance(tiles, list) and all(isinstance(item, str) for item in tiles):
+                layout[key] = tiles
     if layout_type == "table" and isinstance(settings.get("columnSize"), dict):
         sizes = {property_reference(prop): width for prop, width in settings["columnSize"].items() if prop.strip()}
         layout["columnSize"] = {prop: width for prop in columns
                                 if (width := column_width(sizes.get(property_reference(prop)))) is not None}
     return Table([item.get("name", "Table") for item in views], view, columns, labels, fields, where,
                  ", ".join([*ordering, "path"]), limit, compiler.params, compiler,
-                 layout, group, group_property, group_order, summaries, image, markers)
+                 layout, group, group_property, group_order, group_sort, summaries, image, markers)
 
 
 def _summaries(db, spec, where, params, buckets):
@@ -362,6 +364,7 @@ class _QueryEvaluation:
         self.rich = rich
         self.now = datetime.now().astimezone()
         self.error = None
+        self.summary_bytes = 0
         self.row = lru_cache(maxsize=32)(self.row)
         self.value = lru_cache(maxsize=256)(self.value)
 
@@ -406,16 +409,26 @@ class _QueryEvaluation:
             def __init__(self):
                 self.items = []
                 self.slot = None
+                self.bytes = 0
 
             def step(self, path, value_slot, summary_slot):
                 if len(self.items) >= 10000:
                     runtime.error = VoiceError("A custom summary can calculate up to 10,000 rows. Narrow this view.")
                     raise runtime.error
                 self.slot = summary_slot
-                self.items.append(runtime.value(value_slot, path))
+                item = runtime.value(value_slot, path)
+                size = len(_json(wire(item)))
+                runtime.summary_bytes += size
+                self.bytes += size
+                if runtime.summary_bytes > 8 * 1024**2:
+                    runtime.error = VoiceError("Custom summaries exceed the query memory limit. Narrow the view.")
+                    raise runtime.error
+                self.items.append(item)
 
             def finalize(self):
                 try:
+                    if runtime.error:
+                        raise runtime.error
                     evaluation = runtime.row(runtime.context)
                     result = evaluation.value(runtime.compiler.nodes[self.slot], {"values": self.items})
                     return _json(wire(result, runtime.rich))
@@ -425,6 +438,8 @@ class _QueryEvaluation:
                     raise runtime.error
                 except (ArithmeticError, ValueError, OSError):
                     return None
+                finally:
+                    runtime.summary_bytes -= self.bytes
 
         return Custom
 
@@ -484,6 +499,9 @@ def query(store, root, base, *, view=0, page=0, sort=None, editing=False, contex
             db.create_function("base_search", 1, lambda path: any(
                 term in stringify(runtime.value(slot, path)).casefold() for slot in search_slots), deterministic=True)
             where += " AND base_search(path)"
+        all_groups = where
+        if ranks is not None:
+            where += f" AND base_group_rank({spec.group}) IS NOT NULL"
         try:
             language = spec.compiler.language
             for needed, column, label in ((language.uses_tags, "tags", "Tag"),
@@ -491,16 +509,23 @@ def query(store, root, base, *, view=0, page=0, sort=None, editing=False, contex
                                           (language.uses_links, "outgoing", "Link")):
                 if needed:
                     values.require_index(column, label)
+            groups = []
+            if spec.group and not export and (editing or spec.layout["type"] == "kanban"):
+                groups = [_decode(row[0]) for row in db.execute(
+                    f"""SELECT {spec.group} AS value FROM entries AS entry WHERE {all_groups}
+                        GROUP BY value ORDER BY {spec.group_sort}, value LIMIT 1025""", params)]
+                if len(groups) > 1024:
+                    raise VoiceError("Narrow the view to at most 1,024 distinct groups.")
             total = db.execute(f"SELECT count(*) FROM entries AS entry WHERE {where}", params).fetchone()[0]
             if spec.limit is not None:
                 total = min(total, spec.limit)
-            if export and total > 10000:
-                raise VoiceError("Export up to 10,000 results. Set a view limit or narrow its filters.")
-            page = min(page, max(0, (total - 1) // PAGE_SIZE))
-            offset = page * PAGE_SIZE
-            params.update(offset=offset, count=min(PAGE_SIZE, total - offset))
-            if export:
-                params.update(offset=0, count=total)
+            unpaged = export or spec.layout["type"] == "map"
+            if unpaged and total > 10000:
+                raise VoiceError("Set a view limit or narrow filters to show up to 10,000 results at once.")
+            page_size = max(PAGE_SIZE, total) if unpaged else PAGE_SIZE
+            page = min(page, max(0, (total - 1) // page_size))
+            offset = page * page_size
+            params.update(offset=offset, count=min(page_size, total - offset))
             markers = spec.markers or ("NULL", "NULL", "NULL")
             fields = ", ".join((spec.group or "'null'", spec.image or "'null'", *markers, *spec.fields))
             rows = db.execute(f"""SELECT path, {fields} FROM entries AS entry WHERE {where}
@@ -534,10 +559,11 @@ def query(store, root, base, *, view=0, page=0, sort=None, editing=False, contex
             raise
     result = {"views": spec.names, "view": spec.view, "columns": [
         {"property": key, "label": label} for key, label in zip(spec.columns, spec.labels)],
-        "revision": record[0], "page": page, "pageSize": PAGE_SIZE, "total": total, "rows": records,
+        "revision": record[0], "page": page, "pageSize": page_size, "total": total, "rows": records,
         "layout": spec.layout, "grouped": spec.group is not None, "summaries": summaries}
     if spec.group:
         result["groupProperty"] = spec.group_property
+        result["availableGroups"] = groups
         if ranks is not None:
             result["groupOrder"] = [{"value": value, "key": _decode(key)} for key, (_, value) in ranks.items()]
     if editing:

@@ -13,7 +13,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from voice_harness.admission import Admission
-from voice_harness.bases_edit import (change_configuration, change_layout, change_note_property, configuration,
+from voice_harness.bases_edit import (change_cells, change_configuration, change_layout, change_note_property, configuration,
                                       create_base, create_note, embedded_base, move_card, note_property, properties,
                                       suggestions)
 from voice_harness.bases_dates import Duration, offset
@@ -594,11 +594,11 @@ tasks: ["[[Team/Lead]]", "[[Team/Other]]", "[[Absent]]"]
             ('tasks.filter(value.asFile().properties.hours.isType("number")).reduce(acc + value.asFile().properties.hours, 0)', 5),
             ('tasks.filter(value.asFile().properties.status == "Open").length', 1),
             ('link("Team/Other").linksTo(file("Team/Lead")) && file.hasLink("Team/Other")', True),
-            ('lead == file("Team/Lead") && lead != link("Team/Lead") && lead == link("Team/Lead#Profile")', True),
+            ('lead == file("Team/Lead") && lead == link("Team/Lead") && lead == link("Team/Lead#Profile")', True),
             ('file.hasProperty("lead") && !file.hasProperty("missing") && file.properties.lead.asFile().hasProperty("status")', True),
             ('file("Plan.pdf").ext + ":" + file("Team/Lead").basename + ":" + file.file.name', "pdf:Lead:fixture.md"),
-            ('file.links.filter(value == link("Team/Lead#Notes")).length', 1),
-            ('file.links.filter(value == link("Team/Other#^item")).length', 1),
+            ('file.links.filter(value == link("Team/Lead#Notes")).length', 3),
+            ('file.links.filter(value == link("Team/Other#^item")).length', 2),
             ('file.links[0] == lead', True),
             ('file.embeds.map(value.asFile().name).sort().join(",")', "Badge.png,Plan.pdf"),
             ('file("Team/Lead").backlinks.map(value.basename).contains("fixture")', True),
@@ -939,7 +939,8 @@ views:
     filters: 'this.note.scope == note.scope'
 """)
         self.write("notes/Host.md", "---\nscope: A\n---\n")
-        self.write("notes/Place.md", "---\nscope: A\nlat: 52.3\nlng: 13.2\nicon: landmark\ncolor: red\n---\n")
+        self.write("notes/Place.md", '---\nscope: A\nlat: 52.3\nlng: 13.2\nicon: landmark\ncolor: red\n'
+                                    'related: ["[[Host]]"]\n---\n')
         self.write("notes/Other.md", "---\nscope: B\nlat: 52.4\nlng: 13.4\n---\n")
         self.scan()
         self.assertEqual(embedded_base(self.store, self.ident, "notes/Host.md", "Tasks.base#Map"),
@@ -948,10 +949,10 @@ views:
         self.assertEqual(result["layout"]["center"], [52, 13])
         self.assertEqual([row.get("marker") for row in result["rows"]],
                          [None, {"coordinates": [52.3, 13.2], "icon": "landmark", "color": "red"}])
-        inline = """filters: 'file.path == this.file.path'
+        inline = """filters: 'note.related.contains(this)'
 views: [{order: [note.scope]}]"""
         result = query(self.store, self.ident, None, source=inline, context="notes/Host.md")
-        self.assertEqual(result["rows"], [{"path": "notes/Host.md", "values": ["A"]}])
+        self.assertEqual(result["rows"], [{"path": "notes/Place.md", "values": ["A"]}])
 
     def test_configure_create_and_move_cards_with_revision_checks(self):
         create_base(self.store, self.ident, "Tasks.base")
@@ -972,3 +973,19 @@ views: [{order: [note.scope]}]"""
         self.assertTrue(note_property(self.store, self.ident, card["path"], "active")["value"])
         with self.assertRaises(DocumentChanged):
             move_card(self.store, self.ident, "Tasks.base", {**saved, **card, "from": "New", "to": None})
+
+    def test_bulk_edit_validates_all_cells_and_returns_versions_for_undo(self):
+        source = self.write("note.md", "---\nscore: 3\nactive: false\n---\nbody")
+        self.scan()
+        edits = [{"path": "note.md", "property": "score", "text": "4"},
+                 {"path": "note.md", "property": "active", "text": "invalid"}]
+        with self.assertRaises(VoiceError):
+            change_cells(self.store, self.ident, edits)
+        self.assertIn("score: 3", source.read_text(encoding="utf-8"))
+        edits[1]["text"] = "true"
+        result = change_cells(self.store, self.ident, edits)
+        self.assertEqual([item["value"] for item in result["applied"]], [4, True])
+        undo = [{**item, "value": item["previous"]} for item in result["applied"]]
+        self.assertEqual([item["value"] for item in change_cells(self.store, self.ident, undo)["applied"]],
+                         [3, False])
+        self.assertTrue(source.read_text(encoding="utf-8").endswith("\nbody"))

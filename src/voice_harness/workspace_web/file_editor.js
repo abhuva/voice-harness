@@ -2,6 +2,7 @@ import { button, status } from "./operator_forms.js";
 import { headingSlug, renderMarkdown, splitFrontmatter } from "./session_markdown.js";
 import { element, setHidden, setText } from "./view.js";
 import { openFloatingPanel } from "./workspace_desktop.js";
+import { basesPanel } from "./bases.js";
 
 export const FILE_EDITOR = "fileEditor";
 const AUTOSAVE_DELAY = 450;
@@ -21,6 +22,18 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
   const send = body => request("/api/editor", body, false, AbortSignal.timeout(8000));
   const changed = doc => doc.text !== doc.saved;
   const publish = doc => doc.listeners.forEach(render => render());
+  const active = doc => { if (doc.kind === "markdown" || doc.kind === "canvas")
+    window.dispatchEvent(new CustomEvent("bases-active-document", { detail: { document: doc.document } })); };
+
+  async function openBaseNote(root, path, origin, signal, fragment = "") {
+    if (!/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
+      const query = new URLSearchParams({ root, path }).toString().replaceAll("+", "%20");
+      window.open("/native/bases/open?" + query, "_blank");
+      return;
+    }
+    const target = await request("/api/bases", { action: "open-note", root, path, fragment }, false, signal);
+    if (!signal.aborted) showDocument(target, origin);
+  }
 
   function releaseText(doc) {
     if (!doc.listeners.size && !doc.loading && !doc.saving && !changed(doc)) {
@@ -125,6 +138,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
   function showDocument(target, origin) {
     const id = `document-${target.document}`;
     const doc = register(target);
+    active(doc);
     const existing = windows().find(view => view.id === id);
     if (target.fragment && doc.kind === "markdown") {
       doc.mode = "rendered";
@@ -165,6 +179,23 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       if (!changed(doc) || window.confirm("Reload the file and discard your unsaved changes?")) void load(doc);
     });
     const retry = button(toolbar, "Retry", () => doc.loadFailed ? void load(doc) : void save(doc));
+    const insertBase = button(toolbar, "Insert new base", async () => {
+      const requested = window.prompt("Base filename in this note’s folder", "Untitled.base")?.trim();
+      if (!requested) return;
+      const path = /\.base$/i.test(requested) ? requested : requested + ".base";
+      insertBase.disabled = true;
+      try {
+        await request("/api/bases", { action: "create-base", document: doc.document, path }, false, AbortSignal.timeout(8000));
+        if (panel.isConnected) {
+          edit(doc, doc.text.trimEnd() + `\n\n![[./${path}]]\n`);
+          await save(doc);
+        }
+      } catch (error) {
+        if (panel.isConnected) setText(linkFeedback, error.message);
+      } finally {
+        insertBase.disabled = false;
+      }
+    });
     const editor = element("textarea", "file-editor-source");
     editor.setAttribute("aria-label", `Edit ${doc.name}`);
     editor.spellcheck = false;
@@ -184,24 +215,61 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     root.append(panel);
 
     let previewText, previewParts;
+    const embeds = [];
+    function embedBase(options) {
+      const host = element("div", "file-editor-base");
+      if (embeds.length >= 12) {
+        host.textContent = "This preview can display up to 12 embedded bases.";
+      } else {
+        embeds.push(basesPanel(request, openBaseNote, { document: doc.document, ...options }).mount(host, view));
+      }
+      return host;
+    }
+    function clearEmbeds() {
+      for (const unmount of embeds.splice(0)) unmount();
+    }
+    function renderCanvas() {
+      body.replaceChildren();
+      try {
+        const { nodes } = JSON.parse(doc.text);
+        for (const item of nodes) {
+          if (item?.type === "file" && /\.base$/i.test(item.file)) {
+            body.append(embedBase({ destination: item.file + (typeof item.subpath === "string" ? item.subpath : "") }));
+          } else if (item?.type === "text" && typeof item.text === "string") {
+            const text = element("div", "file-editor-canvas-text");
+            renderMarkdown(text, item.text, { tables: true, bases: embedBase });
+            body.append(text);
+          }
+        }
+      } catch {
+        body.append(element("p", "muted", "The Canvas source contains invalid JSON or nodes."));
+      }
+    }
     function render() {
       const markdown = doc.kind === "markdown";
-      const showingPreview = markdown && doc.mode === "rendered";
+      const previewable = markdown || doc.kind === "canvas";
+      const showingPreview = previewable && doc.mode === "rendered";
       const conflict = doc.failure?.code === "file-changed";
-      setHidden(modes, !markdown);
+      setHidden(modes, !previewable);
+      setHidden(frontmatterToggle, !markdown);
       setHidden(editor, showingPreview || !doc.loaded);
       setHidden(preview, !showingPreview);
       setHidden(reload, doc.loading || doc.saving);
       setHidden(retry, !doc.failure || conflict || doc.loading || doc.saving);
+      setHidden(insertBase, !markdown || doc.readOnly || !doc.loaded || !showingPreview);
       modeToggle.setAttribute("aria-pressed", String(showingPreview));
       modeToggle.title = showingPreview ? "Show source" : "Show rendered preview";
       editor.readOnly = !!doc.loading || doc.readOnly;
       if (editor.value !== doc.text) editor.value = doc.text;
       if (showingPreview && previewText !== doc.text) {
+        clearEmbeds();
         previewText = doc.text;
-        previewParts = splitFrontmatter(doc.text);
-        setText(metadataText, previewParts.frontmatter);
-        renderMarkdown(body, previewParts.body, { tables: true, links: true, blocks: true });
+        previewParts = markdown ? splitFrontmatter(doc.text) : { frontmatter: null };
+        if (markdown) {
+          setText(metadataText, previewParts.frontmatter);
+          renderMarkdown(body, previewParts.body, { tables: true, links: true, blocks: true,
+            bases: options => embedBase(options) });
+        } else renderCanvas();
       }
       if (showingPreview && doc.anchor) {
         const fragment = doc.anchor;
@@ -271,6 +339,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     }
     body.addEventListener("click", follow);
     body.addEventListener("keydown", follow);
+    panel.addEventListener("focusin", () => active(doc));
 
     editor.addEventListener("input", () => edit(doc, editor.value));
     editor.addEventListener("blur", () => {
@@ -287,6 +356,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
     if (!doc.loaded && !doc.failure) void load(doc);
     render();
     return () => {
+      clearEmbeds();
       doc.listeners.delete(render);
       if (changed(doc) && !doc.failure) void save(doc);
       queueMicrotask(() => releaseText(doc));
@@ -360,15 +430,7 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       const target = await request("/api/tasks", { action: "open-task", id }, false, signal);
       if (!signal.aborted) showDocument(target, origin);
     },
-    async openBaseNote(root, path, origin, signal, fragment = "") {
-      if (!/\.(?:md|markdown|mdown|mkd)$/i.test(path)) {
-        const query = new URLSearchParams({ root, path }).toString().replaceAll("+", "%20");
-        window.open("/native/bases/open?" + query, "_blank");
-        return;
-      }
-      const target = await request("/api/bases", { action: "open-note", root, path, fragment }, false, signal);
-      if (!signal.aborted) showDocument(target, origin);
-    },
+    openBaseNote,
     embed(root, view, target) {
       const doc = register(target);
       return {

@@ -11,17 +11,19 @@ from pathlib import Path
 import posixpath
 import re
 import sqlite3
+from tempfile import NamedTemporaryFile
 from time import monotonic
 
 from .bases_expression import expression
-from .bases_links import target_keys
+from .bases_functions import equal
+from .bases_links import REFERENCE_TYPES, target_keys
 from .bases_query import VIEW_SETTINGS, VIEW_TYPES, _definition, _views, column_width, property_reference, table, view_index
 from .bases_store import NOTE_ROWS
 from .bases_values import FILE_FIELDS, ViewValues
 from .bases_yaml import YAML_LIMIT, frontmatter_source, loader, mapping, property_types
 from .contracts import VoiceError
 from .local_file_updates import DocumentChanged, document_lock, replace_document_bytes
-from .local_files import MARKDOWN_TYPES, document_bytes, local_path
+from .local_files import MARKDOWN_TYPES, document_bytes, local_path, valid_filename
 
 
 PROPERTY_SCAN = f"""FROM entries AS entry, json_each(entry.properties) AS prop
@@ -239,6 +241,16 @@ def _edit_text(source, key, value):
     return _patch_yaml(source, node, key, value, _newline(source))
 
 
+def _saved_group(value):
+    if isinstance(value, dict) and value.get("$link") == "note" and isinstance(value.get("key"), str):
+        return "[[/" + value["key"].lstrip("/") + "]]"
+    if isinstance(value, dict) and value.get("$link") == "url" and isinstance(value.get("target"), str):
+        return value["target"]
+    if isinstance(value, list):
+        return [_saved_group(item) for item in value]
+    return value
+
+
 def change_configuration(store, root, base, request, readonly=None):
     directory, parts, path = store.entry_path(root, base, {".base"})
     _writable(path, readonly)
@@ -264,6 +276,8 @@ def change_configuration(store, root, base, request, readonly=None):
             changes = request.get("settings")
             if not isinstance(changes, dict) or changes.keys() - VIEW_SETTINGS:
                 raise VoiceError("Choose supported view settings.")
+            if isinstance(changes.get("groupOrder"), list):
+                changes = {**changes, "groupOrder": [_saved_group(item) for item in changes["groupOrder"]]}
             current = views[view]
             _, views_node = _member(node, "views")
             if views_node and all(value is not None for value in changes.values()):
@@ -328,19 +342,34 @@ def _writable(path, readonly):
 def _target(store, root, relative, suffixes, readonly):
     directory, parts = store.scoped_entry(root, relative, suffixes)
     parent = local_path(directory, parts[:-1])
-    target = parent / parts[-1]
+    target = parent / valid_filename(parts[-1])
     _writable(target, readonly)
     return target
 
 
 def _create(path, data):
+    temporary = None
     try:
-        with document_lock(path), path.open("xb") as file:
-            file.write(data)
+        with document_lock(path):
+            with NamedTemporaryFile(dir=path.parent, prefix=".monitor-edit-", suffix=".tmp", delete=False) as file:
+                temporary = Path(file.name)
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+            if os.name == "nt":
+                temporary.rename(path)
+            else:
+                os.link(temporary, path)
     except FileExistsError:
         raise VoiceError("A file already exists at that path.") from None
     except OSError:
         raise VoiceError("Could not create the file in the approved folder.") from None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def create_base(store, root, relative, readonly=None):
@@ -361,6 +390,12 @@ def _default_properties(filters, properties):
                 argument = node[3][0]
                 if argument[0] == "value" and isinstance(argument[1], str):
                     folder = argument[1].strip("/")
+            if node[:3] == ("method", ("name", "file"), "hasTag") and node[3]:
+                tag = node[3][0]
+                if tag[0] == "value" and isinstance(tag[1], str):
+                    tags = properties.setdefault("tags", [])
+                    if isinstance(tags, list) and tag[1].lstrip("#") not in tags:
+                        tags.append(tag[1].lstrip("#"))
             if node[:2] != ("binary", "=="):
                 continue
             prop, value = node[2:]
@@ -384,7 +419,7 @@ def create_note(store, root, base, request, readonly=None):
     folder = _default_properties(filters, props)
     if "group" in request:
         _, namespace, name = property_reference(spec.group_property)
-        group = request["group"]
+        group = _saved_group(request["group"])
         if namespace == "file" and name == "folder":
             folder = group
         elif namespace == "note":
@@ -393,12 +428,10 @@ def create_note(store, root, base, request, readonly=None):
             raise VoiceError("Choose an editable grouping property to create notes in a group.")
     if not isinstance(folder, str) and folder is not None:
         raise VoiceError("Choose a folder for the new note.")
-    name = request.get("name")
-    if not isinstance(name, str) or not name.strip() or any(char in name for char in "/\\"):
-        raise VoiceError("Enter a note name.")
+    name = valid_filename(request.get("name"))
     if not name.lower().endswith(".md"):
         name += ".md"
-    relative = posixpath.join(folder or "", name)
+    relative = posixpath.join(folder if folder is not None else posixpath.dirname(base), name)
     target = _target(store, root, relative, MARKDOWN_TYPES, readonly)
     data = "".join(f"{_flow(key)}: {_flow(value)}\n" for key, value in props.items() if value is not None).encode("utf-8")
     if len(data) > YAML_LIMIT:
@@ -416,21 +449,35 @@ def move_card(store, root, base, request, readonly=None):
         raise VoiceError("Choose a grouped Kanban view.")
     _, namespace, name = property_reference(spec.group_property)
     relative = request.get("path")
-    directory, _, path = store.entry_path(root, relative, MARKDOWN_TYPES)
+    if namespace == "file" and name == "folder":
+        suffixes = REFERENCE_TYPES
+    elif namespace == "note":
+        suffixes = MARKDOWN_TYPES
+    else:
+        raise VoiceError("Choose an editable grouping property to move cards.")
+    _, _, path = store.entry_path(root, relative, suffixes)
     _writable(path, readonly)
     old, new = request.get("from"), request.get("to")
     if namespace == "note":
         prop = note_property(store, root, relative, name)
-        if prop["value"] != old and (prop["kind"] != "number" or prop["value"] != str(old)):
+        if isinstance(old, (dict, list)):
+            with store.connect() as db:
+                values = ViewValues(db, root)
+                previous = values.property_value(relative, prop["value"])
+                expected = values.property_value(relative, _saved_group(old))
+                same = equal(values, relative, previous, expected)
+        else:
+            same = prop["value"] == old or prop["kind"] == "number" and prop["value"] == str(old)
+        if not same:
             raise DocumentChanged
-        change_note_property(store, root, relative, name, {**prop, "value": new}, readonly)
+        change_note_property(store, root, relative, name, {**prop, "value": _saved_group(new)}, readonly)
         return {"path": relative}
     if namespace != "file" or name != "folder" or not isinstance(new, str):
         raise VoiceError("Choose an editable grouping property to move cards.")
     if old != posixpath.dirname(relative):
         raise DocumentChanged
     destination = posixpath.join(new, path.name)
-    target = _target(store, root, destination, MARKDOWN_TYPES, readonly)
+    target = _target(store, root, destination, suffixes, readonly)
     if target == path:
         return {"path": relative}
     with document_lock(path), document_lock(target):
@@ -554,7 +601,7 @@ def change_note_property(store, root, relative, name, request, readonly):
             raise DocumentChanged
         value = _typed_value(kind, request["value"])
         if _flow(old_value) == _flow(value) or (isinstance(value, date) and value.isoformat() == old_value):
-            return {"value": old_value}
+            return {"value": old_value, "revision": request["revision"], "previous": old_value}
         first_line = raw[:raw.find(b"\n") + 1]
         newline = "\r\n" if first_line.endswith(b"\r\n") else "\n"
         header_bytes = first_line
@@ -574,7 +621,55 @@ def change_note_property(store, root, relative, name, request, readonly):
         data = header_bytes + updated + closing + body
         if data != raw:
             replace_document_bytes((directory, parts), sha256(raw).hexdigest(), data)
-        return {"value": result[name]}
+        return {"value": result[name], "revision": _property_revision(result, name, result[name], kind),
+                "previous": old_value}
+
+
+def _clipboard_value(kind, text):
+    if not isinstance(text, str):
+        raise VoiceError("Clipboard cells must contain text.")
+    if not text:
+        return None
+    if kind == "checkbox":
+        if text.strip().casefold() not in ("true", "false"):
+            raise VoiceError("A checkbox clipboard value must be true or false.")
+        return text.strip().casefold() == "true"
+    if kind == "list":
+        if text.startswith("["):
+            try:
+                return json.loads(text)
+            except ValueError:
+                raise VoiceError("Paste list values as a JSON list or one entry per line.") from None
+        return text.splitlines()
+    return text if kind == "text" else text.strip()
+
+
+def change_cells(store, root, edits, readonly=None):
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 256:
+        raise VoiceError("Choose up to 256 editable cells.")
+    prepared = {}
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise VoiceError("Choose a note property to edit.")
+        path, prop = edit.get("path"), _key(edit.get("property"))
+        current = note_property(store, root, path, prop)
+        if "revision" in edit and current["revision"] != edit["revision"]:
+            raise DocumentChanged
+        if (path, prop) in prepared:
+            raise VoiceError("Choose each cell only once.")
+        value = _clipboard_value(current["kind"], edit["text"]) if "text" in edit else edit.get("value")
+        _typed_value(current["kind"], value)
+        prepared[path, prop] = {**current, "value": value}
+    applied = []
+    for (path, prop), edit in prepared.items():
+        try:
+            result = change_note_property(store, root, path, prop, edit, readonly)
+        except VoiceError as exc:
+            if not applied:
+                raise
+            return {"applied": applied, "error": str(exc)}
+        applied.append({"path": path, "property": prop, **result})
+    return {"applied": applied}
 
 
 def suggestions(store, root, name, kind, search):

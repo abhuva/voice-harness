@@ -15,6 +15,21 @@ RASTER_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif",
                 ".webp": "webp", ".bmp": "bmp"}
 BASES_IMAGE_TYPES = RASTER_TYPES | {".svg": "svg", ".avif": "avif", ".apng": "png"}
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
+WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{port}{number}" for port in ("COM", "LPT") for number in "123456789¹²³"
+}
+
+
+def valid_filename(name):
+    if (not isinstance(name, str) or not name or name.endswith((".", " "))
+            or any(char in '/\\:*?"<>|' or ord(char) < 32 for char in name)
+            or name.partition(".")[0].rstrip(" ").upper() in WINDOWS_DEVICES):
+        raise VoiceError("Enter a valid filename for this folder.")
+    try:
+        name.encode("utf-8")
+    except UnicodeError:
+        raise VoiceError("Enter a valid filename for this folder.") from None
+    return name
 
 
 def is_link_or_junction(info):

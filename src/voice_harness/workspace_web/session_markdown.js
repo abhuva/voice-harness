@@ -178,7 +178,8 @@ function block(line) {
     return { tag: "h" + heading[1].length, text };
   }
   const fence = /^ {0,3}(\x60{3,}|~{3,})([^\n]*)$/.exec(line);
-  if (fence && (fence[1][0] === "~" || !fence[2].includes("\x60"))) return { tag: "pre", fence: fence[1] };
+  if (fence && (fence[1][0] === "~" || !fence[2].includes("\x60")))
+    return { tag: "pre", fence: fence[1], language: fence[2].trim() };
   if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/.test(line)) return { tag: "hr" };
   const item = /^ {0,3}([-+*]|\d{1,9}[.)])[ \t]+([^\n]*)$/.exec(line);
   if (item) return { tag: item[1].length === 1 ? "ul" : "ol", marker: item[1], text: item[2] };
@@ -271,14 +272,25 @@ function inlineBlock(node, text, links, blocks) {
   inline(node, marker ? text.slice(0, marker.index) : text, links);
 }
 
-export function renderMarkdown(target, body, { tables = false, links = false, blocks = false } = {}) {
+function baseDestination(line) {
+  return /^ {0,3}!\[\[([^\[\]\n]+?\.base(?:#[^\[\]\n]+)?)\]\][ \t]*$/i.exec(line)?.[1];
+}
+
+export function renderMarkdown(target, body, { tables = false, links = false, blocks = false, bases = null } = {}) {
   const text = body ?? "";
   const previous = rendered.get(target);
-  if (previous?.text === text && previous.tables === tables && previous.links === links && previous.blocks === blocks) return;
+  if (previous?.text === text && previous.tables === tables && previous.links === links
+      && previous.blocks === blocks && previous.bases === bases) return;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const contents = document.createDocumentFragment();
   const headings = links === true || links === "codex" ? new Map() : null;
   for (let index = 0; index < lines.length;) {
+    const destination = bases && baseDestination(lines[index]);
+    if (destination) {
+      contents.append(bases({ destination }));
+      index++;
+      continue;
+    }
     const table = tables && tableHeader(lines, index, links);
     if (table) {
       const [node, next] = readTable(lines, index, table, links);
@@ -296,6 +308,11 @@ export function renderMarkdown(target, body, { tables = false, links = false, bl
     const node = document.createElement(current.tag);
     if (current.tag === "pre") {
       const [text, next] = readCode(lines, index, current.fence);
+      if (bases && current.language.toLowerCase() === "base") {
+        contents.append(bases({ source: text }));
+        index = next;
+        continue;
+      }
       const code = document.createElement("code");
       code.textContent = text;
       node.append(code);
@@ -315,7 +332,8 @@ export function renderMarkdown(target, body, { tables = false, links = false, bl
       if (current.tag === "p" || current.tag === "blockquote") {
         while (index < lines.length) {
           const next = block(lines[index]);
-          if (next.tag !== current.tag || (tables && current.tag === "p" && tableHeader(lines, index, links))) break;
+          if (next.tag !== current.tag || (tables && current.tag === "p" && tableHeader(lines, index, links))
+              || (bases && baseDestination(lines[index]))) break;
           content.push(next.text);
           index++;
         }
@@ -334,5 +352,5 @@ export function renderMarkdown(target, body, { tables = false, links = false, bl
     contents.append(node);
   }
   target.replaceChildren(contents);
-  rendered.set(target, { text, tables, links, blocks });
+  rendered.set(target, { text, tables, links, blocks, bases });
 }

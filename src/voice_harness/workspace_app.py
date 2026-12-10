@@ -4,7 +4,7 @@ import argparse
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from secrets import token_urlsafe
 import sqlite3
 import sys
@@ -60,6 +60,14 @@ ASSETS = {
     "/code_graph_canvas.js": ("code_graph_canvas.js", "text/javascript"),
     "/code_graph.css": ("code_graph.css", "text/css"),
     "/bases.js": ("bases.js", "text/javascript"),
+    "/bases_controls.js": ("bases_controls.js", "text/javascript"),
+    "/bases_grid.js": ("bases_grid.js", "text/javascript"),
+    "/bases_map.js": ("bases_map.js", "text/javascript"),
+    "/bases_map_frame.html": ("bases_map_frame.html", "text/html"),
+    "/bases_map_frame.js": ("bases_map_frame.js", "text/javascript"),
+    "/bases_map_frame.css": ("bases_map_frame.css", "text/css"),
+    "/vendor/maplibre-gl.js": ("vendor/maplibre-gl.js", "text/javascript"),
+    "/vendor/maplibre-gl.css": ("vendor/maplibre-gl.css", "text/css"),
     "/bases_cell.js": ("bases_cell.js", "text/javascript"),
     "/bases_render.js": ("bases_render.js", "text/javascript"),
     "/bases.css": ("bases.css", "text/css"),
@@ -209,10 +217,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy",
-                             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                             "img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-                             + (f"; frame-src {FRAME_SOURCES}" if mime == "text/html" else ""))
+            if self.path == "/bases_map_frame.html":
+                policy = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                          "img-src data: blob: https:; connect-src https:; worker-src blob:; "
+                          "frame-ancestors 'self'; base-uri 'none'; sandbox allow-scripts")
+            else:
+                policy = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                          "img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+                          + (f"; frame-src 'self' {FRAME_SOURCES}" if mime == "text/html" else ""))
+            self.send_header("Content-Security-Policy", policy)
             self.end_headers()
             self.wfile.write(body)
         except OSError:
@@ -480,9 +493,16 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             store.remove(root)
             return {}
         if action in ("query", "results"):
+            context = data.get("context")
+            if data.get("contextDocument"):
+                directory, parts = self.server.documents.entry_for(data["contextDocument"])
+                context_root, relative = bases_edit.document_context(store, directory.joinpath(*parts))
+                if context_root != root:
+                    raise VoiceError("The active document belongs to a different Bases folder.")
+                context = relative
             return query_base(store, root, data.get("base"), view=data.get("view", 0),
                               page=data.get("page", 0), sort=data.get("sort"), editing=True,
-                              context=data.get("context"), seed=data.get("seed"), source=data.get("source"),
+                              context=context, seed=data.get("seed"), source=data.get("source"),
                               search=data.get("search", ""), export=action == "results")
         if action == "views":
             return {"views": list_views(store, root, data.get("base"))}
@@ -491,6 +511,14 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if action == "change-configuration":
             return bases_edit.change_configuration(store, root, data.get("base"), data, self.server.documents.readonly)
         if action == "create-base":
+            if data.get("document"):
+                directory, parts = self.server.documents.entry_for(data["document"])
+                root, host = bases_edit.document_context(store, directory.joinpath(*parts))
+                name = data.get("path")
+                if not isinstance(name, str) or any(character in name for character in "/\\[]#|"):
+                    raise VoiceError("Use a filename without path or wikilink delimiters.")
+                relative = str(PurePosixPath(host).parent / name)
+                return bases_edit.create_base(store, root, relative, self.server.documents.readonly)
             return bases_edit.create_base(store, root, data.get("path"), self.server.documents.readonly)
         if action == "create-note":
             return bases_edit.create_note(store, root, data.get("base"), data, self.server.documents.readonly)
@@ -503,7 +531,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             base, view = bases_edit.embedded_base(store, root, path, destination) if destination else (None, 0)
             return {**query_base(store, root, base, view=data.get("view", view), page=data.get("page", 0),
                                  context=path, source=data.get("source"), seed=data.get("seed"), editing=True),
-                    "root": root}
+                    "root": root, "base": base}
         if action == "properties":
             return bases_edit.properties(store, root, data.get("base"), data.get("view"))
         if action == "change-layout":
@@ -513,6 +541,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if action == "change-note-property" and "value" in data:
             return bases_edit.change_note_property(store, root, data.get("path"), data.get("property"),
                                                    data, self.server.documents.readonly)
+        if action == "change-cells":
+            return bases_edit.change_cells(store, root, data.get("edits"), self.server.documents.readonly)
         if action == "suggestions":
             return bases_edit.suggestions(store, root, data.get("property"), data.get("kind"), data.get("search"))
         if action == "cover":
