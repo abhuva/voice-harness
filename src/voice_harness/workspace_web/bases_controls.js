@@ -109,7 +109,11 @@ function sortAndGroup(parent, controls, catalog, groups, feedback) {
   choices(direction, ["ASC", "DESC"], "ASC");
   const sort = controls.get("sort"), group = controls.get("groupBy"), manual = controls.get("groupOrder");
   const rows = element("div", "bases-group-options");
-  const readManual = () => manual.value.trim() ? JSON.parse(manual.value) : groups;
+  const groupedProperty = () => group.value.trim() ? JSON.parse(group.value)?.property : undefined;
+  const initialProperty = groupedProperty();
+  let editedProperty = initialProperty;
+  const knownGroups = () => groupedProperty() === initialProperty ? groups : [];
+  const readManual = () => manual.value.trim() ? JSON.parse(manual.value) : knownGroups();
   const writeManual = values => {
     manual.value = JSON.stringify(values, null, 2);
     showGroups();
@@ -120,7 +124,7 @@ function sortAndGroup(parent, controls, catalog, groups, feedback) {
       const current = readManual();
       const key = value => JSON.stringify(value);
       const active = new Map(current.map(value => [key(value), value]));
-      const known = new Map([...active, ...groups.map(value => [key(value), value])]);
+      const known = new Map([...active, ...knownGroups().map(value => [key(value), value])]);
       for (const [id, value] of known) {
         const row = element("div", "bases-group-option");
         const index = [...active.keys()].indexOf(id);
@@ -149,11 +153,19 @@ function sortAndGroup(parent, controls, catalog, groups, feedback) {
   button(tools, "Group by property", () => {
     if (!property.value) return;
     group.value = JSON.stringify(item(), null, 2);
+    editedProperty = property.value;
     manual.value = "";
     showGroups();
   });
-  button(tools, "Clear grouping", () => { group.value = manual.value = ""; showGroups(); });
-  button(tools, "Show all groups", () => writeManual(groups));
+  button(tools, "Clear grouping", () => { group.value = manual.value = ""; editedProperty = undefined; showGroups(); });
+  button(tools, "Show all groups", () => {
+    try {
+      if (groupedProperty() !== initialProperty) { manual.value = ""; showGroups(); return; }
+      const current = readManual();
+      const ordered = new Map([...current, ...knownGroups()].map(value => [JSON.stringify(value), value]));
+      writeManual([...ordered.values()]);
+    } catch { setText(feedback, "Correct the manual group order before showing all groups."); }
+  });
   button(tools, "Hide all groups", () => writeManual([]));
   button(tools, "Use automatic group order", () => { manual.value = ""; showGroups(); });
   const newGroup = field(tools, "Empty group value");
@@ -166,17 +178,27 @@ function sortAndGroup(parent, controls, catalog, groups, feedback) {
     catch { setText(feedback, "Correct the manual group order before adding a group."); }
   });
   manual.addEventListener("change", showGroups);
+  group.addEventListener("change", () => {
+    try {
+      const property = groupedProperty();
+      if (property !== editedProperty) manual.value = "";
+      editedProperty = property;
+    } catch { /* The JSON input keeps its draft for correction. */ }
+    showGroups();
+  });
   parent.append(tools, rows);
   showGroups();
 }
 
 export async function configureBase(panel, read, save, selected, groups = [], focusFormula = "") {
-  const { definition, revision, catalog } = await read();
+  const loaded = await read();
+  if (!loaded || !panel.isConnected) return;
+  const { definition, revision, catalog } = loaded;
   if (!revision) throw new Error("The Base source file is unavailable.");
-  if (!panel.isConnected) return;
   const dialog = element("dialog", "bases-dialog");
   dialog.setAttribute("aria-label", "Base settings");
   const main = element("div", "bases-settings");
+  const sharedSettings = element("div", "bases-settings");
   const layoutSettings = element("div", "bases-settings");
   const footer = element("div", "bases-controls");
   const feedback = status(footer);
@@ -184,17 +206,24 @@ export async function configureBase(panel, read, save, selected, groups = [], fo
   const current = definition.views[selected] ?? definition.views[0];
   const name = field(main, "New or duplicate view name", "input");
   const type = field(main, "Layout", "select");
-  choices(type, layouts, current.type ?? "table");
+  choices(type, layouts, layouts.includes(current.type) ? current.type : "table");
   let busy = false;
   let readers = [];
+  const sharedControls = new Map();
+  const sharedReaders = general.map(spec => setting(sharedSettings, spec, current[spec[0]], sharedControls));
+  filterBuilder(sharedSettings, sharedControls.get("filters"), catalog, feedback);
+  sortAndGroup(sharedSettings, sharedControls, catalog, groups, feedback);
+  const layoutsByType = new Map();
 
   function showLayoutSettings() {
-    layoutSettings.replaceChildren();
-    const specific = [...options[type.value], ...(["cards", "kanban"].includes(type.value) ? covers : [])];
-    const controls = new Map();
-    readers = [...general, ...specific].map(spec => setting(layoutSettings, spec, current[spec[0]], controls));
-    filterBuilder(layoutSettings, controls.get("filters"), catalog, feedback);
-    sortAndGroup(layoutSettings, controls, catalog, groups, feedback);
+    if (!layoutsByType.has(type.value)) {
+      const fields = element("div", "bases-settings");
+      const specific = [...options[type.value], ...(["cards", "kanban"].includes(type.value) ? covers : [])];
+      layoutsByType.set(type.value, { fields, read: specific.map(spec => setting(fields, spec, current[spec[0]])) });
+    }
+    const layout = layoutsByType.get(type.value);
+    layoutSettings.replaceChildren(layout.fields);
+    readers = [...sharedReaders, ...layout.read];
   }
 
   async function submit(data) {
@@ -222,7 +251,7 @@ export async function configureBase(panel, read, save, selected, groups = [], fo
   });
   remove.disabled = definition.views.length === 1;
   const viewSection = element("fieldset");
-  viewSection.append(element("legend", "", "View settings"), layoutSettings);
+  viewSection.append(element("legend", "", "View settings"), sharedSettings, layoutSettings);
   button(viewSection, "Save view settings", () => {
     try {
       void submit({ operation: "settings", settings: { type: type.value, ...Object.fromEntries(readers.flatMap(read => read())) } });

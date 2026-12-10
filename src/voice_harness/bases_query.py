@@ -380,10 +380,10 @@ class _QueryEvaluation:
         self.now = datetime.now().astimezone()
         self.error = None
         self.summary_bytes = 0
-        self.row = lru_cache(maxsize=32)(self.row)
+        self.row = lru_cache(maxsize=32)(self.evaluation)
         self.value = lru_cache(maxsize=256)(self.value)
 
-    def row(self, path):
+    def evaluation(self, path):
         return Evaluation(self.compiler.language, self.values, path, self.context, self.now, self.seed, self.deadline)
 
     def value(self, slot, path):
@@ -444,7 +444,7 @@ class _QueryEvaluation:
                 try:
                     if runtime.error:
                         raise runtime.error
-                    evaluation = runtime.row(runtime.context)
+                    evaluation = runtime.evaluation(runtime.context)
                     result = evaluation.value(runtime.compiler.nodes[self.slot], {"values": self.items})
                     return _json(wire(result, runtime.rich))
                 except (VoiceError, TimeoutError) as exc:
@@ -526,11 +526,15 @@ def query(store, root, base, *, view=0, page=0, sort=None, editing=False, contex
                     values.require_index(column, label)
             groups = []
             if spec.group and not export and (editing or spec.layout["type"] == "kanban"):
-                groups = [_decode(row[0]) for row in db.execute(
+                group_rows = db.execute(
                     f"""SELECT {spec.group} AS value FROM entries AS entry WHERE {all_groups}
-                        GROUP BY value ORDER BY {spec.group_sort}, value LIMIT 1025""", params)]
-                if len(groups) > 1024:
-                    raise VoiceError("Narrow the view to at most 1,024 distinct groups.")
+                        GROUP BY value ORDER BY {spec.group_sort}, value LIMIT 1025""", params)
+                group_bytes = 0
+                for (encoded_group,) in group_rows:
+                    group_bytes += len(encoded_group.encode("utf-8"))
+                    if len(groups) >= 1024 or group_bytes > 2 * 1024**2:
+                        raise VoiceError("Narrow the view to fewer or smaller groups.")
+                    groups.append(_decode(encoded_group))
             total = db.execute(f"SELECT count(*) FROM entries AS entry WHERE {where}", params).fetchone()[0]
             if spec.limit is not None:
                 total = min(total, spec.limit)
@@ -549,7 +553,8 @@ def query(store, root, base, *, view=0, page=0, sort=None, editing=False, contex
             buckets = {}
             size = 0
             for path, group, image, coordinate, icon, color, *cells in rows:
-                size += sum(len(value) for value in cells if isinstance(value, str))
+                size += sum(len(value.encode("utf-8")) for value in
+                            (path, group, image, coordinate, icon, color, *cells) if isinstance(value, str))
                 if size > 8 * 1024**2:
                     raise VoiceError("This Base result is too large. Narrow the view or reduce its properties.")
                 row = {"path": path, "values": [_decode(value) for value in cells]}

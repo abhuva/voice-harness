@@ -25,7 +25,7 @@ function readTable(text) {
 }
 
 export function baseGrid(table, { signal, change, ready, report, edit }) {
-  let anchor, cursor, selection;
+  let anchor, cursor, selection, previousRows;
   const cells = new WeakMap();
   const undo = [], redo = [];
   const rows = () => [...table.querySelectorAll("tbody tr[data-base-path]")];
@@ -61,8 +61,9 @@ export function baseGrid(table, { signal, change, ready, report, edit }) {
   }
 
   function record(results) {
-    const edits = results.map(({ path, property, revision, previous, value }) =>
-      previous === value ? null : { path, property, revision, value: previous }).filter(Boolean);
+    const edits = results.map(({ path, property, revision, previous, value, present, previouslyPresent }) =>
+      previous === value && present === previouslyPresent ? null :
+        { path, property, revision, value: previous, remove: !previouslyPresent }).filter(Boolean);
     if (edits.length) {
       undo.push(edits);
       if (undo.length > 32) undo.shift();
@@ -81,7 +82,7 @@ export function baseGrid(table, { signal, change, ready, report, edit }) {
         const remaining = from.pop().filter(item => !index.has(JSON.stringify([item.path, item.property])));
         if (remaining.length) from.push(remaining);
         to.push(applied.map(item => ({ path: item.path, property: item.property, value: item.previous,
-          revision: item.revision })));
+          revision: item.revision, remove: !item.previouslyPresent })));
       } else record(applied);
       if (error) report(`${applied.length} cells saved. ${error}`);
     } catch (error) {
@@ -171,23 +172,35 @@ export function baseGrid(table, { signal, change, ready, report, edit }) {
     const text = event.clipboardData.getData("text/plain");
     event.preventDefault();
     if (text.length > 64 * 1024) { report("Paste up to 64 KiB of cell values."); return; }
+    const positions = rows();
+    const values = readTable(text);
     const edits = [];
-    readTable(text).forEach((row, r) => row.forEach((value, c) => {
-      const target = at(top + r, left + c);
-      const item = target && metadata(target);
-      if (item?.property) edits.push({ path: item.path, property: item.property, text: value });
-    }));
+    for (let r = 0; r < values.length && top + r < positions.length; r++) {
+      const cells = positions[top + r].cells;
+      for (let c = 0; c < values[r].length && left + c < cells.length; c++) {
+        const item = metadata(cells[left + c]);
+        if (!item?.property) continue;
+        if (edits.length === 256) { report("Choose up to 256 editable cells."); return; }
+        edits.push({ path: item.path, property: item.property, text: values[r][c] });
+      }
+    }
     void apply(edits);
   }, { signal });
 
   return {
-    cell(cell, data) { cells.set(cell, { ...data, key: JSON.stringify([data.path, cell.dataset.column]) }); },
-    rendered() {
-      const active = cursor && rows().flatMap(row => [...row.cells]).find(cell => metadata(cell)?.key === cursor);
+    cell(cell, data) { cells.set(cell, { ...data, key: JSON.stringify([data.path, data.column]) }); },
+    rendered(restoreFocus) {
+      const current = rows();
+      const keys = JSON.stringify([current.map(row => row.dataset.basePath),
+        [...(current[0]?.cells ?? [])].map(cell => metadata(cell)?.column)]);
+      const active = cursor && current.flatMap(row => [...row.cells]).find(cell => metadata(cell)?.key === cursor);
       if (!active) { anchor = cursor = selection = undefined; }
+      else if (keys !== previousRows) focus(active, false, false);
       draw();
+      if (active && restoreFocus) active.focus({ preventScroll: true });
+      previousRows = keys;
     },
     record,
-    reset() { anchor = cursor = selection = undefined; undo.length = redo.length = 0; },
+    reset() { anchor = cursor = selection = previousRows = undefined; undo.length = redo.length = 0; },
   };
 }

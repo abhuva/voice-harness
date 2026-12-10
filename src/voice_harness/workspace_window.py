@@ -287,7 +287,7 @@ class WorkspaceWindow(QMainWindow):
     def save_bases_csv(self, download):
         source = download.url()
         if (source.scheme() != "blob" or not self.web_view.page().workspace_url(QUrl(source.path()))
-                or download.mimeType() != "text/csv"):
+                or download.mimeType().partition(";")[0].strip().casefold() != "text/csv"):
             return
         path, _ = QFileDialog.getSaveFileName(self, "Export Base results", download.suggestedFileName(), "CSV (*.csv)")
         if not path:

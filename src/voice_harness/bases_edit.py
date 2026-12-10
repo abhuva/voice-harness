@@ -150,13 +150,34 @@ def _patch_yaml(source, node, key, value, newline):
     return source[:line + 1] + indent + member + newline + source[line + 1:]
 
 
+def _remove_yaml(source, node, key):
+    members = node.value
+    index = next(index for index, (member, _) in enumerate(members) if member.value == key)
+    member, value = members[index]
+    start, end = member.start_mark.index, _content_end(value)
+    if node.flow_style:
+        if index + 1 < len(members):
+            end = members[index + 1][0].start_mark.index
+        elif index > 0:
+            start = _content_end(members[index - 1][1])
+        else:
+            end = node.end_mark.index - 1
+    else:
+        start = source.rfind("\n", 0, start) + 1
+        if end == start or source[end - 1] != "\n":
+            line_end = source.find("\n", end)
+            end = len(source) if line_end < 0 else line_end + 1
+    return source[:start] + source[end:]
+
+
 def _newline(source):
     match = re.search(r"\r\n|\n", source)
     return match[0] if match else "\n"
 
 
-def change_layout(store, root, base, view, request):
+def change_layout(store, root, base, view, request, readonly=None):
     directory, parts, path = store.entry_path(root, base, {".base"})
+    _writable(path, readonly)
     with document_lock(path):
         raw = document_bytes(path)
         revision = sha256(raw).hexdigest()
@@ -316,10 +337,10 @@ def change_configuration(store, root, base, request, readonly=None):
             raise VoiceError("A .base definition must fit within 64 KiB.")
         if mapping(data, "Base definition") != definition:
             raise VoiceError("Could not preserve the surrounding Base definition.")
-        if action in ("settings", "sections"):
+        if action == "settings" and "name" in changes:
             names = [item.get("name", "Table") for item in views]
-            if ("name" in request.get("settings", {})
-                    and (not names[view].strip() or names[view] in names[:view] + names[view + 1:])):
+            if (not isinstance(names[view], str) or not names[view].strip()
+                    or names[view] in names[:view] + names[view + 1:]):
                 raise VoiceError("Choose an unused view name.")
         indexes = range(len(views)) if action == "sections" else (view,)
         for index in indexes:
@@ -599,9 +620,13 @@ def change_note_property(store, root, relative, name, request, readonly):
         kind = _edit_kind(store, root, directory, name, old_value, kind)
         if request.get("revision") != _property_revision(parsed, name, old_value, kind):
             raise DocumentChanged
+        present = name in parsed
+        remove = request.get("remove") is True
         value = _typed_value(kind, request["value"])
-        if _flow(old_value) == _flow(value) or (isinstance(value, date) and value.isoformat() == old_value):
-            return {"value": old_value, "revision": request["revision"], "previous": old_value}
+        before = {"previous": old_value, "previouslyPresent": present}
+        if (remove and not present or not remove
+                and (_flow(old_value) == _flow(value) or isinstance(value, date) and value.isoformat() == old_value)):
+            return {"value": old_value, "revision": request["revision"], "present": present, **before}
         first_line = raw[:raw.find(b"\n") + 1]
         newline = "\r\n" if first_line.endswith(b"\r\n") else "\n"
         header_bytes = first_line
@@ -609,20 +634,26 @@ def change_note_property(store, root, relative, name, request, readonly):
             header_bytes = (BOM_UTF8 if raw.startswith(BOM_UTF8) else b"") + b"---" + newline.encode()
         closing = raw[len(header_bytes) + len(frontmatter):end] if end else b"---" + newline.encode()
         body = raw[end:] if end else raw.removeprefix(BOM_UTF8)
-        updated = _patch_yaml(source, node, name, value, newline).encode("utf-8")
+        updated_text = _remove_yaml(source, node, name) if remove else _patch_yaml(source, node, name, value, newline)
+        updated = updated_text.encode("utf-8")
         if frontmatter.startswith(BOM_UTF8):
             updated = BOM_UTF8 + updated
         if len(updated) > YAML_LIMIT:
             raise VoiceError("Frontmatter must fit within 64 KiB.")
         result = mapping(updated, "Frontmatter")
-        parsed[name] = value.isoformat() if isinstance(value, date) else value
+        if remove:
+            parsed.pop(name)
+        else:
+            parsed[name] = value.isoformat() if isinstance(value, date) else value
         if result != parsed:
             raise VoiceError("Could not preserve the surrounding frontmatter.")
+        current = result.get(name)
+        next_kind = kind if current is not None else _edit_kind(store, root, directory, name, None, None)
         data = header_bytes + updated + closing + body
         if data != raw:
             replace_document_bytes((directory, parts), sha256(raw).hexdigest(), data)
-        return {"value": result[name], "revision": _property_revision(result, name, result[name], kind),
-                "previous": old_value}
+        return {"value": current, "revision": _property_revision(result, name, current, next_kind),
+                "present": name in result, **before}
 
 
 def _clipboard_value(kind, text):
@@ -652,6 +683,8 @@ def change_cells(store, root, edits, readonly=None):
         if not isinstance(edit, dict):
             raise VoiceError("Choose a note property to edit.")
         path, prop = edit.get("path"), _key(edit.get("property"))
+        _, _, file = store.entry_path(root, path, MARKDOWN_TYPES)
+        _writable(file, readonly)
         current = note_property(store, root, path, prop)
         if "revision" in edit and current["revision"] != edit["revision"]:
             raise DocumentChanged
@@ -659,7 +692,7 @@ def change_cells(store, root, edits, readonly=None):
             raise VoiceError("Choose each cell only once.")
         value = _clipboard_value(current["kind"], edit["text"]) if "text" in edit else edit.get("value")
         _typed_value(current["kind"], value)
-        prepared[path, prop] = {**current, "value": value}
+        prepared[path, prop] = {**current, "value": value, "remove": edit.get("remove") is True}
     applied = []
     for (path, prop), edit in prepared.items():
         try:

@@ -90,6 +90,7 @@ export function basesPanel(request, openNote, embed = null) {
       let tableData, catalog = [], layoutFocus, editing = false, sizing = false, dragging = false;
       let newestBase, searchTimer, boardDrag;
       let contextDocument = "";
+      let settingsPending = false, selectionRevision = 0, refreshPending = false;
       const collapsed = new Set();
       const savedCells = new Map();
       let stopCovers = () => {};
@@ -159,8 +160,16 @@ export function basesPanel(request, openNote, embed = null) {
         ++sequence;
         setBusy(true);
         report();
+        const progress = { "create-base": "Creating Base…", "create-note": "Creating note…",
+          "move-card": "Moving card…", "change-cells": "Saving cells…", "change-configuration": "Saving Base settings…" };
+        setText(saved, progress[command.action] ?? "Saving…");
         try {
-          return await send({ ...queryOptions(), revision: tableData?.baseRevision, ...command });
+          const result = await send({ ...queryOptions(), revision: tableData?.baseRevision, ...command });
+          if (!signal.aborted) setText(saved, "Saved");
+          return result;
+        } catch (error) {
+          if (!signal.aborted) setText(saved, "Save failed");
+          throw error;
         } finally {
           mutating = false;
           if (!signal.aborted) {
@@ -183,7 +192,10 @@ export function basesPanel(request, openNote, embed = null) {
       }
 
       async function editSettings(focusFormula) {
-        if (panel.querySelector("dialog[open]")) return;
+        if (settingsPending || panel.querySelector("dialog[open]")) return;
+        settingsPending = true;
+        const selection = selectionRevision;
+        const current = () => selection === selectionRevision && !signal.aborted;
         try {
           const scope = queryOptions();
           await configureBase(panel, async () => {
@@ -191,37 +203,46 @@ export function basesPanel(request, openNote, embed = null) {
             let catalog = [];
             try { catalog = (await send({ ...scope, action: "properties" })).properties; }
             catch { /* The configuration can repair a view whose expressions fail validation. */ }
-            return { ...config, catalog };
+            return current() ? { ...config, catalog } : null;
           }, async command => {
+            if (!current()) throw new Error("Open View settings for the selected Base.");
             const result = await mutate({ ...scope, action: "change-configuration", ...command });
             if (!result) throw new Error("Wait for the current edit to finish.");
-            select({ nextView: result.view });
-            await load(true);
+            if (current()) {
+              select({ nextView: result.view });
+              await load(true);
+            }
           }, view, tableData?.availableGroups ?? [], focusFormula);
-        } catch (failure) { report(failure.message); }
+        } catch (failure) {
+          if (current()) report(failure.message);
+        } finally {
+          settingsPending = false;
+        }
       }
 
       async function createNote(group) {
         const name = window.prompt("Name of the new note", "Untitled")?.trim();
         if (!name) return;
+        const selectedRoot = folder;
         try {
-          const data = await mutate({ action: "create-note", name, ...(group ? { group: group.value } : {}) });
+          const data = await mutate({ action: "create-note", root: selectedRoot, name, ...(group ? { group: group.value } : {}) });
           if (data) {
             setText(saved, "Note created. The index will pick it up.");
-            void openNote(folder, data.path, origin, signal);
+            void openNote(selectedRoot, data.path, origin, signal).catch(error => report(error.message));
           }
         } catch (failure) { report(failure.message); }
       }
 
       async function exportResults(download) {
+        const options = queryOptions();
         try {
-          const data = await send({ action: "results", ...queryOptions() });
+          const data = await send({ action: "results", ...options });
           const text = tabularText(data, download ? "," : "\t");
           if (download) {
             const href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
             const link = element("a");
             link.href = href;
-            link.download = base.split("/").at(-1).replace(/\.base$/i, ".csv");
+            link.download = options.base.split("/").at(-1).replace(/\.base$/i, ".csv");
             link.click();
             setTimeout(() => URL.revokeObjectURL(href), 10000);
           } else {
@@ -335,6 +356,7 @@ export function basesPanel(request, openNote, embed = null) {
       }
 
       function select({ nextFolder = folder, nextBase = base, nextView = 0 } = {}) {
+        ++selectionRevision;
         if (folder !== nextFolder) {
           savedCells.clear();
           newestBase = undefined;
@@ -386,6 +408,7 @@ export function basesPanel(request, openNote, embed = null) {
 
       function groupHeading(parent, group) {
         const toggle = button(parent, group.label || "No value", () => {
+          if (mutating || editing || boardDrag) return;
           if (collapsed.has(group.key)) collapsed.delete(group.key);
           else collapsed.add(group.key);
           results(tableData);
@@ -499,14 +522,15 @@ export function basesPanel(request, openNote, embed = null) {
                 }
               }
               grid.cell(cell, { path: row.path, property: row.attachment ? null : column?.noteProperty,
-                value: shown, label: column?.label });
+                column: column?.property, value: shown, label: column?.label });
               line.append(cell);
             });
             body.append(line);
           }
         }
+        const restoreGridFocus = table.contains(document.activeElement) && document.activeElement.tagName === "TD";
         table.replaceChildren(columnGroup, head, body);
-        grid.rendered();
+        grid.rendered(restoreGridFocus);
         if (!mutating && layoutFocus?.column) {
           const target = [...headers.cells].find(cell => cell.dataset.property === layoutFocus.column);
           target?.querySelector(layoutFocus.divider ? ".bases-column-divider" : "button")?.focus({ preventScroll: true });
@@ -717,7 +741,9 @@ export function basesPanel(request, openNote, embed = null) {
             if (isBoard && data.baseRevision) {
               heading.draggable = true;
               heading.addEventListener("dragstart", event => {
+                if (mutating || editing) { event.preventDefault(); return; }
                 boardDrag = { group };
+                refreshPending = true;
                 event.dataTransfer.setData("text/plain", group.label);
               });
               heading.addEventListener("dragend", () => { boardDrag = undefined; restartPolling(); });
@@ -758,7 +784,9 @@ export function basesPanel(request, openNote, embed = null) {
             if (canMove && (!row.attachment || data.groupProperty === "file.folder")) {
               item.draggable = true;
               item.addEventListener("dragstart", event => {
+                if (mutating || editing) { event.preventDefault(); return; }
                 boardDrag = { row, group };
+                refreshPending = true;
                 event.dataTransfer.setData("text/plain", row.path);
               });
               item.addEventListener("dragend", () => { boardDrag = undefined; restartPolling(); });
@@ -839,7 +867,7 @@ export function basesPanel(request, openNote, embed = null) {
         prev.disabled = page === 0;
         next.disabled = from + data.rows.length >= data.total;
         pages.hidden = false;
-        setBusy(false);
+        setBusy(mutating || editing);
       }
 
       function restartPolling() {
@@ -867,10 +895,13 @@ export function basesPanel(request, openNote, embed = null) {
       }
 
       async function load(force = false, keepError = false) {
+        if (force) refreshPending = true;
         if (mutating || editing || sizing || dragging || boardDrag || signal.aborted) return;
+        force = refreshPending;
+        refreshPending = false;
         clearTimeout(timer);
         const ticket = ++sequence;
-        const outdated = () => signal.aborted || ticket !== sequence || sizing || dragging;
+        const outdated = () => signal.aborted || ticket !== sequence || sizing || dragging || boardDrag;
         try {
           if (embed) {
             if (!panel.isConnected || !panel.getClientRects().length) return;
@@ -924,7 +955,8 @@ export function basesPanel(request, openNote, embed = null) {
             return;
           }
           prev.hidden = next.hidden = false;
-          const revision = `${folder}/${base}/${index.revision}`;
+          const revision = JSON.stringify([folder, base, index.revision, page, view, sort, search.value,
+            activeNote.checked ? contextDocument : ""]);
           if (!force && stamp === revision) return;
           const { views } = await send({ action: "views", root: folder, base });
           if (outdated()) return;

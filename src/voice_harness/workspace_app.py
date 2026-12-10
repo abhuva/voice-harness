@@ -535,7 +535,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
         if action == "properties":
             return bases_edit.properties(store, root, data.get("base"), data.get("view"))
         if action == "change-layout":
-            return bases_edit.change_layout(store, root, data.get("base"), data.get("view"), data)
+            return bases_edit.change_layout(store, root, data.get("base"), data.get("view"), data,
+                                            self.server.documents.readonly)
         if action == "note-property":
             return bases_edit.note_property(store, root, data.get("path"), data.get("property"))
         if action == "change-note-property" and "value" in data:

@@ -5,9 +5,16 @@ let sprite;
 
 function icons() {
   sprite ??= fetch("/vendor/lucide-bases.svg")
-    .then(response => response.text())
-    .then(text => new DOMParser().parseFromString(text, "image/svg+xml"))
-    .catch(() => null);
+    .then(response => {
+      if (!response.ok) throw new Error("Icon sprite is unavailable.");
+      return response.text();
+    })
+    .then(text => {
+      const document = new DOMParser().parseFromString(text, "image/svg+xml");
+      if (document.documentElement.localName !== "svg") throw new Error("Invalid icon sprite.");
+      return document;
+    })
+    .catch(() => { sprite = undefined; return null; });
   return sprite;
 }
 

@@ -68,6 +68,7 @@
     button.className = "map-pin";
     button.title = marker.title;
     button.setAttribute("aria-label", marker.title);
+    button.dataset.coordinates = marker.coordinates.join(", ");
     if (typeof marker.color === "string" && CSS.supports("color", marker.color)) button.style.backgroundColor = marker.color;
     const shapes = Object.hasOwn(symbols, marker.icon) && symbols[marker.icon];
     if (!shapes) { button.textContent = "•"; return button; }

@@ -186,6 +186,8 @@ export function fileEditors(request, { windows, openDocument, openWeb }) {
       insertBase.disabled = true;
       try {
         await request("/api/bases", { action: "create-base", document: doc.document, path }, false, AbortSignal.timeout(8000));
+        while (doc.loading) await doc.loading;
+        if (doc.loadFailed) throw new Error(`Created ${path}. Reload the note before embedding it.`);
         if (panel.isConnected) {
           edit(doc, doc.text.trimEnd() + `\n\n![[./${path}]]\n`);
           await save(doc);

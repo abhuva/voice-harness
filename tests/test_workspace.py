@@ -1002,6 +1002,14 @@ views:
           [...document.querySelectorAll('.bases-cell-editor button')].find(button => button.textContent === 'Save').click();
         }""")
         wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'Finished'")
+        javascript("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'z', ctrlKey: true, bubbles: true, cancelable: true
+        }))""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'In review'")
+        javascript("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'z', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true
+        }))""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'Finished'")
         javascript("""{
           window.originalBasesFetch = window.fetch;
           window.savedCell = document.querySelector('.bases tbody tr td:nth-child(2)');
@@ -1029,6 +1037,26 @@ views:
         wait_for("!document.querySelector('.bases-cell-editor')")
         self.assertIn('section: "Finished"', (self.root / "b.md").read_text(encoding="utf-8"))
         self.assertEqual(javascript("document.querySelector('.bases tbody tr td:nth-child(2)').textContent"), "Finished")
+        javascript("""{
+          const cell = document.querySelector('.bases tbody tr td:nth-child(2)');
+          cell.click();
+          const clipboardData = new DataTransfer();
+          clipboardData.setData('text/plain', 'Pasted');
+          cell.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+        }""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'Pasted'")
+        javascript("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'z', ctrlKey: true, bubbles: true, cancelable: true
+        }))""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'Finished'")
+        javascript("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'z', ctrlKey: true, bubbles: true, cancelable: true
+        }))""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'In review'")
+        javascript("""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'z', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true
+        }))""")
+        wait_for("document.querySelector('.bases tbody tr td:nth-child(2)')?.textContent === 'Finished'")
         javascript("[...document.querySelectorAll('.bases-controls button')].find(button => button.textContent === 'Properties').click()")
         wait_for("document.querySelector('.bases-property-list input[value=\"note.section\"]')?.checked")
         javascript("document.querySelector('.bases-property-list input[value=\"note.section\"]').click()")
@@ -1056,6 +1084,38 @@ views:
           select.dispatchEvent(new Event('change'));
         }""")
         wait_for("Boolean(document.querySelector('.bases-map-frame[data-state]'))")
+        map_frame, = window.web_view.page().mainFrame().children()
+        self.assertEqual(run_javascript(map_frame, """(() => {
+          const pin = document.querySelector('.map-pin');
+          return pin ? pin.title + ' (' + pin.dataset.coordinates + ')' :
+            document.querySelector('#locations li')?.firstChild?.textContent.trim();
+        })()"""), "a.md (52, 13)")
+        csv = self.root / "fixture.csv"
+        with patch("voice_harness.workspace_window.QFileDialog.getSaveFileName", return_value=(str(csv), "")) as picker:
+            javascript("""[...document.querySelectorAll('.bases-controls button')]
+              .find(button => button.textContent === 'Results').click()""")
+            javascript("""[...document.querySelectorAll('.bases-results-menu button')]
+              .find(button => button.textContent === 'Export CSV').click()""")
+            deadline = monotonic() + 8
+            while not csv.exists() or "a.md,Reading" not in csv.read_text(encoding="utf-8"):
+                self.assertLess(monotonic(), deadline)
+                QTest.qWait(20)
+            picker.assert_called_once()
+        javascript("""[...document.querySelectorAll('.bases-controls button')]
+          .find(button => button.textContent === 'View settings').click()""")
+        wait_for("Boolean(document.querySelector('.bases-dialog[open]'))")
+        self.assertTrue(javascript("""(() => {
+          const dialog = document.querySelector('.bases-dialog');
+          const name = [...dialog.querySelectorAll('label')]
+            .find(label => label.firstChild.textContent === 'View name').querySelector('input');
+          const layout = dialog.querySelector('select');
+          name.value = 'Draft view';
+          layout.value = 'list';
+          layout.dispatchEvent(new Event('change'));
+          return name.isConnected && name.value === 'Draft view';
+        })()"""))
+        javascript("""[...document.querySelectorAll('.bases-dialog button')]
+          .find(button => button.textContent === 'Close').click()""")
         javascript("document.querySelector('.file-editor [aria-label=\"Rendered preview\"]').click()")
         wait_for("document.querySelectorAll('.file-editor-base .bases tbody').length === 2")
         self.assertIn("b.md", javascript("document.querySelectorAll('.file-editor-base')[1].textContent"))
@@ -3098,7 +3158,7 @@ views:
         self.assertEqual(javascript("Array.from(document.querySelectorAll('[data-navigation-group=voice] button'), "
                                     "button => button.lastChild.textContent)"), ["SST", "TTS", "Voice cloning"])
         expected = ["Nodes", "Processes", "Timeline", "Log", "Diagnostics", "Routing", "Settings", "JevOS",
-                    "File Explorer", "Bases", "Code Graph", "Supernote", "Web Viewer", "Music Player",
+                    "File Explorer", "Bases", "Code Graph", "Supernote", "OCR", "Web Viewer", "Music Player",
                     "Kindroid Hannah", "dB Meters", "Profile", "Sound Control", "Local Model", "Cloud Model",
                     "SST", "TTS", "Voice cloning",
                     "Hermes Chat", "Hermes Settings", "New Codex panel", "Session Manager", "Agent Skills",

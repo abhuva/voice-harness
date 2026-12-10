@@ -274,7 +274,10 @@ sys.exit(host.main())
             root = Path(directory)
             vault = root / "notes"
             vault.mkdir()
-            (vault / "Tasks.base").write_text("views: [{order: [note.status]}]", encoding="utf-8")
+            (vault / "Tasks.base").write_text(
+                """filters: 'file.ext == "md"'
+views: [{name: Status, order: [note.status]}]
+""", encoding="utf-8")
             note = vault / "fixture.md"
             note.write_text("---\nstatus: initial\n---\n", encoding="utf-8")
             bases = BasesStore(root / "var")
@@ -308,6 +311,10 @@ sys.exit(host.main())
                 except AssertionError:
                     self.fail(bases.status(vault_id))
                 self.assertEqual(query_base(bases, vault_id, "Tasks.base")["rows"][0]["values"], ["initial"])
+                with redirect_stdout(cli_result := StringIO()):
+                    self.assertEqual(bases_cli(["--root", str(root), "query", vault_id, "Tasks.base",
+                                                "--view-name", "Status", "--search", "Initial", "--all"]), 0)
+                self.assertEqual(json.loads(cli_result.getvalue())["rows"], [{"path": "fixture.md", "values": ["initial"]}])
                 if os.name == "nt":
                     note.write_text("---\nstatus: changed\n---\n", encoding="utf-8")
                     self.wait_for(lambda: query_base(bases, vault_id, "Tasks.base")["rows"][0]["values"] == ["changed"])

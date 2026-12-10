@@ -966,6 +966,8 @@ views: [{order: [note.scope]}]"""
                 "and": ['file.inFolder("Work")', 'note.active == true']}})
         with self.assertRaises(DocumentChanged):
             change(operation="move", revision=config["revision"], to=0)
+        with self.assertRaisesRegex(VoiceError, "unused view name"):
+            change(operation="settings", **saved, settings={"name": 42})
         card = create_note(self.store, self.ident, "Tasks.base", {**saved, "group": "New", "name": "Card"})
         self.assertEqual(card["path"], "Work/Card.md")
         move_card(self.store, self.ident, "Tasks.base", {**saved, **card, "from": "New", "to": "Done"})
@@ -988,4 +990,46 @@ views: [{order: [note.scope]}]"""
         undo = [{**item, "value": item["previous"]} for item in result["applied"]]
         self.assertEqual([item["value"] for item in change_cells(self.store, self.ident, undo)["applied"]],
                          [3, False])
+        item, = change_cells(self.store, self.ident, [{"path": "note.md", "property": "new", "text": "Draft"}])["applied"]
+        self.assertFalse(item["previouslyPresent"])
+        change_cells(self.store, self.ident, [{**item, "value": None, "remove": True}])
+        self.assertNotIn('"new":', source.read_text(encoding="utf-8"))
         self.assertTrue(source.read_text(encoding="utf-8").endswith("\nbody"))
+
+    def test_bulk_edit_reports_the_completed_prefix_on_conflict(self):
+        source = self.write("note.md", "---\nscore: 3\nactive: false\n---\n")
+        self.scan()
+
+        def concurrent_edit(store, root, path, prop, request, readonly):
+            if prop == "active":
+                raise DocumentChanged
+            return change_note_property(store, root, path, prop, request, readonly)
+
+        with patch("voice_harness.bases_edit.change_note_property", side_effect=concurrent_edit):
+            result = change_cells(self.store, self.ident, [
+                {"path": "note.md", "property": "score", "value": 4},
+                {"path": "note.md", "property": "active", "value": True},
+            ])
+        self.assertIn("changed on disk", result["error"])
+        self.assertEqual([item["value"] for item in result["applied"]], [4])
+        self.assertIn("active: false", source.read_text(encoding="utf-8"))
+
+    def test_map_payload_limit_includes_computed_marker_fields(self):
+        self.write("Tasks.base", """filters: 'file.ext == "md"'
+formulas: {icon: '"x".repeat(34000)', coords: '[52, 13]'}
+views:
+  - type: map
+    order: [file.name]
+    coordinates: formula.coords
+    markerIcon: formula.icon
+""")
+        for index in range(260):
+            self.write(f"{index}.md", "body")
+        self.scan()
+        with self.assertRaisesRegex(VoiceError, "result is too large"):
+            self.results()
+
+    def test_mean_preserves_large_finite_values(self):
+        self.write("fixture.md", "body")
+        self.scan()
+        self.formula_values([("[1e308, 1e308].mean()", 1e308), ('["irrelevant"].mean()', None)])

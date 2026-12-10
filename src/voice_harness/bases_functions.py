@@ -8,6 +8,7 @@ from html import escape
 from html.parser import HTMLParser
 import math
 import re
+from statistics import mean
 
 from .bases_dates import Duration, datetime_for, epoch, format_date, parse_date, parse_duration, relative_date
 from .bases_tags import tag_key
@@ -432,7 +433,7 @@ def method(view, source, value, name, args, now, consume):
     if name == "mean":
         consume(len(value))
         numbers = [item for item in value if numeric(item)]
-        return math.fsum(numbers) / len(numbers) if numbers else None
+        return mean(numbers) if numbers else None
     if name == "join":
         return join_text(map(stringify, value), first) if isinstance(first, str) else None
     if name == "reverse":

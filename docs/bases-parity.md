@@ -17,3 +17,25 @@ on 2026-12-10. An approved local folder corresponds to an Obsidian vault.
 
 Plugin-provided layouts and functions have no fixed behavior in Obsidian Help.
 Compatibility with the documented first-party Map layout is tracked above.
+
+## Implementation and verification
+
+The shared query engine now accepts named, inline and saved views, uses
+the embedded document for context, indexes supported file types, and
+returns search results, manual groups, custom summaries and map markers.
+Monitor can edit view and Base settings, create and embed Bases, export
+results, edit or move Kanban cards, and use the table grid for clipboard
+edits and undo. See the [operator guide](operations.md#bases) for the controls.
+
+Fixture coverage includes named and inline Markdown embeds, host
+properties, note creation and Kanban moves, source revision checks,
+custom summaries, keyboard and clipboard edits, and the Map frame. An
+isolated Chromium run rendered a WebGL map, opened a synthetic pin's note,
+and loaded a public map style. Installed Obsidian round-trip checks and
+individual tile provider compatibility remain separate acceptance work.
+
+Monitor has its own view-settings UI and limits result size, expression
+work and supported HTML. New-note defaults recognize folder, tag and
+simple equality conditions. A note can start outside a view when a complex
+filter requires other properties. Canvas preview displays embedded Bases
+as content and leaves spatial Canvas editing to a Canvas application.

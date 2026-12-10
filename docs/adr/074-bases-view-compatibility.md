@@ -31,7 +31,9 @@ changes through the existing notification and reconciliation contracts.
 MapLibre renders markers and remote tile backgrounds in a sandboxed Monitor
 frame. The frame receives structured marker data without an API token.
 The map uses HTTPS tile resources and can also display markers without a
-tile background. The Python reader and the index worker have no map dependency.
+tile background. The vendored MapLibre GL JS 5.24.1 bundle includes the
+[upstream null-geometry bounds fix](https://github.com/maplibre/maplibre-gl-js/commit/a313e5e7fce9c1e28fa3ae4468bfb60ac3a82a22).
+The Python reader and the index worker have no map dependency.
 
 ## Consequences
 
