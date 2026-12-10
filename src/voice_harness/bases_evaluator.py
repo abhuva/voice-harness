@@ -212,14 +212,18 @@ class Evaluation:
                 site = self.language.random_sites[id(node)]
                 digest = blake2b(f"{self.seed}:{self.file.path}:{site}".encode(), digest_size=8).digest()
                 random_value = (int.from_bytes(digest) >> 11) / 2**53
-            return global_call(self.view, self.file.path, name, [self.value(child, scope) for child in args],
+            return global_call(self.view, self.file.path, name, self.arguments(args, scope),
                                self.now, random_value)
         target, name, args = parts
         result = self.value(target, scope)
         if name in _LOOPS:
             return self.iterate(result, name, args, scope)
         return method(self.view, self.file.path, result, "asLink" if name.casefold() == "aslink" else name,
-                      [self.value(child, scope) for child in args], self.now, self.consume)
+                      self.arguments(args, scope), self.now, self.consume)
+
+    def arguments(self, nodes, scope):
+        return [value.file if isinstance(value, _Context) else value
+                for value in (self.value(node, scope) for node in nodes)]
 
     def iterate(self, items, name, args, scope):
         if not isinstance(items, list):

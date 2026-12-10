@@ -13,7 +13,9 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from voice_harness.admission import Admission
-from voice_harness.bases_edit import change_layout, change_note_property, note_property, properties, suggestions
+from voice_harness.bases_edit import (change_cells, change_configuration, change_layout, change_note_property, configuration,
+                                      create_base, create_note, embedded_base, move_card, note_property, properties,
+                                      suggestions)
 from voice_harness.bases_dates import Duration, offset
 from voice_harness.bases_index import BasesRunner, RootWatch, Scan, describe, walk
 from voice_harness.bases_query import list_views, query
@@ -152,7 +154,7 @@ class BasesTests(unittest.TestCase):
         for base, expected in (('filters: file.hasTag()', "Unsupported Bases function hasTag"),
                                ('filters: file.unknown.contains("x")', "Unsupported property file.unknown"),
                                ('formulas: {a: formula.b, b: formula.a}\nviews: [{order: [formula.a]}]', "Circular"),
-                               ('views: [{type: map}]', "table, list, and cards views")):
+                               ('views: [{type: unknown}]', "table, list, cards, Kanban, or map view")):
             self.write("Tasks.base", base)
             with self.assertRaisesRegex(VoiceError, expected.replace(".", r"\.")):
                 self.results()
@@ -161,6 +163,7 @@ class BasesTests(unittest.TestCase):
 
     def test_column_layout_persists_per_view_and_keeps_hidden_sort(self):
         source = self.write("Tasks.base", """# Saved Base
+filters: 'file.ext == "md"'
 properties: {note.status: {displayName: State}}
 views:
   - type: table
@@ -304,7 +307,8 @@ description: "#active"
         ])
 
     def test_existing_cache_backfills_tags_and_keeps_saved_properties_readable(self):
-        self.write("Tasks.base", "views: [{order: [note.status]}]")
+        self.write("Tasks.base", """filters: 'file.ext == "md"'
+views: [{order: [note.status]}]""")
         self.write("note.md", "---\nstatus: saved\n---\n#active\n")
         self.scan()
         with self.store.connect(write=True) as db:
@@ -590,11 +594,11 @@ tasks: ["[[Team/Lead]]", "[[Team/Other]]", "[[Absent]]"]
             ('tasks.filter(value.asFile().properties.hours.isType("number")).reduce(acc + value.asFile().properties.hours, 0)', 5),
             ('tasks.filter(value.asFile().properties.status == "Open").length', 1),
             ('link("Team/Other").linksTo(file("Team/Lead")) && file.hasLink("Team/Other")', True),
-            ('lead == file("Team/Lead") && lead != link("Team/Lead") && lead == link("Team/Lead#Profile")', True),
+            ('lead == file("Team/Lead") && lead == link("Team/Lead") && lead == link("Team/Lead#Profile")', True),
             ('file.hasProperty("lead") && !file.hasProperty("missing") && file.properties.lead.asFile().hasProperty("status")', True),
             ('file("Plan.pdf").ext + ":" + file("Team/Lead").basename + ":" + file.file.name', "pdf:Lead:fixture.md"),
-            ('file.links.filter(value == link("Team/Lead#Notes")).length', 1),
-            ('file.links.filter(value == link("Team/Other#^item")).length', 1),
+            ('file.links.filter(value == link("Team/Lead#Notes")).length', 3),
+            ('file.links.filter(value == link("Team/Other#^item")).length', 2),
             ('file.links[0] == lead', True),
             ('file.embeds.map(value.asFile().name).sort().join(",")', "Badge.png,Plan.pdf"),
             ('file("Team/Lead").backlinks.map(value.basename).contains("fixture")', True),
@@ -717,11 +721,12 @@ views: [{order: [file.name]}]
         with self.assertRaisesRegex(VoiceError, "Invalid literal"):
             self.results()
 
-    def test_image_gallery_indexes_attachments_and_list_covers_keep_note_scope(self):
+    def test_image_gallery_indexes_attachments_and_filters_can_keep_note_scope(self):
         (self.vault / "Badge.png").write_bytes(b"fixture image metadata")
         self.write("entry.md", '---\ncover: "[[Badge.png]]"\n---\n')
         self.write("Tasks.base", """views:
   - type: list
+    filters: 'file.ext == "md"'
     image: note.cover
     order: []
   - type: cards
@@ -736,11 +741,11 @@ views: [{order: [file.name]}]
         self.assertEqual(self.results(view=1)["rows"], [
             {"path": "Badge.png", "values": ["Badge.png"], "cover": {"path": "Badge.png"}, "attachment": True},
         ])
-        self.assertEqual(self.results(view=2)["total"], 1)
+        self.assertEqual(self.results(view=2)["total"], 3)
         self.assertEqual(self.store.status(self.ident)["indexed"], 1)
 
     def test_warm_snapshot_is_readable_while_catch_up_waits_for_admission(self):
-        self.write("Tasks.base", "{}")
+        self.write("Tasks.base", """filters: 'file.ext == "md"'""")
         first = self.write("renamed.md", "---\nstatus: old\n---\n")
         self.scan()
         first.rename(first.with_name("new.md"))
@@ -757,7 +762,8 @@ views: [{order: [file.name]}]
         self.assertEqual(self.results()["rows"][0]["path"], "new.md")
 
     def test_reconciliation_reads_edits_with_preserved_size_and_mtime(self):
-        self.write("Tasks.base", "views: [{order: [note.status]}]")
+        self.write("Tasks.base", """filters: 'file.ext == "md"'
+views: [{order: [note.status]}]""")
         note = self.write("note.md", "---\nstatus: old\n---\n")
         stat = note.stat()
         self.scan()
@@ -768,7 +774,7 @@ views: [{order: [file.name]}]
         self.assertEqual(self.results()["rows"][0]["values"], ["new"])
 
     def test_partial_reconciliation_prunes_verified_deletions_and_keeps_health(self):
-        self.write("Tasks.base", "{}")
+        self.write("Tasks.base", """filters: 'file.ext == "md"'""")
         missing = self.write("Drafts/deleted.md", "body")
         private = self.write("Private/saved.md", "body")
         changed = self.write("changed.md", "body")
@@ -863,7 +869,8 @@ views: [{order: [file.name]}]
 
     @unittest.skipUnless(os.name == "nt", "Windows directory notifications")
     def test_windows_watcher_updates_rename_deletion_and_frontmatter_without_a_rescan(self):
-        self.write("Tasks.base", """formulas: {active: 'file.hasTag("active")'}
+        self.write("Tasks.base", """filters: 'file.ext == "md"'
+formulas: {active: 'file.hasTag("active")'}
 views: [{order: [file.path, note.state, formula.active]}]
 """)
         note = self.write("first.md", "---\nstate: old\n---\n#inactive\n")
@@ -883,7 +890,7 @@ views: [{order: [file.path, note.state, formula.active]}]
         self.assertEqual(self.store.status(self.ident)["roots"][0]["checked"], initial)
 
     def test_unavailable_root_keeps_cached_rows_and_removal_clears_approval(self):
-        self.write("Tasks.base", "{}")
+        self.write("Tasks.base", """filters: 'file.ext == "md"'""")
         self.write("warm.md", "body")
         self.scan()
         self.vault.rename(self.root / "unavailable")
@@ -894,3 +901,135 @@ views: [{order: [file.path, note.state, formula.active]}]
         self.store.remove(self.ident)
         self.assertEqual(self.store.status()["roots"], [])
         self.assertNotEqual(self.store.add(str(self.root / "unavailable")), self.ident)
+
+    def test_named_view_manual_groups_custom_summary_and_search(self):
+        self.write("Tasks.base", """filters: 'file.ext == "md"'
+summaries:
+  weighted: 'values.map(value * 2).mean()'
+views:
+  - name: Board
+    type: kanban
+    order: [file.name, note.score]
+    groupBy: {property: note.status}
+    groupOrder: [Done, Planned, null, Empty]
+    summaries: {note.score: weighted}
+""")
+        self.write("pear.md", "---\nstatus: Planned\nscore: 10\n---\n")
+        self.write("apple.md", "---\nstatus: Done\nscore: 1\n---\n")
+        self.write("orange.md", "---\nstatus: Done\nscore: 3\n---\n")
+        self.write("banana.md", "---\nstatus: Hidden\nscore: 9\n---\n")
+        self.write("kiwi.md", "body")
+        self.scan()
+        result = self.results(view="Board")
+        self.assertEqual([item["value"] for item in result["groupOrder"]], ["Done", "Planned", None, "Empty"])
+        self.assertEqual([row["path"] for row in result["rows"]], ["apple.md", "orange.md", "pear.md", "kiwi.md"])
+        self.assertEqual({row["group"]: row["values"][0]["value"] for row in result["summaries"]},
+                         {"Done": 4, "Planned": 20, None: None})
+        self.assertEqual(self.results(view="Board", search="orAnGe", export=True)["total"], 1)
+
+    def test_map_markers_and_embeds_use_the_host_file(self):
+        self.write("Tasks.base", """formulas: {position: '[note.lat, note.lng]'}
+views:
+  - type: map
+    name: Map
+    coordinates: formula.position
+    markerColor: note.color
+    markerIcon: note.icon
+    center: "52, 13"
+    filters: 'this.note.scope == note.scope'
+""")
+        self.write("notes/Host.md", "---\nscope: A\n---\n")
+        self.write("notes/Place.md", '---\nscope: A\nlat: 52.3\nlng: 13.2\nicon: landmark\ncolor: red\n'
+                                    'related: ["[[Host]]"]\n---\n')
+        self.write("notes/Other.md", "---\nscope: B\nlat: 52.4\nlng: 13.4\n---\n")
+        self.scan()
+        self.assertEqual(embedded_base(self.store, self.ident, "notes/Host.md", "Tasks.base#Map"),
+                         ("Tasks.base", "Map"))
+        result = self.results(view="Map", context="notes/Host.md")
+        self.assertEqual(result["layout"]["center"], [52, 13])
+        self.assertEqual([row.get("marker") for row in result["rows"]],
+                         [None, {"coordinates": [52.3, 13.2], "icon": "landmark", "color": "red"}])
+        inline = """filters: 'note.related.contains(this)'
+views: [{order: [note.scope]}]"""
+        result = query(self.store, self.ident, None, source=inline, context="notes/Host.md")
+        self.assertEqual(result["rows"], [{"path": "notes/Place.md", "values": ["A"]}])
+
+    def test_configure_create_and_move_cards_with_revision_checks(self):
+        create_base(self.store, self.ident, "Tasks.base")
+        self.write("Work/existing.md", "body")
+        self.scan()
+        config = configuration(self.store, self.ident, "Tasks.base")
+        change = lambda **request: change_configuration(self.store, self.ident, "Tasks.base", request)
+        added = change(operation="add", revision=config["revision"], name="Board", type="kanban")
+        saved = change(operation="settings", **added, settings={
+            "groupBy": {"property": "note.status"}, "filters": {
+                "and": ['file.inFolder("Work")', 'note.active == true']}})
+        with self.assertRaises(DocumentChanged):
+            change(operation="move", revision=config["revision"], to=0)
+        with self.assertRaisesRegex(VoiceError, "unused view name"):
+            change(operation="settings", **saved, settings={"name": 42})
+        card = create_note(self.store, self.ident, "Tasks.base", {**saved, "group": "New", "name": "Card"})
+        self.assertEqual(card["path"], "Work/Card.md")
+        move_card(self.store, self.ident, "Tasks.base", {**saved, **card, "from": "New", "to": "Done"})
+        self.assertEqual(note_property(self.store, self.ident, card["path"], "status")["value"], "Done")
+        self.assertTrue(note_property(self.store, self.ident, card["path"], "active")["value"])
+        with self.assertRaises(DocumentChanged):
+            move_card(self.store, self.ident, "Tasks.base", {**saved, **card, "from": "New", "to": None})
+
+    def test_bulk_edit_validates_all_cells_and_returns_versions_for_undo(self):
+        source = self.write("note.md", "---\nscore: 3\nactive: false\n---\nbody")
+        self.scan()
+        edits = [{"path": "note.md", "property": "score", "text": "4"},
+                 {"path": "note.md", "property": "active", "text": "invalid"}]
+        with self.assertRaises(VoiceError):
+            change_cells(self.store, self.ident, edits)
+        self.assertIn("score: 3", source.read_text(encoding="utf-8"))
+        edits[1]["text"] = "true"
+        result = change_cells(self.store, self.ident, edits)
+        self.assertEqual([item["value"] for item in result["applied"]], [4, True])
+        undo = [{**item, "value": item["previous"]} for item in result["applied"]]
+        self.assertEqual([item["value"] for item in change_cells(self.store, self.ident, undo)["applied"]],
+                         [3, False])
+        item, = change_cells(self.store, self.ident, [{"path": "note.md", "property": "new", "text": "Draft"}])["applied"]
+        self.assertFalse(item["previouslyPresent"])
+        change_cells(self.store, self.ident, [{**item, "value": None, "remove": True}])
+        self.assertNotIn('"new":', source.read_text(encoding="utf-8"))
+        self.assertTrue(source.read_text(encoding="utf-8").endswith("\nbody"))
+
+    def test_bulk_edit_reports_the_completed_prefix_on_conflict(self):
+        source = self.write("note.md", "---\nscore: 3\nactive: false\n---\n")
+        self.scan()
+
+        def concurrent_edit(store, root, path, prop, request, readonly):
+            if prop == "active":
+                raise DocumentChanged
+            return change_note_property(store, root, path, prop, request, readonly)
+
+        with patch("voice_harness.bases_edit.change_note_property", side_effect=concurrent_edit):
+            result = change_cells(self.store, self.ident, [
+                {"path": "note.md", "property": "score", "value": 4},
+                {"path": "note.md", "property": "active", "value": True},
+            ])
+        self.assertIn("changed on disk", result["error"])
+        self.assertEqual([item["value"] for item in result["applied"]], [4])
+        self.assertIn("active: false", source.read_text(encoding="utf-8"))
+
+    def test_map_payload_limit_includes_computed_marker_fields(self):
+        self.write("Tasks.base", """filters: 'file.ext == "md"'
+formulas: {icon: '"x".repeat(34000)', coords: '[52, 13]'}
+views:
+  - type: map
+    order: [file.name]
+    coordinates: formula.coords
+    markerIcon: formula.icon
+""")
+        for index in range(260):
+            self.write(f"{index}.md", "body")
+        self.scan()
+        with self.assertRaisesRegex(VoiceError, "result is too large"):
+            self.results()
+
+    def test_mean_preserves_large_finite_values(self):
+        self.write("fixture.md", "body")
+        self.scan()
+        self.formula_values([("[1e308, 1e308].mean()", 1e308), ('["irrelevant"].mean()', None)])

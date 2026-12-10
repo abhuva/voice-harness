@@ -2,6 +2,9 @@ import { actionPopover, button, field, positionPopover, status } from "./operato
 import { element, setText } from "./view.js";
 import { editBaseCell } from "./bases_cell.js";
 import { baseRenderer, display } from "./bases_render.js";
+import { configureBase, tabularText } from "./bases_controls.js";
+import { renderBaseMap } from "./bases_map.js";
+import { baseGrid } from "./bases_grid.js";
 
 const endpoint = "/api/bases";
 const columnLimit = 32;
@@ -19,7 +22,7 @@ function choices(select, items, selected) {
   select.disabled = !items.length;
 }
 
-export function basesPanel(request, openNote) {
+export function basesPanel(request, openNote, embed = null) {
   return {
     title: "Bases", icon: "▦", minSize: { width: 390, height: 300 },
     mount(root, origin) {
@@ -34,6 +37,18 @@ export function basesPanel(request, openNote) {
       button(toolbar, "Add folder", () => window.open("/native/picker/bases-folder", "_blank"));
       const remove = button(toolbar, "Remove folder", () => changeRoot({ action: "remove-root", root: folder }));
       const refresh = button(toolbar, "Refresh view", () => load(true));
+      const newBase = button(toolbar, "New base", () => createBase());
+      const settings = button(toolbar, "View settings", () => editSettings());
+      const newNote = button(toolbar, "New note", () => createNote());
+      const search = field(toolbar, "Search results", "search", { maxLength: 1024 });
+      const activeNote = field(toolbar, "Use active note as context", "checkbox");
+      const exportButton = button(toolbar, "Results", () => {});
+      const exportMenu = actionPopover(panel, "bases-results-menu");
+      exportMenu.bind(exportButton, "Base results", menu => {
+        button(menu, "Limit results", () => editSettings());
+        button(menu, "Copy results", () => exportResults(false));
+        button(menu, "Export CSV", () => exportResults(true));
+      });
       const properties = button(toolbar, "Properties", () => {});
       const propertiesMenu = actionPopover(panel, "bases-property-menu");
       properties.hidden = true;
@@ -61,12 +76,22 @@ export function basesPanel(request, openNote) {
       const next = button(pages, "Next", () => move(1));
       pages.hidden = true;
       panel.prepend(toolbar);
+      if (embed) {
+        panel.classList.add("bases-embedded");
+        for (const control of [folderPicker, basePicker, search, activeNote]) control.closest("label").hidden = true;
+        for (const control of [newBase, remove, exportButton, newNote, settings, properties]) control.hidden = true;
+        toolbar.querySelector("button").hidden = true;
+      }
       panel.append(error, saved, issues, viewport, pages);
       root.append(panel);
 
       let folder = "", base = "", view = 0, page = 0, sort = null, seed = crypto.randomUUID();
       let stamp, sequence = 0, timer, mutating = false;
       let tableData, catalog = [], layoutFocus, editing = false, sizing = false, dragging = false;
+      let newestBase, searchTimer, boardDrag;
+      let contextDocument = "";
+      let settingsPending = false, selectionRevision = 0, refreshPending = false;
+      const collapsed = new Set();
       const savedCells = new Map();
       let stopCovers = () => {};
       const { note: noteButton, value: renderValue, reset: resetRendering } = baseRenderer(panel, {
@@ -74,6 +99,29 @@ export function basesPanel(request, openNote) {
         request: (data, requestSignal) => request(endpoint, { root: folder, ...data }, false,
           requestSignal ? AbortSignal.any([signal, requestSignal]) : signal),
         report, signal,
+      });
+      const grid = baseGrid(table, {
+        signal, report, ready: () => !editing && !mutating && !dragging && !sizing,
+        async change(edits) {
+          const result = await mutate({ action: "change-cells", edits });
+          if (!result) throw new Error("Wait for the current edit to finish.");
+          for (const change of result.applied) {
+            const key = JSON.stringify([change.path, change.property]);
+            rememberCell(key, change.previous, change.value);
+          }
+          setText(saved, `${result.applied.length} cells saved`);
+          results(tableData);
+          return result;
+        },
+        async edit(cell, details, apply) {
+          const current = await send({ action: "note-property", root: folder, path: details.path, property: details.property })
+            .catch(error => { report(error.message); return null; });
+          if (!current || !cell.isConnected) return;
+          if (current.kind === "checkbox") {
+            await apply([{ path: details.path, property: details.property, revision: current.revision, value: !current.value }]);
+          } else beginEdit(cell, { label: details.label, noteProperty: details.property }, details.path,
+            JSON.stringify([details.path, details.property]), details.value);
+        },
       });
       const propertySearch = element("input");
       propertySearch.type = "search";
@@ -95,7 +143,114 @@ export function basesPanel(request, openNote) {
         viewPicker.disabled = busy || !viewPicker.options.length;
         remove.disabled = busy || !folder;
         refresh.disabled = busy;
+        newBase.disabled = busy || !folder;
+        settings.disabled = busy || !base;
+        newNote.disabled = busy || !tableData?.baseRevision;
+        exportButton.disabled = busy || !tableData;
+        search.disabled = busy || !base;
         properties.disabled = busy || !tableData?.baseRevision;
+      }
+
+      const queryOptions = () => ({ root: folder, base, view, page, sort, seed, search: search.value,
+        contextDocument: activeNote.checked ? contextDocument : "" });
+
+      async function mutate(command) {
+        if (mutating || editing) return;
+        mutating = true;
+        ++sequence;
+        setBusy(true);
+        report();
+        const progress = { "create-base": "Creating Base…", "create-note": "Creating note…",
+          "move-card": "Moving card…", "change-cells": "Saving cells…", "change-configuration": "Saving Base settings…" };
+        setText(saved, progress[command.action] ?? "Saving…");
+        try {
+          const result = await send({ ...queryOptions(), revision: tableData?.baseRevision, ...command });
+          if (!signal.aborted) setText(saved, "Saved");
+          return result;
+        } catch (error) {
+          if (!signal.aborted) setText(saved, "Save failed");
+          throw error;
+        } finally {
+          mutating = false;
+          if (!signal.aborted) {
+            setBusy(false);
+            restartPolling();
+          }
+        }
+      }
+
+      async function createBase() {
+        const name = window.prompt("Base filename or path within the approved folder", "Untitled.base")?.trim();
+        if (!name) return;
+        try {
+          const created = await mutate({ action: "create-base", path: /\.base$/i.test(name) ? name : name + ".base" });
+          if (!created) return;
+          newestBase = created.path;
+          select({ nextBase: created.path });
+          await load(true);
+        } catch (failure) { report(failure.message); }
+      }
+
+      async function editSettings(focusFormula) {
+        if (settingsPending || panel.querySelector("dialog[open]")) return;
+        settingsPending = true;
+        const selection = selectionRevision;
+        const current = () => selection === selectionRevision && !signal.aborted;
+        try {
+          const scope = queryOptions();
+          await configureBase(panel, async () => {
+            const config = await send({ ...scope, action: "configuration" });
+            let catalog = [];
+            try { catalog = (await send({ ...scope, action: "properties" })).properties; }
+            catch { /* The configuration can repair a view whose expressions fail validation. */ }
+            return current() ? { ...config, catalog } : null;
+          }, async command => {
+            if (!current()) throw new Error("Open View settings for the selected Base.");
+            const result = await mutate({ ...scope, action: "change-configuration", ...command });
+            if (!result) throw new Error("Wait for the current edit to finish.");
+            if (current()) {
+              select({ nextView: result.view });
+              await load(true);
+            }
+          }, view, tableData?.availableGroups ?? [], focusFormula);
+        } catch (failure) {
+          if (current()) report(failure.message);
+        } finally {
+          settingsPending = false;
+        }
+      }
+
+      async function createNote(group) {
+        const name = window.prompt("Name of the new note", "Untitled")?.trim();
+        if (!name) return;
+        const selectedRoot = folder;
+        try {
+          const data = await mutate({ action: "create-note", root: selectedRoot, name, ...(group ? { group: group.value } : {}) });
+          if (data) {
+            setText(saved, "Note created. The index will pick it up.");
+            void openNote(selectedRoot, data.path, origin, signal).catch(error => report(error.message));
+          }
+        } catch (failure) { report(failure.message); }
+      }
+
+      async function exportResults(download) {
+        const options = queryOptions();
+        try {
+          const data = await send({ action: "results", ...options });
+          const text = tabularText(data, download ? "," : "\t");
+          if (download) {
+            const href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+            const link = element("a");
+            link.href = href;
+            link.download = options.base.split("/").at(-1).replace(/\.base$/i, ".csv");
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(href), 10000);
+          } else {
+            await navigator.clipboard.writeText(text);
+            setText(saved, "Results copied");
+          }
+          exportMenu.close();
+        } catch (failure) { report(failure.message); }
       }
 
       function columnOrder() {
@@ -126,6 +281,21 @@ export function basesPanel(request, openNote) {
           });
           label.append(input, element("span", "", column.label), element("small", "muted", column.property));
           propertyList.append(label);
+          if (input.checked && tableData.layout.type !== "table") {
+            const actions = element("span", "bases-property-order");
+            const index = order.indexOf(column.property);
+            for (const [direction, offset] of [["Move earlier", -1], ["Move later", 1]]) {
+              const control = button(actions, direction, () => {
+                const next = [...order];
+                next.splice(index, 1);
+                next.splice(index + offset, 0, column.property);
+                void changeLayout({ order: next });
+              });
+              control.setAttribute("aria-label", `${direction}: ${column.label}`);
+              control.disabled = mutating || index + offset < 0 || index + offset >= order.length;
+            }
+            propertyList.append(actions);
+          }
         }
         if (!propertyList.children.length) propertyList.append(element("p", "muted", "No matching properties"));
         if (order.length >= columnLimit) propertyList.append(element("p", "muted", "Hide a property to show another."));
@@ -186,7 +356,11 @@ export function basesPanel(request, openNote) {
       }
 
       function select({ nextFolder = folder, nextBase = base, nextView = 0 } = {}) {
-        if (folder !== nextFolder) savedCells.clear();
+        ++selectionRevision;
+        if (folder !== nextFolder) {
+          savedCells.clear();
+          newestBase = undefined;
+        }
         folder = nextFolder;
         base = nextBase;
         view = nextView;
@@ -200,6 +374,8 @@ export function basesPanel(request, openNote) {
         properties.hidden = true;
         setText(saved, "");
         stopCovers();
+        collapsed.clear();
+        grid.reset();
         resetRendering();
         table.replaceChildren();
         tiles.replaceChildren();
@@ -215,13 +391,32 @@ export function basesPanel(request, openNote) {
       function groupedRows(data) {
         const summaries = new Map(data.summaries.map(item => [JSON.stringify(item.group), item.values]));
         if (!data.grouped) return [{ rows: data.rows, summary: summaries.get("null") ?? [] }];
-        const groups = new Map();
+        const order = data.groupOrder ?? (data.layout.type === "kanban"
+          ? (data.availableGroups ?? []).map(key => ({ key, value: key })) : []);
+        const groups = new Map(order.map(({ value, key }) => {
+          const id = JSON.stringify(key);
+          return [id, { key: id, value, label: display(key), rows: [], summary: summaries.get(id) ?? [] }];
+        }));
         for (const row of data.rows) {
           const key = JSON.stringify(row.group);
-          if (!groups.has(key)) groups.set(key, { label: display(row.group), rows: [], summary: summaries.get(key) ?? [] });
+          if (!groups.has(key)) groups.set(key, { key, value: row.group, label: display(row.group),
+            rows: [], summary: summaries.get(key) ?? [] });
           groups.get(key).rows.push(row);
         }
         return [...groups.values()];
+      }
+
+      function groupHeading(parent, group) {
+        const toggle = button(parent, group.label || "No value", () => {
+          if (mutating || editing || boardDrag) return;
+          if (collapsed.has(group.key)) collapsed.delete(group.key);
+          else collapsed.add(group.key);
+          results(tableData);
+          [...viewport.querySelectorAll("[data-group]")].find(item => item.dataset.group === group.key)?.focus();
+        });
+        toggle.dataset.group = group.key;
+        toggle.setAttribute("aria-expanded", String(!collapsed.has(group.key)));
+        return toggle;
       }
 
       function summaryRow(items, width) {
@@ -236,6 +431,8 @@ export function basesPanel(request, openNote) {
       }
 
       function renderTable(data, groups) {
+        table.dataset.rowHeight = ({ 1: "short", 2: "medium", 3: "tall", 4: "extra-tall" })[data.layout.rowHeight]
+          ?? data.layout.rowHeight;
         const columnGroup = element("colgroup");
         const head = element("thead");
         const headers = element("tr");
@@ -276,47 +473,64 @@ export function basesPanel(request, openNote) {
         for (const group of groups) {
           if (data.grouped) {
             const heading = element("tr", "bases-group");
-            const label = element("th", "", group.label || "No value");
+            const label = element("th");
             label.colSpan = width;
+            groupHeading(label, group);
             heading.append(label);
             body.append(heading);
             if (group.summary.length) body.append(summaryRow(group.summary, width));
           }
-          for (const row of group.rows) {
+          for (const row of collapsed.has(group.key) ? [] : group.rows) {
             const line = element("tr");
+            line.dataset.basePath = row.path;
+            line.dataset.baseGroup = group.key ?? "";
             const cells = fileColumn < 0 ? [...row.values, row.path] : row.values;
             cells.forEach((value, index) => {
               const cell = element("td");
               const column = data.columns[index];
-              if (!row.attachment && (index === fileColumn || !column)) {
-                noteButton(cell, row.path, column ? display(value) : "Open note");
+              cell.dataset.column = String(index);
+              let shown = value;
+              if (index === fileColumn || !column) {
+                noteButton(cell, row.path, column ? display(value) : "Open file");
               } else if (column?.noteProperty && !row.attachment) {
                 const key = JSON.stringify([row.path, column.noteProperty]);
                 const overlay = savedCells.get(key);
                 if (overlay && !overlay.previous.has(JSON.stringify(value))) savedCells.delete(key);
-                renderValue(cell, savedCells.has(key) ? savedCells.get(key).value : value);
+                shown = savedCells.has(key) ? savedCells.get(key).value : value;
+                renderValue(cell, shown);
                 cell.classList.add("bases-editable");
-                cell.tabIndex = 0;
                 cell.title = "Double-click or press Enter to edit";
                 const openCell = () => beginEdit(cell, column, row.path, key, value);
                 cell.addEventListener("dblclick", event => {
                   if (!event.target.closest("button, a")) openCell();
                 });
                 cell.addEventListener("keydown", event => {
-                  if (event.target === cell && (event.key === "Enter" || event.key === "F2")) {
+                  if (event.target === cell && event.key === "F2") {
                     event.preventDefault();
                     openCell();
                   }
                 });
               } else {
                 renderValue(cell, value);
+                if (column?.property.startsWith("formula.") && data.baseRevision && !embed) {
+                  cell.addEventListener("keydown", event => {
+                    if (event.target === cell && event.key === "Enter") {
+                      event.preventDefault();
+                      void editSettings(column.property.slice("formula.".length));
+                    }
+                  });
+                }
               }
+              grid.cell(cell, { path: row.path, property: row.attachment ? null : column?.noteProperty,
+                column: column?.property, value: shown, label: column?.label });
               line.append(cell);
             });
             body.append(line);
           }
         }
+        const restoreGridFocus = table.contains(document.activeElement) && document.activeElement.tagName === "TD";
         table.replaceChildren(columnGroup, head, body);
+        grid.rendered(restoreGridFocus);
         if (!mutating && layoutFocus?.column) {
           const target = [...headers.cells].find(cell => cell.dataset.property === layoutFocus.column);
           target?.querySelector(layoutFocus.divider ? ".bases-column-divider" : "button")?.focus({ preventScroll: true });
@@ -326,6 +540,15 @@ export function basesPanel(request, openNote) {
           foot.append(summaryRow(groups[0].summary, width));
           table.append(foot);
         }
+      }
+
+      function rememberCell(key, indexed, value) {
+        const previousEdit = savedCells.get(key);
+        const previous = new Set(previousEdit?.previous);
+        previous.add(JSON.stringify(indexed));
+        if (previousEdit) previous.add(JSON.stringify(previousEdit.value));
+        previous.delete(JSON.stringify(value));
+        savedCells.set(key, { value, previous });
       }
 
       function beginEdit(cell, column, path, key, indexed) {
@@ -342,12 +565,8 @@ export function basesPanel(request, openNote) {
           editing = false;
           setBusy(false);
           if (result) {
-            const previousEdit = savedCells.get(key);
-            const previous = new Set(previousEdit?.previous);
-            previous.add(JSON.stringify(indexed));
-            if (previousEdit) previous.add(JSON.stringify(previousEdit.value));
-            previous.delete(JSON.stringify(result.value));
-            savedCells.set(key, { value: result.value, previous });
+            rememberCell(key, indexed, result.value);
+            grid.record([{ path, property: column.noteProperty, ...result }]);
             cell.replaceChildren();
             renderValue(cell, result.value);
             setText(saved, "Property saved");
@@ -500,16 +719,78 @@ export function basesPanel(request, openNote) {
         tiles.style.setProperty("--base-card-size", `${data.layout.cardSize}px`);
         tiles.style.setProperty("--base-aspect", data.layout.imageAspectRatio);
         tiles.style.setProperty("--base-fit", data.layout.imageFit);
+        tiles.style.setProperty("--base-column-width", `${data.layout.columnWidth}px`);
         tiles.replaceChildren();
+        const isList = data.layout.type === "list";
+        const isBoard = data.layout.type === "kanban";
+        const canMove = isBoard && Boolean(data.baseRevision)
+          && (data.groupProperty?.startsWith("note.") || data.groupProperty === "file.folder"
+              || data.groupProperty && !/^(?:file|formula)[.[]/.test(data.groupProperty));
+        if (isBoard && !data.grouped) {
+          tiles.append(element("p", "muted", "Choose a grouping property in View settings."));
+          return;
+        }
         for (const group of groups) {
-          if (data.grouped) tiles.append(element("h3", "bases-group-label", group.label || "No value"));
+          const section = element("section", isBoard ? "bases-board-column" : "");
+          tiles.append(section);
+          if (data.grouped) {
+            const heading = element("header", "bases-group-label");
+            section.append(heading);
+            groupHeading(heading, group);
+            if (canMove) button(heading, "New", () => createNote(group));
+            if (isBoard && data.baseRevision) {
+              heading.draggable = true;
+              heading.addEventListener("dragstart", event => {
+                if (mutating || editing) { event.preventDefault(); return; }
+                boardDrag = { group };
+                refreshPending = true;
+                event.dataTransfer.setData("text/plain", group.label);
+              });
+              heading.addEventListener("dragend", () => { boardDrag = undefined; restartPolling(); });
+            }
+          }
+          if (isBoard && data.baseRevision) {
+            section.addEventListener("dragover", event => {
+              if (boardDrag?.group && boardDrag.group.key !== group.key || canMove && boardDrag?.row) event.preventDefault();
+            });
+            section.addEventListener("drop", async event => {
+              if (!boardDrag) return;
+              event.preventDefault();
+              const { row, group: from } = boardDrag;
+              boardDrag = undefined;
+              if (from.key === group.key) return;
+              try {
+                if (row && canMove) {
+                  await mutate({ action: "move-card", path: row.path, from: from.value, to: group.value });
+                  setText(saved, "Card moved. The index will pick up the change.");
+                } else if (!row) {
+                  const order = groups.filter(item => item.key !== from.key);
+                  order.splice(order.indexOf(group), 0, from);
+                  await mutate({ action: "change-configuration", operation: "settings",
+                    settings: { groupOrder: order.map(item => item.value) } });
+                }
+                void load(true);
+              } catch (failure) { report(failure.message); }
+            });
+          }
           if (group.summary.length) {
-            tiles.append(element("p", "bases-summary", group.summary.map(item =>
+            section.append(element("p", "bases-summary", group.summary.map(item =>
               `${data.columns[item.index].label} ${item.label} ${display(item.value)}`).join(" · ")));
           }
-          const list = element("ul", "bases-items");
-          for (const row of group.rows) {
+          const list = element(isList && data.layout.marker === "number" ? "ol" : "ul", "bases-items");
+          if (isList) list.dataset.marker = data.layout.marker;
+          for (const row of collapsed.has(group.key) ? [] : group.rows) {
             const item = element("li", "bases-item");
+            if (canMove && (!row.attachment || data.groupProperty === "file.folder")) {
+              item.draggable = true;
+              item.addEventListener("dragstart", event => {
+                if (mutating || editing) { event.preventDefault(); return; }
+                boardDrag = { row, group };
+                refreshPending = true;
+                event.dataTransfer.setData("text/plain", row.path);
+              });
+              item.addEventListener("dragend", () => { boardDrag = undefined; restartPolling(); });
+            }
             if (row.cover?.color) {
               const swatch = element("span", "bases-cover");
               swatch.style.backgroundColor = row.cover.color;
@@ -530,13 +811,17 @@ export function basesPanel(request, openNote) {
             }
             const details = element("div", data.layout.indentProperties ? "bases-properties indented" : "bases-properties");
             const title = element("strong");
-            const titleIndex = data.columns.findIndex((column, index) => ["file.name", "file.path"].includes(column.property)
-              || (row.values[index]?.$link === "note" && row.values[index].target === row.path));
+            const titleIndex = data.columns.length ? 0 : -1;
             const titleText = titleIndex < 0 ? row.path.split("/").at(-1) : display(row.values[titleIndex]);
-            noteButton(title, row.path, titleText);
+            noteButton(title, row.path, titleText || row.path.split("/").at(-1));
             details.append(title);
             row.values.forEach((value, index) => {
               if (index === titleIndex || display(value) === "") return;
+              if (isList && !data.layout.indentProperties) {
+                details.append(data.layout.separator);
+                renderValue(details, value);
+                return;
+              }
               const property = element("div", "bases-property");
               property.append(element("span", "muted", data.columns[index].label));
               const text = element("span");
@@ -547,7 +832,7 @@ export function basesPanel(request, openNote) {
             item.append(details);
             list.append(item);
           }
-          tiles.append(list);
+          section.append(list);
         }
       }
 
@@ -556,10 +841,10 @@ export function basesPanel(request, openNote) {
         stopCovers();
         resetRendering();
         const isTable = data.layout.type === "table";
-        tableData = isTable ? data : undefined;
-        properties.hidden = !isTable;
+        tableData = data;
+        properties.hidden = Boolean(embed);
         properties.disabled = !tableData?.baseRevision;
-        if (isTable && propertyList.isConnected) {
+        if (propertyList.isConnected) {
           renderProperties();
           if (layoutFocus?.choice && propertyList.closest(":popover-open")) restorePropertyFocus(layoutFocus.choice);
         }
@@ -569,16 +854,20 @@ export function basesPanel(request, openNote) {
         if (isTable) {
           tiles.replaceChildren();
           renderTable(data, groups);
+        } else if (data.layout.type === "map") {
+          table.replaceChildren();
+          stopCovers = renderBaseMap(tiles, data, path => openNote(folder, path, origin, signal));
         } else {
           table.replaceChildren();
           renderTiles(data, groups);
         }
         layoutFocus = undefined;
         const from = page * data.pageSize;
-        setText(count, data.total ? `${from + 1}–${from + data.rows.length} of ${data.total}` : "No matching notes");
+        setText(count, data.total ? `${from + 1}–${from + data.rows.length} of ${data.total}` : "No matching files");
         prev.disabled = page === 0;
         next.disabled = from + data.rows.length >= data.total;
         pages.hidden = false;
+        setBusy(mutating || editing);
       }
 
       function restartPolling() {
@@ -606,11 +895,30 @@ export function basesPanel(request, openNote) {
       }
 
       async function load(force = false, keepError = false) {
-        if (mutating || editing || sizing || dragging || signal.aborted) return;
+        if (force) refreshPending = true;
+        if (mutating || editing || sizing || dragging || boardDrag || signal.aborted) return;
+        force = refreshPending;
+        refreshPending = false;
         clearTimeout(timer);
         const ticket = ++sequence;
-        const outdated = () => signal.aborted || ticket !== sequence || sizing || dragging;
+        const outdated = () => signal.aborted || ticket !== sequence || sizing || dragging || boardDrag;
         try {
+          if (embed) {
+            if (!panel.isConnected || !panel.getClientRects().length) return;
+            const result = await send({ action: "embed-query", ...embed, ...(view === null ? {} : { view }),
+              page, seed });
+            if (outdated()) return;
+            const revision = JSON.stringify([result.revision, result.baseRevision, result.view, result.page]);
+            if (!force && stamp === revision) return;
+            stamp = revision;
+            folder = result.root;
+            base = result.base;
+            choices(viewPicker, result.views.map((name, index) => [index, name]), result.view);
+            setText(feedback, "");
+            report();
+            results(result);
+            return;
+          }
           let data = await send({ action: "status", root: folder });
           if (outdated()) return;
           if (!data.roots.some(item => item.id === folder)) {
@@ -621,8 +929,11 @@ export function basesPanel(request, openNote) {
           const index = data.roots.find(item => item.id === folder);
           choices(folderPicker, data.roots.map(item => [item.id, item.directory]), folder);
           remove.disabled = !folder;
-          if (!data.bases.includes(base)) select({ nextBase: data.bases[0] || "" });
-          choices(basePicker, data.bases.map(path => [path, path]), base);
+          const available = newestBase && !data.bases.includes(newestBase) ? [...data.bases, newestBase] : data.bases;
+          if (data.bases.includes(newestBase)) newestBase = undefined;
+          if (!available.includes(base)) select({ nextBase: available[0] || "" });
+          choices(basePicker, available.map(path => [path, path]), base);
+          setBusy(false);
           const lastCheck = index?.checked ? ` · Last full check ${new Date(index.checked * 1000).toLocaleString()}` : "";
           const scanned = index?.examined ? ` · ${index.examined.toLocaleString()} files checked` : "";
           const unavailable = index?.unavailable ? ` · ${index.unavailable} unavailable` : "";
@@ -644,13 +955,14 @@ export function basesPanel(request, openNote) {
             return;
           }
           prev.hidden = next.hidden = false;
-          const revision = `${folder}/${base}/${index.revision}`;
+          const revision = JSON.stringify([folder, base, index.revision, page, view, sort, search.value,
+            activeNote.checked ? contextDocument : ""]);
           if (!force && stamp === revision) return;
           const { views } = await send({ action: "views", root: folder, base });
           if (outdated()) return;
           view = Math.min(view, views.length - 1);
           choices(viewPicker, views.map((name, index) => [index, name]), view);
-          const result = await send({ action: "query", root: folder, base, view, page, sort, seed });
+          const result = await send({ action: "query", ...queryOptions() });
           if (!outdated()) {
             stamp = revision;
             if (!keepError) report();
@@ -667,6 +979,16 @@ export function basesPanel(request, openNote) {
         select({ nextFolder: folderPicker.value, nextBase: "" });
         void load();
       }, { signal });
+      search.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => { page = 0; void load(true); }, 200);
+      }, { signal });
+      activeNote.addEventListener("change", () => { page = 0; void load(true); }, { signal });
+      window.addEventListener("bases-active-document", event => {
+        if (contextDocument === event.detail.document) return;
+        contextDocument = event.detail.document;
+        if (activeNote.checked) { page = 0; void load(true); }
+      }, { signal });
       basePicker.addEventListener("change", () => {
         select({ nextBase: basePicker.value });
         void load();
@@ -681,9 +1003,11 @@ export function basesPanel(request, openNote) {
       window.addEventListener("bases-open-error", event => {
         if (event.detail.root === folder) report(event.detail.error);
       }, { signal });
+      if (embed) view = null;
       void load();
       return () => {
         clearTimeout(timer);
+        clearTimeout(searchTimer);
         stopCovers();
         lifetime.abort();
       };

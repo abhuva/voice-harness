@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .contracts import VoiceError
 from .explorer_cache import ExplorerCache
-from .local_files import MARKDOWN_TYPES, is_link_or_junction, local_file, local_path, path_parts
+from .local_files import MARKDOWN_TYPES, is_link_or_junction, local_file, local_path, path_parts, valid_filename
 
 
 TEXT_SUFFIXES = {
@@ -21,15 +21,14 @@ TEXT_SUFFIXES = {
     ".toml", ".xml", ".rst", ".adoc", ".py", ".js", ".css", ".html", ".ps1", ".bat", ".sh",
 }
 TEXT_NAMES = {"readme", "license", "licence", "copying", "changelog", "authors", "makefile", "dockerfile"}
-WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
-    f"{port}{number}" for port in ("COM", "LPT") for number in "123456789¹²³"
-}
 
 
 def document_kind(name):
     suffix = Path(name).suffix.lower()
     if suffix in MARKDOWN_TYPES:
         return "markdown"
+    if suffix == ".canvas":
+        return "canvas"
     if suffix in TEXT_SUFFIXES or name.lower() in TEXT_NAMES:
         return "text"
     return None
@@ -277,15 +276,7 @@ class WorkspaceExplorer:
         parts = path_parts(data.get("path"))
         if parts != view.selected:
             raise VoiceError("The selected folder changed. Open Create file again.")
-        name = data.get("name")
-        if (not isinstance(name, str) or not name or name.endswith((".", " "))
-                or any(char in '/\\:*?"<>|' or ord(char) < 32 for char in name)
-                or name.partition(".")[0].rstrip(" ").upper() in WINDOWS_DEVICES):
-            raise VoiceError("Enter a valid filename for this folder.")
-        try:
-            name.encode("utf-8")
-        except UnicodeError:
-            raise VoiceError("Enter a valid filename for this folder.") from None
+        name = valid_filename(data.get("name"))
 
         token, root = self.selection
         folder = local_path(root, parts)

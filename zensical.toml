@@ -81,6 +81,7 @@ nav = [
         { "071 · Buffer playable call audio" = "adr/071-buffer-live-call-replies.md" },
         { "072 · Edit Bases source files" = "adr/072-edit-bases-source-files.md" },
         { "073 · Evaluate typed Bases expressions" = "adr/073-typed-bases-expressions.md" },
+        { "074 · Share Bases queries across views" = "adr/074-bases-view-compatibility.md" },
     ] },
 ]
 

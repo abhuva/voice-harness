@@ -177,11 +177,37 @@ The headless harness discovers files in subfolders when running. The panel
 shows saved results with the harness stopped or during catch-up. Start the
 harness to index a newly approved folder.
 
-Select a Base and its saved table, list, or cards view. Click a table column heading to sort, use
+Select a Base and its saved table, list, cards, Kanban, or map view. Click a table column heading to sort, use
 **Previous** and **Next** to page, or click a note to open it in the Monitor
 editor. **Refresh view** reloads the table against the current index.
 **Remove folder** clears the approval and derived entries from the local
 Bases index.
+
+Use **New base** in Bases or File Explorer to create a `.base` file. In
+**View settings**, add, duplicate, rename, reorder, and delete views. Edit
+the result limit, sort priorities, grouping, layout options, and the view's
+filters there. Use the shared settings to edit filters for every view, define
+formulas and custom summaries, or give properties display names. The filter
+controls build conditions and the JSON fields accept nested filter groups and
+other view settings. **Search results** matches displayed values across the
+view. **Results** copies tab-separated values or saves a CSV of the search and
+view.
+
+A new Base includes all indexed files with supported types. Add a filter such
+as `file.ext == "md"` for a notes-only view. **New note** can use a folder
+constraint, tags, and simple property equalities from the view's filters.
+When grouping by an editable note property or `file.folder`, Kanban columns
+can create notes with that group's value and accept dragged cards. Drag a
+column header to set its order. Manual group order controls visibility and
+can include empty groups. Click the group label to collapse or expand it.
+
+Choose row height in tables, markers and separators in lists, and size and
+cover options in cards and Kanban. In a map view, choose the coordinates
+property and optional icon and color properties. Coordinates can be a
+latitude-longitude string, a two-item list, or a formula that returns either.
+Configure the map center, zoom limits, height, and HTTPS background tiles in
+**View settings**. MapLibre loads tile resources in its own frame. Use an
+empty tile list to see pins without network requests for a map background.
 
 In a table, open **Properties** and check or uncheck a property to show or
 hide its column. Drag a heading to reorder columns or drag the thin divider
@@ -201,6 +227,11 @@ and **Enter** to choose, or enter a new value. The harness picks up the
 saved note for filters, groups, summaries, and suggestions when it next
 indexes the file. If the property changed on disk while you were editing,
 Monitor keeps your draft and lets you check the current value.
+Click or focus a table cell and use the arrow keys to navigate. Shift-click
+or Shift with the arrow keys extends the selection. Use Ctrl+C and Ctrl+V
+for tab-separated cells, Backspace to clear editable cells, Ctrl+Z to undo,
+and Ctrl+Shift+Z to redo. Undo applies only while the saved property revisions
+still match.
 
 Save a file such as `Projects.base` in the approved folder. File Explorer can
 open it in the text editor.
@@ -244,7 +275,13 @@ configuration. Regular expressions such as `/draft/i.matches(note.title)`
 have a time limit. List expressions accept `value` and `index` inside
 `map()` and `filter()`, and also `acc` inside `reduce()`.
 
-Monitor resolves `this.file` to the open Base file. The CLI's `--context` option
+Monitor resolves `this.file` to the open Base file. Use **Use active note as
+context** to follow the active editor instead. In Markdown preview,
+`![[Projects.base]]` opens the first view and `![[Projects.base#Open]]` selects
+the named view. A fenced `base` block queries inline YAML. **Insert new base**
+creates and embeds a sibling definition from an approved note folder. Monitor
+also renders Base embeds from Canvas file and text nodes in Canvas preview.
+Embedded views use the host file for `this`. The CLI's `--context` option
 supplies another file within the approved folder. Formula results can display
 icons, images, and formatted HTML using supported elements and HTTP or HTTPS
 links. The query engine reads linked data from the saved local index.
@@ -264,8 +301,8 @@ file objects. Use `note.project.asFile().properties.status` for a lookup or
 `note.tasks.map(value.asFile().properties.hours).reduce(acc + value, 0)`
 to roll up linked-note values. `file.hasLink()` tests for an outgoing
 reference, and `file.hasProperty()` tests whether a property exists.
-Comparing a link to another link includes its heading or block. Comparing a
-link to a file uses the file destination. [Obsidian Bases functions](https://obsidian.md/help/bases/functions)
+Links that resolve to the same file compare equal. Their original heading or
+block is preserved for navigation. [Obsidian Bases functions](https://obsidian.md/help/bases/functions)
 
 List and cards views can show a cover selected by `image`. Use a local image
 path or wikilink, a hex color, or an HTTP or HTTPS image URL. A gallery with
@@ -326,12 +363,16 @@ environment that can import Voice Harness, PyYAML, and regex.
 ```powershell
 voice-harness-bases status
 voice-harness-bases query <folder-id> Projects.base --view 0 --page 0
+voice-harness-bases query <folder-id> Projects.base --view-name "Open" --search "Review" --all
+Get-Content -Raw .\inline-base.yaml | voice-harness-bases query <folder-id> --inline --context "Projects/Today.md"
 ```
 
 Run `scripts/test.ps1 -Pattern test_bases.py` for offline index, formula,
-linked-note, and source edit fixtures. The embedded table fixtures in
+linked-note, group order, custom summaries, map coordinates, and source edit fixtures. The embedded table fixtures in
 `test_workspace.py` cover rendered formula values, block navigation, layout
-changes, suggestions, and note edits. For installed
+changes, suggestions, and note edits. Open the same Markdown fixture with
+named and inline embeds and verify that both resolve the host properties.
+For installed
 Windows acceptance, add a folder with synthetic notes, close Monitor with the
 harness running, then edit and rename a note. Reopen Monitor and verify the
 updated rows. Stop the harness and reopen the same Base to verify saved results.

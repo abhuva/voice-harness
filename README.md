@@ -29,7 +29,7 @@ synthesis, JevOS scoring, and local text completion.
   Workspace Map arrangement. [Workspace layouts and themes](docs/operations.md#named-workspaces)
 - **Code Graph.** Index a Git commit to explore Python imports, calls, and
   architecture findings. [Code Graph](docs/operations.md#code-graph)
-- **Bases.** Open saved `.base` tables over Markdown frontmatter in approved local
+- **Bases.** Open and edit saved `.base` views over files and Markdown frontmatter in approved local
   folders. [Bases](docs/operations.md#bases)
 - **Web Viewer.** Open a local website in a dockable panel and switch between
   saved sites from the **Bookmarks** menu. [Web Viewer](docs/operations.md#web-viewer)

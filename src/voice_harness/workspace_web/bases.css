@@ -65,6 +65,7 @@
 
 .bases-editable { cursor: text; }
 .bases-editable:focus-visible { outline-offset: -2px; }
+.bases td[data-base-selected] { background: color-mix(in srgb, var(--trellis-accent) 18%, transparent); }
 .bases-save-status { margin: 0; }
 .bases-save-status:empty { display: none; }
 
@@ -192,3 +193,33 @@
 span.bases-formula-image { width: 1.1em; height: 1.1em; }
 .bases-note-preview { width: min(25rem, calc(100vw - 12px)); pointer-events: none; }
 .bases-note-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: hidden; }
+
+.bases-dialog {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  max-width: min(45rem, calc(100vw - 2rem));
+  max-height: min(48rem, calc(100vh - 2rem));
+}
+.bases-dialog fieldset { border: 1px solid var(--line); margin-block: .6rem; }
+.bases-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem; }
+.bases-settings textarea, .bases-dialog fieldset textarea { min-width: 0; width: 100%; }
+.bases-group-options { max-height: 12rem; overflow: auto; }
+.bases-group-option, .bases-property-order { display: flex; flex-wrap: wrap; gap: .35rem; padding: .2rem; }
+.bases-group-label { display: flex; padding: .3rem; gap: .5rem; align-items: center; }
+.bases-group td, .bases-group th { text-align: left; }
+.bases-list .bases-items[data-marker="bullet"] { display: block; list-style: disc; padding-inline-start: 1.5rem; }
+.bases-list .bases-items[data-marker="number"] { display: block; list-style: decimal; padding-inline-start: 2rem; }
+.bases-list .bases-items[data-marker="bullet"] > li,
+.bases-list .bases-items[data-marker="number"] > li { display: list-item; margin-block: .2rem; }
+.bases-kanban { display: flex; align-items: flex-start; gap: .75rem; width: max-content; min-width: 100%; }
+.bases-board-column { flex: 0 0 var(--base-column-width); width: var(--base-column-width); }
+.bases-board-column .bases-items { min-height: 2.5rem; }
+.bases-board-column [draggable="true"] { cursor: grab; }
+.bases-map-frame { width: 100%; display: block; border: 0; }
+.file-editor-base { margin-block: .6rem; border: 1px solid var(--line); padding: .5rem; }
+.bases-embedded .bases-viewport { max-height: 34rem; }
+.bases-embedded [hidden] { display: none; }
+.bases table[data-row-height="medium"] tbody td { height: 3rem; }
+.bases table[data-row-height="tall"] tbody td { height: 4.5rem; }
+.bases table[data-row-height="extra-tall"] tbody td { height: 6rem; }

@@ -9,6 +9,7 @@ export function display(value) {
   if (value === null || value === undefined) return "";
   if (Array.isArray(value)) return value.map(display).join(", ");
   if (value?.$link && typeof value.label === "string") return value.label;
+  if (value?.$link && value.label?.$bases === "icon") return value.label.value;
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
@@ -95,7 +96,7 @@ export function baseRenderer(panel, { open, request, report, signal }) {
       void open(path, fragment).catch(failure => { if (!signal.aborted) report(failure.message); });
     });
     target.title = fragment ? path + "#" + fragment : path;
-    if (!noteType.test(path)) return;
+    if (!noteType.test(path)) return target;
     function schedule() {
       closePreview();
       openTarget = target;
@@ -122,6 +123,7 @@ export function baseRenderer(panel, { open, request, report, signal }) {
     target.addEventListener("keydown", event => {
       if (event.key === "Escape") closePreview();
     });
+    return target;
   }
 
   function image(target, cover) {
@@ -143,9 +145,15 @@ export function baseRenderer(panel, { open, request, report, signal }) {
         value(parent, item);
       });
     } else if (data?.$link === "note" && typeof data.target === "string") {
-      note(parent, data.target, display(data), typeof data.fragment === "string" ? data.fragment : "");
+      const target = note(parent, data.target, display(data), typeof data.fragment === "string" ? data.fragment : "");
+      if (data.label?.$bases === "icon") {
+        target.replaceChildren();
+        value(target, data.label);
+      }
     } else if (data?.$link === "url" && urlFor(data.target)) {
-      parent.append(webLink(display(data), urlFor(data.target)));
+      const target = webLink("", urlFor(data.target));
+      value(target, data.label);
+      parent.append(target);
     } else if (data?.$bases === "html") {
       markup(parent, data.value);
     } else if (data?.$bases === "icon" && typeof data.value === "string" && /^[a-z0-9-]{1,80}$/.test(data.value)) {

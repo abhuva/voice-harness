@@ -68,8 +68,10 @@ export function fileExplorer(request, openEditor, openGraph) {
       const fileHeader = element("div", "explorer-file-header");
       const location = element("h3", "explorer-location", "Files");
       fileHeader.append(location);
-      const create = iconButton(fileHeader, "Create file", icon("create", "+"), promptForFile);
+      const create = iconButton(fileHeader, "Create file", icon("create", "+"), () => promptForFile());
       create.disabled = true;
+      const createBase = button(fileHeader, "New base", () => promptForFile("Untitled.base"));
+      createBase.disabled = true;
       const graph = button(fileHeader, "Show in code graph", async () => {
         if (!selectedFile || graph.disabled) return;
         const opening = "Opening Code Graph…";
@@ -119,9 +121,9 @@ export function fileExplorer(request, openEditor, openGraph) {
       const fileRows = new Map(), treeRows = new Map();
       const send = body => request(endpoint, { ...body, view: view.id }, false, signal);
 
-      function promptForFile() {
+      function promptForFile(name = "") {
         createTarget = context;
-        filename.value = "";
+        filename.value = name;
         delete createStatus.dataset.kind;
         setText(createStatus, "");
         setText(created, "");
@@ -293,7 +295,7 @@ export function fileExplorer(request, openEditor, openGraph) {
         reconcile(tree, [result.tree], treeRows, () => result.root, folder, renderFolder);
         renderFiles(result);
         refresh.disabled = result.checking;
-        create.disabled = false;
+        create.disabled = createBase.disabled = false;
         setText(feedback, result.notice);
       }
 

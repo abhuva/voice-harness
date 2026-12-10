@@ -55,7 +55,7 @@ class FileValue:
 class LinkValue:
     target: str | None
     key: str
-    label: str
+    label: "str | DisplayValue"
     fragment: str = ""
     external: bool = False
 
@@ -85,9 +85,9 @@ def stringify(value):
     if value is None:
         return ""
     if isinstance(value, FileValue):
-        return wire(value.path, rich, remaining, depth + 1)
+        return value.path
     if isinstance(value, LinkValue):
-        return value.target if value.external else value.label
+        return value.target if value.external else stringify(value.label)
     if isinstance(value, DisplayValue):
         return str(value.content)
     if isinstance(value, date):
@@ -277,25 +277,27 @@ class ViewValues:
         return LinkValue(target, key, label, fragment)
 
     def link(self, source, value, display=None):
+        if display is not None and not (isinstance(display, DisplayValue) and display.kind == "icon"):
+            display = stringify(display)
         if isinstance(value, FileValue):
-            return LinkValue(value.path, value.path, stringify(display) if display is not None else
+            return LinkValue(value.path, value.path, display if display is not None else
                              posixpath.basename(value.path))
         if isinstance(value, LinkValue):
-            return LinkValue(value.target, value.key, stringify(display) if display is not None else value.label,
+            return LinkValue(value.target, value.key, display if display is not None else value.label,
                              value.fragment, value.external)
         raw = value.strip() if isinstance(value, str) else ""
         if not raw:
             return None
         if url := web_url(raw):
-            return LinkValue(url, url, stringify(display) if display is not None else url, external=True)
+            return LinkValue(url, url, display if display is not None else url, external=True)
         if match := LINKS.fullmatch(raw):
             if reference := link_text(match):
                 return self.reference(source, reference[0], reference[1],
-                                      stringify(display) if display is not None else reference[2])
+                                      display if display is not None else reference[2])
         try:
             name, _, fragment = raw.partition("#")
             return self.reference(source, unquote(name, errors="strict"), unquote(fragment, errors="strict"),
-                                  stringify(display) if display is not None else "")
+                                  display if display is not None else "")
         except UnicodeError:
             return None
 
@@ -311,7 +313,8 @@ class ViewValues:
             return left is not None and left == right
         if isinstance(left, LinkValue) or isinstance(right, LinkValue):
             left, right = self.link(source, left), self.link(source, right)
-            return bool(left and right and (left.external, left.key) == (right.external, right.key))
+            return bool(left and right and left.external == right.external
+                        and (left.target or left.key) == (right.target or right.key))
         return None
 
     def cover(self, source, value):
