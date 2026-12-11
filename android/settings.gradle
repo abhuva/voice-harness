@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = 'VoiceHarnessAndroid'
 include ':app'
+include ':alarms'
