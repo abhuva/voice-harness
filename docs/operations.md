@@ -1824,13 +1824,16 @@ if Office PC is unavailable.
 For the App, copy `integrations/kindroid/hannah-tasks` into its own Git
 repository. In `kin.json`, replace `tasks.example.com` in both grants with
 the Funnel hostname and port, for example `office-pc.example.ts.net:10000`.
-On port 10000 the App reads the direct-connection secret using `kin secret`
+On port 10000 the App uses Kindroid's `kin tcp` relay and verifies the Office PC
+TLS certificate. It reads the direct-connection secret using `kin secret`
 and sends it only to that HTTPS origin. Commit the two app files. With Kindroid's `kk_` key in
 `KIN_TOKEN` and a short identifier such as `hannah-tasks` in `KIN_PROGRAM`, run
 `node <path-to-kin.mjs> send .` from the App repository. Open **Apps → Waiting
 for you** in Kindroid Web, review the grants, and supply the App token for
 the `tasks-token` secret. Attach the App only to the intended Kin, with
 one-on-one chat enabled. Keep keys and tokens out of the committed files.
+If the App cannot confirm a write, check the task list in Monitor before
+retrying. An App token rejection is reported separately from a network failure.
 [Kindroid Apps](https://kindroid.ai/v2/docs/kindroid-apps/) ·
 [Coding-tool guide](https://downloads.kinusercontent.com/workshop/GUIDE.md)
 
