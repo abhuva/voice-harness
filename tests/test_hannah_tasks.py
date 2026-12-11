@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+from shutil import which
 from socket import create_connection
+from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
@@ -19,6 +21,12 @@ class HannahTasksTests(unittest.TestCase):
     def setUp(self):
         self.state = Path(self.enterContext(TemporaryDirectory()))
         self.tasks = HannahTasks(self.state)
+
+    @unittest.skipUnless(which("node"), "Node.js is needed for the Kindroid App fixture")
+    def test_kindroid_app_uses_the_relay_and_handles_rejected_or_uncertain_requests(self):
+        fixture = Path(__file__).with_name("hannah_tasks_app.test.cjs")
+        result = run(["node", str(fixture)], capture_output=True, text=True, timeout=15, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_create_retry_across_connections_and_owners(self):
         request = {"action": "add", "title": "Check the cable", "inMinutes": 40, "requestId": "a" * 32}
