@@ -10,6 +10,7 @@ dev_addr = "127.0.0.1:8767"
 nav = [
     { "Overview" = "README.md" },
     { "Setup and operation" = "operations.md" },
+    { "Hannah Alarms" = "hannah-alarms.md" },
     { "Harness" = [
         "harness/README.md",
         { "Architecture diagrams" = "harness/diagrams.md" },
@@ -82,6 +83,8 @@ nav = [
         { "072 · Edit Bases source files" = "adr/072-edit-bases-source-files.md" },
         { "073 · Evaluate typed Bases expressions" = "adr/073-typed-bases-expressions.md" },
         { "074 · Share Bases queries across views" = "adr/074-bases-view-compatibility.md" },
+        { "075 · Keep Hannah Tasks in a local store" = "adr/075-local-hannah-tasks.md" },
+        { "076 · Keep Hannah alarm schedules on the phone" = "adr/076-phone-owned-hannah-alarms.md" },
     ] },
 ]
 

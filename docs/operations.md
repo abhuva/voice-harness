@@ -1770,6 +1770,17 @@ An earlier **Office only** preference maps to an approved worker named
 **Office PC** if it is registered. Use **Routing** to review the migrated
 choice or assign a different worker.
 
+## Hannah Alarms
+
+Use the separate **Hannah Alarms** Kindroid App to set, edit, delete, and list
+scheduled alarms on a paired Android phone. Set or reschedule at least five
+minutes ahead. The App reports a change as confirmed after the phone has saved
+it. The phone rings locally and offers **Dismiss** when the alarm goes off.
+
+Office PC hosts the narrow HTTPS bridge. The phone APK connects to its private
+Tailscale Serve address. See [Hannah Alarms setup and verification](hannah-alarms.md)
+for ports, credentials, permissions, and separate handset and live checks.
+
 ## Hannah Tasks
 
 Open **Planning → Hannah Tasks** in Monitor. If you have customized the sidebar,

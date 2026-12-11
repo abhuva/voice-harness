@@ -1,0 +1,53 @@
+{
+  "kin": 1,
+  "name": "Hannah Alarms",
+  "purpose": "Set, edit, delete, and list one-time alarms on Marc's paired phone.",
+  "run": { "entry": "node main.js", "timeout": "30s" },
+  "grants": ["net:alarms.example.com", "secret:alarms-token@alarms.example.com"],
+  "actions": [
+    {
+      "name": "set_alarm",
+      "description": "Set a one-time phone alarm at least five minutes away when Marc asks. Give an absolute date and time with an offset or a delay in minutes.",
+      "by": ["kin"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "at": { "type": "string", "description": "ISO date and time with a UTC offset. Provide this or inMinutes." },
+          "inMinutes": { "type": "integer", "minimum": 5 },
+          "label": { "type": "string", "maxLength": 80 }
+        }
+      }
+    },
+    {
+      "name": "edit_alarm",
+      "description": "Change the time or label of a scheduled alarm when Marc asks. Use its exact ID from a recent result, or list the alarms first. Leave fields you are keeping out of the request.",
+      "by": ["kin"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "at": { "type": "string", "description": "New ISO date and time with a UTC offset, at least five minutes away." },
+          "inMinutes": { "type": "integer", "minimum": 5 },
+          "label": { "type": "string", "maxLength": 80 }
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "delete_alarm",
+      "description": "Delete a scheduled alarm when Marc asks. Use its exact ID from a recent result, or list the alarms first.",
+      "by": ["kin"],
+      "input": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "list_alarms",
+      "description": "Look up all currently scheduled alarms on Marc's phone. Use this to resolve an alarm ID before changing or deleting an alarm if needed.",
+      "by": ["kin"],
+      "input": { "type": "object", "properties": {} }
+    }
+  ]
+}

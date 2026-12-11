@@ -38,6 +38,8 @@ jobs:
         run: uv run --locked python -m unittest discover -s tests -p test_call.py -v
       - name: Verify Hannah Tasks and its scoped bridge
         run: uv run --locked python -m unittest discover -s tests -p test_hannah_tasks.py -v
+      - name: Verify Hannah Alarms and its scoped bridge
+        run: uv run --locked python -m unittest discover -s tests -p test_hannah_alarms.py -v
       - name: Verify application commands without a desktop
         run: uv run --locked python -m unittest discover -s tests -p test_application.py -v
       - name: Verify worker placement and private job transport
