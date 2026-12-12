@@ -18,6 +18,9 @@ Monitor starts the pinned Granite Docling V2 500M checkpoint in the installed
 Docling environment and runs it offline. The child uses the shared GPU lease
 also used by local completion and review. Admission checks available system RAM
 and NVIDIA memory with an allowance for voice. Those checks use estimates.
+Operators can select CPU in the local Docling installation. CPU conversion
+uses the same RAM check and process supervision. CUDA retains the GPU lease
+and NVIDIA memory check.
 The Windows process group lets Monitor cancel and release the child. After a
 restart an abandoned claim is shown as interrupted.
 

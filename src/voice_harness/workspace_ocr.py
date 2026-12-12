@@ -1,6 +1,6 @@
 """Own a local OCR claim, its status, and its three document exports."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 import logging
 import os
@@ -15,7 +15,8 @@ from .admission import available_memory
 from .contracts import VoiceError
 from .hardware import available_nvidia_vram
 from .local_llama import MIB, VOICE_GPU_RESERVE_MIB, child_process, gpu_slot, process_group
-from .ocr_convert import FILE_TYPES, FORMATS, MODEL, REVISION
+from .ocr_convert import FILE_TYPES, FORMATS, MODEL, REVISION, OCRInterrupted
+from .office_ocr import OfficeOCR
 from .private_storage import protect_directory
 
 
@@ -29,10 +30,6 @@ STAGES = {
 }
 
 
-class OCRInterrupted(Exception):
-    pass
-
-
 def run_conversion(source, output, stop, progress):
     local = os.environ.get("LOCALAPPDATA")
     if not local:
@@ -44,21 +41,36 @@ def run_conversion(source, output, stop, progress):
     if not python.is_file() or not weights.is_file():
         raise VoiceError("Install Granite Docling V2 500M in the local DoclingV2 folder first.")
 
-    # Keep a provisional allowance for conversion plus the existing voice GPU reserve.
+    try:
+        device = (home / "device.txt").read_text(encoding="utf-8-sig").strip().lower()
+    except FileNotFoundError:
+        device = "cuda"
+    except (OSError, UnicodeError):
+        raise VoiceError("Could not read the local DoclingV2 device.txt setting.") from None
+    if device not in {"cpu", "cuda"}:
+        raise VoiceError("Set the local DoclingV2 device.txt to cpu or cuda.")
+
+    # Keep a provisional allowance for conversion.
     memory = available_memory()
-    if memory is None or memory < 3 * 1024 * MIB:
-        raise VoiceError("OCR needs at least 3 GiB of available system RAM.")
+    if memory is None:
+        raise VoiceError("OCR could not read available system RAM.")
+    if memory < 3 * 1024 * MIB:
+        raise VoiceError(f"OCR needs 3 GiB of available system RAM. {memory // MIB:,} MiB available.")
     environment = {key: os.environ[key] for key in (
         "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH", "TEMP", "TMP", "USERPROFILE", "APPDATA",
         "LOCALAPPDATA", "PROGRAMDATA",
     ) if key in os.environ}
     environment.update(HF_HUB_CACHE=str(cache), HF_HUB_OFFLINE="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
                        USE_HUB_KERNELS="NO")
-    command = [str(python), "-I", "-B", str(Path(__file__).with_name("ocr_convert.py")), str(source), str(output)]
-    with gpu_slot():
-        vram = available_nvidia_vram()
-        if vram is None or vram < (3072 + VOICE_GPU_RESERVE_MIB) * MIB:
-            raise VoiceError("OCR needs an NVIDIA memory reading with room for the model and the voice reserve.")
+    if device == "cpu":
+        environment.update(OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
+    command = [str(python), "-I", "-B", str(Path(__file__).with_name("ocr_convert.py")),
+               str(source), str(output), device]
+    with gpu_slot() if device == "cuda" else nullcontext():
+        if device == "cuda":
+            vram = available_nvidia_vram()
+            if vram is None or vram < (3072 + VOICE_GPU_RESERVE_MIB) * MIB:
+                raise VoiceError("OCR needs an NVIDIA memory reading with room for the model and the voice reserve.")
         if stop.is_set():
             raise OCRInterrupted
         deadline = monotonic() + 15 * 60
@@ -82,7 +94,11 @@ def run_conversion(source, output, stop, progress):
                 if status is not None and status != previous:
                     if status["pages"] is not None:
                         pages = status["pages"]
-                    progress(STAGES[status["stage"]], pages)
+                    stage = status["stage"]
+                    message = STAGES[stage]
+                    if stage == "loading" and device == "cpu":
+                        message = "Loading Granite Docling V2 on CPU…"
+                    progress(message, pages)
                     previous = status
                 if code is not None:
                     break
@@ -96,13 +112,23 @@ class WorkspaceOCR:
     def __init__(self, directory, convert=run_conversion):
         self.directory = directory
         self.record = directory / "job.json"
-        self.convert = convert
+        self.office_error = None
+        try:
+            self.office = OfficeOCR.load(directory.with_name("ocr-office.json"))
+        except VoiceError as exc:
+            self.office = None
+            self.office_error = str(exc)
+        self.convert = self.office.convert if self.office else convert
         self.lock = Lock()
         self.stop = Event()
         self.selection = None
         self.worker = None
         self.closed = False
         self.prepared = False
+
+    @property
+    def picker_root(self):
+        return str(self.office.root) if self.office else ""
 
     def _read(self):
         try:
@@ -126,6 +152,7 @@ class WorkspaceOCR:
     def _snapshot(self, job):
         selected = self.selection
         return {"selection": {"id": selected[0], "name": selected[1].name} if selected else None, "job": job,
+                "office": self.office is not None, "configurationError": self.office_error,
                 "canCancel": bool(self.worker and job and job["state"] == "running")}
 
     def current(self):
@@ -143,9 +170,13 @@ class WorkspaceOCR:
             return self._snapshot(job)
 
     def select(self, path):
+        if self.office_error:
+            raise VoiceError(self.office_error)
         source = Path(path)
         if source.suffix.lower() not in FILE_TYPES or not source.is_file():
             raise VoiceError("Choose a PDF or a supported image file.")
+        if self.office:
+            self.office.relative(source)
         with self.lock:
             self.selection = uuid4().hex, source.resolve()
 
@@ -176,7 +207,8 @@ class WorkspaceOCR:
                 previous = self._read()
                 source = self.selection[1]
                 job = {"id": uuid4().hex, "name": source.name, "state": "running",
-                       "message": "Checking the local OCR runtime…", "pages": None,
+                       "message": "Preparing Office PC OCR…" if self.office else "Checking the local OCR runtime…",
+                       "pages": None, "destination": "Office PC" if self.office else "This PC",
                        "model": MODEL, "revision": REVISION}
                 self._save(job)
                 self.stop.clear()

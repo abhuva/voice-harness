@@ -82,3 +82,4 @@ reviewed: 2026-12-02
 | [ADR-073 Evaluate typed Bases expressions over the index](073-typed-bases-expressions.md) | Accepted |
 | [ADR-074 Share Bases queries across views and embeds](074-bases-view-compatibility.md) | Accepted |
 | [ADR-075 Keep Hannah Tasks in a local store](075-local-hannah-tasks.md) | Accepted |
+| [ADR-077 Route Nextcloud OCR to Office PC](077-route-ocr-to-office-pc.md) | Accepted |

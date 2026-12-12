@@ -1,4 +1,6 @@
 from contextlib import nullcontext
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,7 @@ from PyQt6.QtWidgets import QApplication
 
 from voice_harness.contracts import VoiceError
 from voice_harness.ocr_convert import MODEL, REVISION
+from voice_harness.office_ocr import _convert_shared, _receive, _shared_source
 from voice_harness.workspace_app import WorkspaceServer
 from voice_harness.workspace_ocr import MIB, OCRInterrupted, WorkspaceOCR, run_conversion
 
@@ -74,7 +77,6 @@ class OCRJobs(unittest.TestCase):
         for path in (python, weights):
             path.parent.mkdir(parents=True)
             path.touch()
-        published = []
         progress_path = self.root / "progress.json"
 
         class Child:
@@ -82,15 +84,64 @@ class OCRJobs(unittest.TestCase):
                 progress_path.write_text('{"stage":"exporting","pages":3}', encoding="utf-8")
                 return 0
 
-        with (patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}),
-              patch("voice_harness.workspace_ocr.available_memory", return_value=8 * 1024 * MIB),
-              patch("voice_harness.workspace_ocr.available_nvidia_vram", return_value=8 * 1024 * MIB),
-              patch("voice_harness.workspace_ocr.gpu_slot", return_value=nullcontext()),
-              patch("voice_harness.workspace_ocr.process_group", return_value=nullcontext((None, None))),
-              patch("voice_harness.workspace_ocr.child_process", return_value=nullcontext(Child()))):
-            result = run_conversion(self.source, self.root, Event(), lambda _, pages: published.append(pages))
-        self.assertEqual(result, (False, 3))
-        self.assertEqual(published, [3])
+        for device in ("cuda", "cpu"):
+            with self.subTest(device=device):
+                if device == "cpu":
+                    (home / "device.txt").write_text("cpu\n", encoding="utf-8")
+                published = []
+                with (patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}),
+                      patch("voice_harness.workspace_ocr.available_memory", return_value=8 * 1024 * MIB),
+                      patch("voice_harness.workspace_ocr.available_nvidia_vram", return_value=8 * 1024 * MIB) as vram,
+                      patch("voice_harness.workspace_ocr.gpu_slot", return_value=nullcontext()) as lease,
+                      patch("voice_harness.workspace_ocr.process_group", return_value=nullcontext((None, None))),
+                      patch("voice_harness.workspace_ocr.child_process", return_value=nullcontext(Child())) as child):
+                    result = run_conversion(self.source, self.root, Event(), lambda _, pages: published.append(pages))
+                self.assertEqual(result, (False, 3))
+                self.assertEqual(published, [3])
+                self.assertEqual(child.call_args.args[0][-1], device)
+                self.assertEqual(vram.call_count, int(device == "cuda"))
+                self.assertEqual(lease.call_count, int(device == "cuda"))
+
+
+class OfficeOCRJobs(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.shared = self.root / "Nextcloud"
+        self.shared.mkdir()
+        self.source = self.shared / "Garten Übersicht.png"
+        self.source.write_bytes(b"synthetic scan")
+        self.request = {"job": "0" * 32, "path": self.source.name, "model": MODEL, "revision": REVISION,
+                        "sha256": sha256(self.source.read_bytes()).hexdigest()}
+
+    def test_only_the_matching_document_is_staged_and_exports_return_under_the_job_id(self):
+        def convert(source, output, stop, progress):
+            self.assertNotEqual(source, self.source)
+            self.assertEqual(source.read_bytes(), self.source.read_bytes())
+            progress("Recognizing fixture…", None)
+            for name in ("md", "json", "html"):
+                (output / f"result.{name}").write_bytes(f"export {name} Ä".encode())
+            return False, 1
+
+        wire = BytesIO()
+        _convert_shared(self.request, self.shared, wire, Event(), convert)
+        wire.seek(0)
+        messages = []
+        self.assertEqual(_receive(wire, self.request["job"], self.root, Event(),
+                                  lambda message, pages: messages.append((message, pages))), (False, 1))
+        self.assertEqual(messages[-1], ("Receiving exports from Office PC…", 1))
+        for name in ("md", "json", "html"):
+            self.assertEqual((self.root / f"result.{name}").read_text(encoding="utf-8"), f"export {name} Ä")
+
+    def test_rejects_unsynced_versions_and_paths_outside_the_approved_root(self):
+        for name in ("../escape.pdf", "/absolute.pdf", r"folder\escape.pdf", "scan.pdf:other"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                _shared_source(self.shared, name)
+        with self.assertRaisesRegex(VoiceError, "has not synced"):
+            _shared_source(self.shared, "missing.pdf")
+        self.source.write_bytes(b"newer synthetic scan")
+        with self.assertRaisesRegex(VoiceError, "different version"):
+            _convert_shared(self.request, self.shared, BytesIO(), Event(),
+                            lambda *_: self.fail("An unsynced document reached Docling."))
 
 
 @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
@@ -261,9 +312,12 @@ class OCRPanel(unittest.TestCase):
         for source in (image_source, pdf_source):
             with self.subTest(source=source.suffix):
                 self.choose_and_run(source)
-                expected = json.dumps(source.name + " · OCR complete.")
-                self.wait_for(f"document.querySelector('.ocr-panel [role=status]').textContent.includes({expected})",
-                              timeout=20)
+                expected = source.name + " · OCR complete."
+                feedback = "document.querySelector('.ocr-panel [role=status]')"
+                self.wait_for(f"{feedback}.textContent.includes({json.dumps(expected)}) || "
+                              f"({feedback}.dataset.kind === 'error' && "
+                              f"{feedback}.textContent.startsWith({json.dumps(source.name)}))", timeout=20)
+                self.assertIn(expected, self.js(f"{feedback}.textContent"))
                 for label in ("Markdown", "JSON", "HTML"):
                     self.output(label)
                     selector = ".ocr-html" if label == "HTML" else ".ocr-source"

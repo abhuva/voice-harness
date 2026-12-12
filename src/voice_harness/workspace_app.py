@@ -662,7 +662,8 @@ def main():
                                  codex_directory=server.codex.local_worktree_root,
                                  codex_session_directory=server.codex.local_session_root,
                                  allow_web_frame=server.websites.allows_frame, codex_picker_root=server.root,
-                                 choose_music_files=music.select, choose_ocr=server.ocr.select, bases=server.bases)
+                                 choose_music_files=music.select, choose_ocr=server.ocr.select,
+                                 ocr_picker_root=server.ocr.picker_root, bases=server.bases)
         listener = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         listener.start()
         try:
