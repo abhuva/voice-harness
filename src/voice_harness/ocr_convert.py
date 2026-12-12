@@ -13,7 +13,11 @@ FORMATS = ("md", "json", "html")
 FILE_TYPES = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")
 
 
-def convert(source, output):
+class OCRInterrupted(Exception):
+    pass
+
+
+def convert(source, output, device="cuda"):
     from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
     from docling.datamodel.base_models import ConversionStatus, InputFormat
     from docling.datamodel.pipeline_options import VlmConvertOptions, VlmPipelineOptions
@@ -39,7 +43,7 @@ def convert(source, output):
         raise ValueError("Unexpected Docling model.")
     model.model_spec.revision = REVISION
     options = VlmPipelineOptions(
-        vlm_options=model, accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CUDA, num_threads=2),
+        vlm_options=model, accelerator_options=AcceleratorOptions(device=AcceleratorDevice(device), num_threads=2),
         generate_picture_images=True, enable_remote_services=False,
     )
     input_format = InputFormat.PDF if source.suffix.lower() == ".pdf" else InputFormat.IMAGE
@@ -60,4 +64,4 @@ def convert(source, output):
 
 
 if __name__ == "__main__":
-    sys.exit(convert(Path(sys.argv[1]), Path(sys.argv[2])))
+    sys.exit(convert(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:]))

@@ -70,16 +70,19 @@ export function ocrPanel(request) {
     function render() {
       const job = snapshot?.job;
       const busy = pending || active();
-      choose.disabled = !snapshot || busy;
+      const configError = snapshot?.configurationError;
+      choose.disabled = !snapshot || busy || !!configError;
       start.disabled = !snapshot?.selection || busy;
+      setText(start, snapshot?.office ? "Run OCR on Office PC" : "Run OCR");
       cancel.hidden = !snapshot?.canCancel && job?.state !== "cancelling";
       cancel.disabled = pending || !snapshot?.canCancel;
       setText(filename, snapshot?.selection?.name ?? "No file selected");
       filename.title = snapshot?.selection?.name ?? "";
       const count = job?.pages ? " (" + job.pages + (job.pages === 1 ? " page)" : " pages)") : "";
-      const label = job ? job.name + " · " + job.message + count : "Select a PDF or image to run Granite Docling V2.";
-      setText(feedback, error || (snapshot ? label : "Opening OCR…"));
-      if (error || ["failed", "interrupted", "partial"].includes(job?.state)) feedback.dataset.kind = "error";
+      const prompt = snapshot?.office ? "Choose a PDF or image from Nextcloud." : "Select a PDF or image to run Granite Docling V2.";
+      const label = job ? job.name + " · " + job.message + count : prompt;
+      setText(feedback, error || configError || (snapshot ? label : "Opening OCR…"));
+      if (error || configError || ["failed", "interrupted", "partial"].includes(job?.state)) feedback.dataset.kind = "error";
       else delete feedback.dataset.kind;
       showOutput();
     }

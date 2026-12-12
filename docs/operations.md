@@ -495,7 +495,12 @@ category of **Modules**, and open it from there.
 
 Monitor uses the Windows installation in `%LOCALAPPDATA%\DoclingV2` and
 selects the installed Granite Docling V2 500M checkpoint explicitly. The
-conversion runs offline on CUDA. It can run with the voice host stopped.
+conversion runs offline and can run with the voice host stopped.
+Monitor uses CUDA by default. On a PC with CPU PyTorch installed in the
+Docling environment, put `cpu` in `%LOCALAPPDATA%\DoclingV2\device.txt`
+to select the CPU. CPU conversion can take longer. Monitor checks for at
+least 3 GiB of available system RAM before starting either mode. CUDA also
+requires 4.5 GiB of available NVIDIA memory, including the voice reserve.
 The status shows model loading, recognition, and export. Use **Cancel** to
 stop the current run.
 
@@ -506,11 +511,33 @@ Monitor checkout. Large exports show the first 8 MiB in the panel. Copy
 exports out of this folder if you want to keep them across OCR runs.
 Closing Monitor during OCR ends the run and retains its interruption status.
 
+### Run OCR on Office PC
+
+From the laptop checkout, run `.\scripts\install-office-ocr.ps1`. The
+installer uses the existing `office-pc` SSH alias and expects Docling to be
+installed on Office PC. By default it uses the `Nextcloud` folder in each
+Windows profile. To use different folders, pass `-Nextcloud` for the
+laptop and `-OfficeNextcloud` for Office PC. Choose the corresponding synced
+folders on both machines. Restart Monitor after setup.
+
+Open **OCR**, choose a PDF or image from Nextcloud, and select **Run OCR on
+Office PC**. Monitor compares the checksum of the selected file against the
+copy on Office PC. If Nextcloud is still syncing, wait for both copies to
+match and try again. Office PC applies its own model and memory checks.
+Results appear in the same three export views. Office PC can return up to
+256 MiB of exports per job. **Cancel** or a disconnected SSH session stops
+the Office PC job.
+
+The route is enabled for the checkout that contains `var/ocr-office.json`.
+Move that file out of `var` and restart Monitor to restore local OCR.
+
 ### Verify OCR
 
 The offline fixture in `test_workspace_ocr.py` opens the panel, exercises the
 native picker, and checks cancellation, interruption recovery, and all three
 output views with synthetic results. It also checks that HTML content stays inert.
+The Office PC fixture exercises the synced-path and checksum checks and all
+three exports using synthetic data.
 
 For installed acceptance, run `.\scripts\test.ps1 -Pattern test_workspace_ocr.py
 -LocalModels` with the Monitor runtime and the local Docling installation.
@@ -518,6 +545,10 @@ The installed fixture recognizes a synthetic image and scanned PDF through the
 panel and checks the selected model and all three exports. To assess quality on
 a representative scan, run it from the panel and compare the extracted text,
 reading order, and tables with the source.
+
+For Office PC acceptance, choose a synced synthetic scan on the laptop, run
+it on Office PC, and check its text in all three views. The local memory check
+applies only when running Docling on the same PC as Monitor.
 
 ## Import a Supernote notebook
 
