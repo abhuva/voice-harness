@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import QApplication
 
 from voice_harness.contracts import VoiceError
 from voice_harness.ocr_convert import MODEL, REVISION
-from voice_harness.office_ocr import _convert_shared, _receive, _shared_source
+from voice_harness.office_ocr import OfficeOCR, _convert_shared, _receive, _shared_source
 from voice_harness.workspace_app import WorkspaceServer
 from voice_harness.workspace_ocr import MIB, OCRInterrupted, WorkspaceOCR, run_conversion
 
@@ -142,6 +142,33 @@ class OfficeOCRJobs(unittest.TestCase):
         with self.assertRaisesRegex(VoiceError, "different version"):
             _convert_shared(self.request, self.shared, BytesIO(), Event(),
                             lambda *_: self.fail("An unsynced document reached Docling."))
+
+    def test_rejects_a_symlink_to_a_document_outside_the_shared_root_before_reading_it(self):
+        outside = self.root / "outside.png"
+        outside.write_bytes(b"synthetic document outside the shared folder")
+        link = self.shared / "linked.png"
+        try:
+            link.symlink_to(outside)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"Creating a file symlink is unavailable: {exc}")
+
+        config = self.root / "ocr-office.json"
+        config.write_text(json.dumps({"ssh_host": "office-pc", "nextcloud_root": str(self.shared)}),
+                          encoding="utf-8")
+        worker = WorkspaceOCR(self.root / "ocr")
+        with self.assertRaisesRegex(VoiceError, "inside the shared Nextcloud folder"):
+            worker.select(link)
+        worker.select(self.source)
+        self.assertEqual(worker.current()["selection"]["name"], self.source.name)
+
+        office = OfficeOCR.load(config)
+        with patch("voice_harness.office_ocr._source_hash") as read_source:
+            with self.assertRaisesRegex(VoiceError, "inside the shared Nextcloud folder"):
+                office.convert(link, self.root, Event(), lambda *_: None)
+            with self.assertRaisesRegex(VoiceError, "inside its shared Nextcloud folder"):
+                _convert_shared({**self.request, "path": link.name}, self.shared, BytesIO(), Event(),
+                                lambda *_: self.fail("A document outside the shared folder reached Docling."))
+        read_source.assert_not_called()
 
 
 @unittest.skipIf(WorkspaceWindow is None, "Install the Monitor runtime to check the embedded window")
