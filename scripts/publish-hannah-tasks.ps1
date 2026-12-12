@@ -35,7 +35,11 @@ function Test-HannahRoute {
     }
     $handlers = $web[0].Value.Handlers
     $funnel = $serve.AllowFunnel -and $serve.AllowFunnel.PSObject.Properties[$hostPort].Value -eq $true
-    if (@($handlers.PSObject.Properties).Count -ne 1 -or $handlers.'/'.Proxy -ne "http://127.0.0.1:$LocalPort" -or $funnel -ne $Public) {
+    $expectedHandlers = 1
+    if ($Public -and $handlers.'/v1/hannah-alarms'.Proxy -eq 'http://127.0.0.1:8791/v1/hannah-alarms') {
+        $expectedHandlers += 1
+    }
+    if (@($handlers.PSObject.Properties).Count -ne $expectedHandlers -or $handlers.'/'.Proxy -ne "http://127.0.0.1:$LocalPort" -or $funnel -ne $Public) {
         throw "Tailscale port $Port already serves another route. Choose a free port."
     }
     return $true

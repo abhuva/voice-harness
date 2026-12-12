@@ -1,0 +1,22 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'com.voiceharness.alarms'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.voiceharness.alarms'
+        minSdk 31
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+        testInstrumentationRunner 'com.voiceharness.alarms.AlarmFixture'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
